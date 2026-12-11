@@ -1,0 +1,15 @@
+{
+  "name": "alpha-cloud-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gateway ligero y gratuito en Cloudflare Workers para Alpha Genesis Desktop",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0",
+    "wrangler": "^3.100.0"
+  }
+}

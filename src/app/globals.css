@@ -1,0 +1,77 @@
+@import "tailwindcss" source(none);
+@source "../../src/**/*.{js,ts,jsx,tsx}";
+@source "../../shared/**/*.{js,ts,jsx,tsx}";
+
+:root {
+  /* AlphaAddiction Palette - Light Luxury "Kintsugi" Update */
+
+  /* Base: Crema Claro */
+  --background: #f5f5f0;
+
+  /* Text: Negro Profundo */
+  --foreground: #0a0a0a;
+
+  /* Acent: Champagne Gold (Sutil) */
+  --primary: #d4af37;
+  --primary-foreground: #0a0a0a;
+
+  /* Surface: Oscuro para contraste (Cards, Header) */
+  --surface: #121212;
+  --surface-foreground: #f5f5f0;
+
+  /* Secondary: Gris suave para elementos UI en fondo claro */
+  --secondary: #e5e5e0;
+  --secondary-foreground: #0a0a0a;
+
+  --muted: #a1a1aa;
+  --muted-foreground: #52525b;
+
+  --border: #d4d4d0;
+  /* Borde sutil para fondo claro */
+  --input: #d4d4d0;
+  --ring: #d4af37;
+
+  /* Variables de Textura */
+  --texture-opacity: 0.20;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  position: relative;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "rlig" 1, "calt" 1;
+
+  /* Vetas Doradas Sutiles */
+  background-image:
+    linear-gradient(115deg, transparent 40%, rgba(212, 175, 55, 0.12) 45%, transparent 50%),
+    linear-gradient(155deg, transparent 60%, rgba(212, 175, 55, 0.08) 65%, transparent 70%);
+  background-attachment: fixed;
+  background-size: 100% 100%;
+}
+
+/* Overlay "Agrietado" (Cracked Texture) */
+body::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  /* Permite clicks en el contenido debajo */
+  z-index: -1;
+
+  /* Ruido SVG que simula grietas finas */
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.4'/%3E%3C/svg%3E");
+
+  /* 
+     CONTROL DE VISIBILIDAD DE GRIETAS:
+     Ajustar opacity aquí. 
+     0.04 = Muy sutil / 0.10 = Visible / 0.20 = Intenso
+  */
+  opacity: 0.90;
+  background-size: 250px 250px;
+}

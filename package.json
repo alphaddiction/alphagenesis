@@ -1,0 +1,46 @@
+{
+    "name": "alpha-genesis",
+    "version": "0.1.0",
+    "private": true,
+    "main": "apps/desktop/main.js",
+    "scripts": {
+        "dev": "next dev --webpack",
+        "desktop": "electron apps/desktop/main.js",
+        "build": "prisma generate && next build --webpack",
+        "start": "next start",
+        "pack:win": "npm run build && electron-builder --win",
+        "lint": "eslint"
+    },
+    "dependencies": {
+        "@prisma/client": "^6.19.3",
+        "clsx": "^2.1.1",
+        "electron-updater": "^6.8.11",
+        "lucide-react": "^0.563.0",
+        "next": "16.1.6",
+        "otplib": "^13.4.1",
+        "qrcode": "^1.5.4",
+        "react": "19.2.3",
+        "react-dom": "19.2.3",
+        "tailwind-merge": "^3.4.0",
+        "ts-node": "^10.9.2",
+        "typescript": "^5",
+        "zod": "^4.4.3"
+    },
+    "devDependencies": {
+        "@tailwindcss/postcss": "4.1.18",
+        "@types/node": "^20",
+        "@types/qrcode": "^1.5.6",
+        "@types/react": "^19.2.17",
+        "@types/react-dom": "^19",
+        "electron": "^41.7.1",
+        "electron-builder": "^26.18.0",
+        "eslint": "^9",
+        "eslint-config-next": "16.1.6",
+        "jiti": "^2.4.2",
+        "prisma": "^6.19.3",
+        "tailwindcss": "4.1.18"
+    },
+    "overrides": {
+        "magic-string": "0.30.21"
+    }
+}

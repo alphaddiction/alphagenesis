@@ -1,0 +1,293 @@
+import { IAIProvider, IAIMessage, IAIProviderOptions, IAIResponse } from '../../../types';
+import { GoogleAuthentication } from '../client/google-authentication';
+import { GoogleModelRegistry } from '../models/google-model-registry';
+import { GoogleRequestMapper } from '../mapping/google-request-mapper';
+import { GoogleResponseMapper } from '../mapping/google-response-mapper';
+import { GoogleErrorHandler } from '../errors/google-error-handler';
+import { serviceRegistry } from '../../../../genesis-core/service-registry';
+
+export class GoogleAIProvider implements IAIProvider {
+  public id = 'google';
+
+  private resolveInferenceTarget(
+    model: string,
+    action: 'generateContent' | 'streamGenerateContent'
+  ): { url: string; headers: Record<string, string>; targetLabel: string } {
+    if (GoogleAuthentication.isCloudGatewayPreferred()) {
+      const cloud = GoogleAuthentication.getCloudGatewayConfig();
+      return {
+        url: `${cloud.url}/v1/gemini/${encodeURIComponent(model)}:${action}`,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cloud.token}`
+        },
+        targetLabel: `Alpha Cloud Gateway (${cloud.url})`
+      };
+    }
+
+    const apiKey = GoogleAuthentication.getApiKey();
+    if (!apiKey) {
+      throw GoogleErrorHandler.handleError({
+        status: 401,
+        message: 'Falta API Key local o configuración de Alpha Cloud Gateway.'
+      });
+    }
+
+    return {
+      url: `https://generativelanguage.googleapis.com/v1beta/models/${model}:${action}?key=${apiKey}`,
+      headers: { 'Content-Type': 'application/json' },
+      targetLabel: `Google AI Studio (...${GoogleAuthentication.getMaskedKey()})`
+    };
+  }
+
+  public async generateChatResponse(
+    messages: IAIMessage[],
+    options?: IAIProviderOptions
+  ): Promise<IAIResponse> {
+    const start = Date.now();
+    const configManager = serviceRegistry.has('core:config-manager')
+      ? serviceRegistry.get<any>('core:config-manager')
+      : null;
+    const model = options?.model || configManager?.get('aiModel') || 'gemini-2.5-flash';
+    const maxRetries = Math.max(0, options?.maxRetries ?? 3);
+
+    const target = this.resolveInferenceTarget(model, 'generateContent');
+    const mappedBody = GoogleRequestMapper.mapRequest(messages, options);
+
+    this.logInfo(`Iniciando inferencia. Modelo: "${model}". Destino: ${target.targetLabel}`);
+
+    let lastErr: any = null;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (options?.signal?.aborted) {
+        throw GoogleErrorHandler.handleError({ message: 'AbortError: solicitud cancelada' });
+      }
+
+      try {
+        const response = await fetch(target.url, {
+          method: 'POST',
+          headers: target.headers,
+          body: JSON.stringify(mappedBody),
+          signal: options?.signal
+        });
+
+        if (!response.ok) {
+          const errText = await response.text();
+          let errJson: any = {};
+          try { errJson = JSON.parse(errText); } catch (e) {}
+          throw { status: response.status, message: errJson?.error?.message || errText };
+        }
+
+        const responseBody = await response.json();
+        const latencyMs = Date.now() - start;
+        const mappedResponse = GoogleResponseMapper.mapResponse(responseBody, model, latencyMs);
+
+        this.logInfo(`Inferencia exitosa. Latencia: ${latencyMs}ms. Tokens estimados: ${mappedResponse.tokensEstimated || 'N/A'}`);
+        this.recordLatency(latencyMs);
+
+        return mappedResponse;
+      } catch (err: any) {
+        lastErr = err;
+        const canRetry = attempt < maxRetries && GoogleErrorHandler.isTransientError(err) && !options?.signal?.aborted;
+        if (!canRetry) {
+          break;
+        }
+        const backoffMs = Math.round(700 * Math.pow(2, attempt) + Math.random() * 250);
+        this.logError(`Error temporal (${err?.status || err?.message}) en ${model}. Reintento ${attempt + 1}/${maxRetries} en ${backoffMs}ms...`);
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+      }
+    }
+
+    const handledError = GoogleErrorHandler.handleError(lastErr);
+    this.logError(`Fallo en inferencia de Google AI Studio: ${handledError.message}`);
+    throw handledError;
+  }
+
+  public async generateStream(
+    messages: IAIMessage[],
+    options: IAIProviderOptions,
+    onChunk: (text: string) => void
+  ): Promise<IAIResponse> {
+    const start = Date.now();
+    const configManager = serviceRegistry.has('core:config-manager')
+      ? serviceRegistry.get<any>('core:config-manager')
+      : null;
+    const model = options?.model || configManager?.get('aiModel') || 'gemini-2.5-flash';
+
+    const target = this.resolveInferenceTarget(model, 'streamGenerateContent');
+    const mappedBody = GoogleRequestMapper.mapRequest(messages, options);
+
+    this.logInfo(`Iniciando stream de inferencia. Modelo: "${model}" (${target.targetLabel})`);
+
+    try {
+      const debugEnabled = configManager?.get('developerMode') !== false;
+
+      const providerRequestStarted = Date.now();
+      if (debugEnabled) {
+        console.log(`[DEBUG_PIPELINE] providerRequestStarted: ${providerRequestStarted}`);
+      }
+
+      const response = await fetch(target.url, {
+        method: 'POST',
+        headers: target.headers,
+        body: JSON.stringify(mappedBody),
+        signal: options.signal
+      });
+
+      if (!response.ok) {
+        const errText = await response.text();
+        let errJson: any = {};
+        try { errJson = JSON.parse(errText); } catch (e) {}
+        throw { status: response.status, message: errJson?.error?.message || errText };
+      }
+
+      const reader = response.body?.getReader();
+      if (!reader) {
+        throw new Error('El stream no está disponible en la respuesta de Google AI Studio.');
+      }
+
+      const decoder = new TextDecoder('utf-8');
+      let accumulatedResponseText = '';
+      let sentText = '';
+      const streamId = `stream_${Date.now()}`;
+      let chunkCount = 0;
+
+      if (debugEnabled) {
+        console.log(`[DEBUG_PIPELINE] streamStarted - streamId: ${streamId}`);
+      }
+
+      const unescapeJsonString = (str: string) => {
+        return str
+          .replace(/\\n/g, '\n')
+          .replace(/\\r/g, '\r')
+          .replace(/\\t/g, '\t')
+          .replace(/\\"/g, '"')
+          .replace(/\\\\/g, '\\');
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        accumulatedResponseText += decoder.decode(value, { stream: true });
+        
+        try {
+          const textRegex = /"text"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+          let match;
+          let currentTotalText = '';
+          
+          while ((match = textRegex.exec(accumulatedResponseText)) !== null) {
+            if (match[1]) {
+              currentTotalText += unescapeJsonString(match[1]);
+            }
+          }
+
+          if (currentTotalText.length > sentText.length) {
+            const delta = currentTotalText.slice(sentText.length);
+            chunkCount++;
+            if (debugEnabled) {
+              console.log(`[DEBUG_PIPELINE] chunkReceived - streamId: ${streamId}, chunkId: ${chunkCount}, chunkLength: ${delta.length}, totalLength: ${currentTotalText.length}`);
+            }
+            onChunk(delta);
+            sentText = currentTotalText;
+          }
+        } catch (e) {
+          // Ignorar errores menores
+        }
+      }
+
+      const fullResponseText = sentText;
+
+      // Extracción de llamadas a herramientas (Function Calls) conservando thoughtSignature e id
+      const toolCalls: any[] = [];
+      try {
+        let cleaned = accumulatedResponseText.trim();
+        if (cleaned.startsWith('[') && !cleaned.endsWith(']')) {
+          cleaned += ']';
+        }
+        const chunks = JSON.parse(cleaned);
+        if (Array.isArray(chunks)) {
+          for (const chunk of chunks) {
+            const parts = chunk.candidates?.[0]?.content?.parts || [];
+            const extracted = GoogleResponseMapper.extractFromParts(parts);
+            if (extracted.toolCalls.length > 0) {
+              toolCalls.push(...extracted.toolCalls);
+            }
+          }
+        }
+      } catch {
+        const fnRegex = /"functionCall"\s*:\s*\{\s*"name"\s*:\s*"([^"]+)"(?:\s*,\s*"args"\s*:\s*(\{[\s\S]*?\}))?(?:\s*,\s*"id"\s*:\s*"([^"]+)")?\s*\}(?:\s*,\s*"thoughtSignature"\s*:\s*"([^"]+)")?/g;
+        let fnMatch;
+        while ((fnMatch = fnRegex.exec(accumulatedResponseText)) !== null) {
+          let args = {};
+          if (fnMatch[2]) {
+            try { args = JSON.parse(fnMatch[2]); } catch {}
+          }
+          const remoteId = fnMatch[3];
+          const thoughtSignature = fnMatch[4];
+          toolCalls.push({
+            id: remoteId || `call_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+            ...(remoteId ? { remoteCallId: remoteId } : {}),
+            name: fnMatch[1],
+            arguments: args,
+            ...(thoughtSignature ? { thoughtSignature } : {})
+          });
+        }
+      }
+
+      const latencyMs = Date.now() - start;
+      const providerRequestCompleted = Date.now();
+      if (debugEnabled) {
+        console.log(`[DEBUG_PIPELINE] streamCompleted - streamId: ${streamId}, totalChunks: ${chunkCount}, toolCalls: ${toolCalls.length}`);
+        console.log(`[DEBUG_PIPELINE] providerRequestCompleted: ${providerRequestCompleted}, latency: ${latencyMs}ms`);
+      }
+      this.logInfo(`Stream completado con éxito. Latencia: ${latencyMs}ms.`);
+      this.recordLatency(latencyMs);
+
+      return {
+        response: fullResponseText,
+        model,
+        provider: 'google',
+        latencyMs,
+        ...(toolCalls.length > 0 ? { toolCalls } : {})
+      };
+    } catch (err: any) {
+      const handledError = GoogleErrorHandler.handleError(err);
+      this.logError(`Fallo en stream de Google AI Studio: ${handledError.message}`);
+      throw handledError;
+    }
+  }
+
+  public listModels(): string[] {
+    return GoogleModelRegistry.listModels();
+  }
+
+  public getModelCapabilities(modelId: string) {
+    return GoogleModelRegistry.getCapabilities(modelId);
+  }
+
+  private logInfo(msg: string): void {
+    try {
+      const logger = serviceRegistry.get<any>('core:logger');
+      if (logger) logger.info('GoogleAIProvider', msg);
+    } catch (e) {
+      console.log(`[GoogleAIProvider] [INFO] ${msg}`);
+    }
+  }
+
+  private logError(msg: string): void {
+    try {
+      const logger = serviceRegistry.get<any>('core:logger');
+      if (logger) logger.error('GoogleAIProvider', msg);
+    } catch (e) {
+      console.error(`[GoogleAIProvider] [ERROR] ${msg}`);
+    }
+  }
+
+  private recordLatency(ms: number): void {
+    try {
+      const health = serviceRegistry.get<any>('core:health-monitor');
+      if (health) health.recordResponseTime('GoogleAIProvider', ms);
+    } catch (e) {}
+  }
+}

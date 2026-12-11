@@ -1,0 +1,13 @@
+name = "alpha-cloud-gateway"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+
+[vars]
+ALLOWED_MODELS = "gemini-2.5-flash,gemini-2.0-flash,gemini-2.0-flash-exp,gemini-1.5-flash,gemini-1.5-pro"
+DAILY_LIMIT_PER_TOKEN = "250"
+
+# Opcional (recomendado y gratuito en Cloudflare Free):
+# Ejecuta `npx wrangler kv namespace create ALPHA_TOKENS_KV`, descomenta esto y pega tu `id`:
+[[kv_namespaces]]
+binding = "ALPHA_TOKENS_KV"
+id = "9f713bd56dbe425fafe39b2debd89165"

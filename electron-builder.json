@@ -1,0 +1,59 @@
+{
+  "appId": "com.alpha.desktop",
+  "productName": "Alpha",
+  "asar": false,
+  "directories": {
+    "output": "dist",
+    "buildResources": "build"
+  },
+  "files": [
+    "apps/desktop/**/*",
+    "core/**/*",
+    "shared/**/*",
+    "backend/**/*",
+    "prisma/**/*",
+    ".next/**/*",
+    "!.next/cache/**/*",
+    "public/**/*",
+    "package.json",
+    "next.config.ts",
+    "tsconfig.json",
+    "!**/*.test.ts",
+    "!**/*.spec.ts",
+    "!.env*",
+    "!cloud/**",
+    "!dist/**",
+    "!.alpha-data/**",
+    "!.github/**",
+    "!.git/**",
+    "!npm-debug.log"
+  ],
+  "publish": [
+    {
+      "provider": "generic",
+      "url": "https://github.com/alphaddiction/alphagenesis/releases/latest/download"
+    }
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "dir",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "build/icon.png",
+    "artifactName": "Alpha-Setup-${version}.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "perMachine": false,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Alpha"
+  }
+}
