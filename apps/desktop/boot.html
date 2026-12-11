@@ -10,302 +10,387 @@
       padding: 0;
       user-select: none;
     }
-    body {
-      background-color: #05050a;
-      color: #f5f5f0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      height: 100vh;
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      align-items: center;
-      overflow: hidden;
-      border: 1px solid rgba(255, 255, 255, 0.05);
-      border-radius: 12px;
-      position: relative;
-    }
-    .grid {
-      position: absolute;
-      inset: 0;
-      background-image: linear-gradient(to right, rgba(255, 255, 255, 0.01) 1px, transparent 1px),
-                        linear-gradient(to bottom, rgba(255, 255, 255, 0.01) 1px, transparent 1px);
-      background-size: 30px 30px;
-      pointer-events: none;
-      z-index: 1;
-    }
-    .glow {
-      position: absolute;
-      width: 250px;
-      height: 250px;
-      background: radial-gradient(circle, rgba(139, 92, 246, 0.15) 0%, transparent 70%);
-      border-radius: 50%;
-      filter: blur(40px);
-      z-index: 1;
-      animation: drift 6s infinite ease-in-out alternate;
-    }
-    @keyframes drift {
-      0% { transform: translate(-10%, -10%); }
-      100% { transform: translate(10%, 10%); }
-    }
-
-    .container {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      text-align: center;
+    html, body {
       width: 100%;
       height: 100%;
-      padding: 30px;
-      z-index: 2;
-      justify-content: space-between;
+      background: transparent !important;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     }
 
-    .header {
+    .scene {
+      position: relative;
+      width: 100%;
+      height: 100%;
       display: flex;
       flex-direction: column;
       align-items: center;
-      margin-top: 10px;
+      justify-content: center;
+      transition: opacity 0.28s ease, transform 0.28s ease;
+    }
+    .scene.leaving {
+      opacity: 0;
+      transform: scale(1.08);
     }
 
-    .logo-container {
+    #particles {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .hologram-stage {
       position: relative;
-      width: 82px;
-      height: 82px;
-      margin-bottom: 15px;
+      width: 460px;
+      height: 460px;
       display: flex;
-      justify-content: center;
       align-items: center;
-      background: rgba(139, 92, 246, 0.06);
-      border: 1px solid rgba(139, 92, 246, 0.28);
+      justify-content: center;
+      animation: floatLevitate 4.4s ease-in-out infinite;
+    }
+
+    @keyframes floatLevitate {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-11px); }
+    }
+
+    /* Resplandor puro flotando sobre el escritorio (sin bordes de caja) */
+    .aura {
+      position: absolute;
+      width: 330px;
+      height: 330px;
       border-radius: 50%;
-      padding: 4px;
-      box-shadow: 0 0 28px rgba(96, 165, 250, 0.22);
+      background: radial-gradient(
+        circle,
+        rgba(96, 165, 250, 0.26) 0%,
+        rgba(168, 85, 247, 0.2) 42%,
+        rgba(245, 158, 11, 0.08) 65%,
+        transparent 74%
+      );
+      filter: blur(18px);
+      animation: pulseAura 3.4s ease-in-out infinite alternate;
+      pointer-events: none;
+    }
+
+    @keyframes pulseAura {
+      0% { transform: scale(0.92); opacity: 0.72; }
+      100% { transform: scale(1.1); opacity: 1; }
+    }
+
+    /* Ondas expansivas desde la semilla */
+    .pulse-wave {
+      position: absolute;
+      width: 164px;
+      height: 164px;
+      border-radius: 50%;
+      border: 1px solid rgba(168, 85, 247, 0.42);
+      box-shadow: 0 0 18px rgba(96, 165, 250, 0.28);
+      animation: rippleOut 3.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+      pointer-events: none;
+    }
+    .pulse-wave.wave-2 {
+      border-color: rgba(96, 165, 250, 0.35);
+      animation-delay: 1.8s;
+    }
+
+    @keyframes rippleOut {
+      0% {
+        transform: scale(0.85);
+        opacity: 0.85;
+      }
+      100% {
+        transform: scale(2.55);
+        opacity: 0;
+      }
+    }
+
+    /* Geometría Sagrada (Semilla de la Vida) + HUD Tecnológico */
+    .sacred-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      filter: drop-shadow(0 0 8px rgba(96, 165, 250, 0.35));
+    }
+
+    .seed-group {
+      transform-origin: 170px 170px;
+      animation: spinSlow 28s linear infinite;
+    }
+    .hud-ring-outer {
+      transform-origin: 170px 170px;
+      animation: spinReverse 18s linear infinite;
+    }
+    .hud-ring-inner {
+      transform-origin: 170px 170px;
+      animation: spinSlow 11s linear infinite;
+    }
+
+    .seed-circle {
+      fill: none;
+      stroke: url(#seedGrad);
+      stroke-width: 1.15;
+      stroke-opacity: 0.62;
+      stroke-dasharray: 260;
+      stroke-dashoffset: 260;
+      animation: drawSeed 2.1s ease-out forwards, breathStroke 4s ease-in-out 2.1s infinite alternate;
+    }
+
+    @keyframes drawSeed {
+      to { stroke-dashoffset: 0; }
+    }
+    @keyframes breathStroke {
+      0% { stroke-opacity: 0.35; }
+      100% { stroke-opacity: 0.78; }
+    }
+    @keyframes spinSlow {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @keyframes spinReverse {
+      from { transform: rotate(360deg); }
+      to { transform: rotate(0deg); }
+    }
+
+    /* Núcleo Logo Alpha */
+    .logo-core {
+      position: relative;
+      z-index: 4;
+      width: 152px;
+      height: 152px;
+      border-radius: 50%;
+      padding: 3px;
+      background: conic-gradient(
+        from 0deg,
+        rgba(96, 165, 250, 0.9),
+        rgba(168, 85, 247, 0.95),
+        rgba(251, 191, 36, 0.85),
+        rgba(96, 165, 250, 0.9)
+      );
+      box-shadow:
+        0 0 34px rgba(139, 92, 246, 0.55),
+        0 0 70px rgba(59, 130, 246, 0.3);
+      animation: coreGlow 3s ease-in-out infinite alternate;
+    }
+    @keyframes coreGlow {
+      0% {
+        box-shadow:
+          0 0 26px rgba(139, 92, 246, 0.45),
+          0 0 54px rgba(59, 130, 246, 0.22);
+      }
+      100% {
+        box-shadow:
+          0 0 42px rgba(168, 85, 247, 0.75),
+          0 0 84px rgba(96, 165, 250, 0.42);
+      }
+    }
+
+    .logo-inner {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      overflow: hidden;
+      background: #06060f;
     }
     .logo-img {
       width: 100%;
       height: 100%;
-      border-radius: 50%;
       object-fit: cover;
       display: block;
     }
 
-    .title-area {
+    /* Texto flotante limpio sin recuadro (legible sobre escritorio claro u oscuro) */
+    .caption-area {
+      position: relative;
+      z-index: 5;
+      margin-top: 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 7px;
       text-align: center;
     }
-    .title {
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.3em;
-      text-transform: uppercase;
+
+    .brand {
+      font-size: 17px;
+      font-weight: 800;
+      letter-spacing: 0.46em;
+      padding-left: 0.46em;
       color: #ffffff;
-      font-family: monospace;
-    }
-    .timer {
-      font-size: 9px;
-      color: rgba(255, 255, 255, 0.3);
-      font-family: monospace;
-      margin-top: 4px;
+      text-shadow:
+        0 2px 12px rgba(0, 0, 0, 0.95),
+        0 0 24px rgba(168, 85, 247, 0.65);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
 
-    .console-box {
-      width: 100%;
-      height: 120px;
-      background: rgba(0, 0, 0, 0.4);
-      border: 1px solid rgba(255, 255, 255, 0.03);
-      border-radius: 8px;
-      padding: 10px 12px;
-      font-family: monospace;
-      font-size: 9px;
-      text-align: left;
-      overflow-y: auto;
-      color: rgba(255, 255, 255, 0.55);
-      margin: 15px 0;
-      box-shadow: inset 0 2px 6px rgba(0,0,0,0.5);
+    .beam-track {
+      width: 260px;
+      height: 2.5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      box-shadow: 0 1px 8px rgba(0, 0, 0, 0.75);
+      overflow: hidden;
     }
-    .console-box::-webkit-scrollbar {
-      width: 4px;
+    .beam-fill {
+      width: 14%;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #60a5fa, #a855f7, #fbbf24);
+      box-shadow: 0 0 12px rgba(168, 85, 247, 0.9);
+      transition: width 0.35s ease;
     }
-    .console-box::-webkit-scrollbar-thumb {
-      background: rgba(255, 255, 255, 0.1);
-      border-radius: 2px;
-    }
-    .log-line {
-      margin-bottom: 4px;
-      line-height: 1.3;
+
+    .phase-text {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      color: #e2e8f0;
+      text-shadow:
+        0 1px 8px rgba(0, 0, 0, 0.98),
+        0 0 14px rgba(0, 0, 0, 0.9);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      max-width: 440px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .log-line.error { color: #f87171; }
-    .log-line.success { color: #34d399; }
-    .log-line.system { color: #60a5fa; }
-
-    .modules-container {
-      width: 100%;
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      text-align: left;
-      margin-bottom: 10px;
-    }
-    .module-item {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-family: monospace;
-      font-size: 9px;
-      padding: 5px 8px;
-      background: rgba(255, 255, 255, 0.01);
-      border: 1px solid rgba(255, 255, 255, 0.02);
-      border-radius: 4px;
-    }
-    .module-name {
-      color: rgba(255, 255, 255, 0.7);
-    }
-    .module-state {
-      font-weight: bold;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-    }
-    .module-state.ready { color: #34d399; }
-    .module-state.loading { color: #f59e0b; }
-    .module-state.failed { color: #f87171; }
-    .module-state.registered { color: rgba(255, 255, 255, 0.3); }
-
-    .footer {
-      width: 100%;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-    }
-    .loader-bar {
-      width: 100%;
-      height: 2px;
-      background: rgba(255, 255, 255, 0.03);
-      position: relative;
-      overflow: hidden;
-      border-radius: 4px;
-      margin-bottom: 10px;
-    }
-    .loader-progress {
-      width: 0%;
-      height: 100%;
-      background: linear-gradient(90deg, #3b82f6, #8b5cf6, #ec4899);
-      position: absolute;
-      left: 0;
-      transition: width 0.3s ease;
-    }
-    .status-text {
-      font-size: 9px;
-      font-weight: 500;
-      color: rgba(255, 255, 255, 0.35);
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
-      font-family: monospace;
-    }
   </style>
 </head>
 <body>
-  <div class="grid"></div>
-  <div class="glow"></div>
+  <div class="scene" id="scene">
+    <canvas id="particles"></canvas>
 
-  <div class="container">
-    <div class="header">
-      <div class="logo-container">
-        <img src="./alpha-logo.png" alt="Alpha" class="logo-img" />
-      </div>
-      <div class="title-area">
-        <div class="title">Alpha Desktop</div>
-        <div class="timer" id="time-elapsed">arranque: 0.00s</div>
+    <div class="hologram-stage">
+      <div class="aura"></div>
+      <div class="pulse-wave"></div>
+      <div class="pulse-wave wave-2"></div>
+
+      <!-- Geometría sagrada Semilla de la Vida + Anillos Tecnológicos -->
+      <svg class="sacred-svg" viewBox="0 0 340 340" aria-hidden="true">
+        <defs>
+          <linearGradient id="seedGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#60a5fa" />
+            <stop offset="55%" stop-color="#a855f7" />
+            <stop offset="100%" stop-color="#fbbf24" />
+          </linearGradient>
+        </defs>
+
+        <!-- Anillo orbital tecnológico exterior -->
+        <g class="hud-ring-outer">
+          <circle cx="170" cy="170" r="150" fill="none" stroke="rgba(96,165,250,0.34)" stroke-width="1" stroke-dasharray="18 10 4 10" />
+          <circle cx="170" cy="20" r="3" fill="#60a5fa" />
+          <circle cx="170" cy="320" r="2.5" fill="#fbbf24" />
+        </g>
+
+        <!-- Semilla de la Vida (7 círculos sagrados con centro r = 38) -->
+        <g class="seed-group">
+          <circle class="seed-circle" cx="170" cy="170" r="42" />
+          <circle class="seed-circle" cx="170" cy="128" r="42" style="animation-delay: 0.12s" />
+          <circle class="seed-circle" cx="206.4" cy="149" r="42" style="animation-delay: 0.24s" />
+          <circle class="seed-circle" cx="206.4" cy="191" r="42" style="animation-delay: 0.36s" />
+          <circle class="seed-circle" cx="170" cy="212" r="42" style="animation-delay: 0.48s" />
+          <circle class="seed-circle" cx="133.6" cy="191" r="42" style="animation-delay: 0.6s" />
+          <circle class="seed-circle" cx="133.6" cy="149" r="42" style="animation-delay: 0.72s" />
+          <circle cx="170" cy="170" r="84" fill="none" stroke="url(#seedGrad)" stroke-opacity="0.32" stroke-width="1" />
+        </g>
+
+        <!-- Anillo HUD interior -->
+        <g class="hud-ring-inner">
+          <circle cx="170" cy="170" r="112" fill="none" stroke="rgba(168,85,247,0.45)" stroke-width="1.2" stroke-dasharray="42 18 8 18" />
+          <circle cx="282" cy="170" r="3" fill="#c084fc" />
+        </g>
+      </svg>
+
+      <!-- Núcleo Logo Alpha Primordial -->
+      <div class="logo-core">
+        <div class="logo-inner">
+          <img src="./alpha-logo.png" alt="Alpha" class="logo-img" />
+        </div>
       </div>
     </div>
 
-    <div class="modules-container" id="modules-list">
-    </div>
-
-    <div class="console-box" id="console-logs">
-      <div class="log-line system">Iniciando secuenciador de motores...</div>
-    </div>
-
-    <div class="footer">
-      <div class="loader-bar">
-        <div class="loader-progress" id="progress-bar"></div>
+    <div class="caption-area">
+      <div class="brand">ALPHA</div>
+      <div class="beam-track">
+        <div class="beam-fill" id="progress-bar"></div>
       </div>
-      <div class="status-text" id="status-label">Inicializando Core...</div>
+      <div class="phase-text" id="status-label">Germinando núcleo cognitivo...</div>
     </div>
   </div>
 
   <script>
     const { ipcRenderer } = require('electron');
-    
-    const startTime = Date.now();
-    const timerElement = document.getElementById('time-elapsed');
+
+    const scene = document.getElementById('scene');
     const progressBar = document.getElementById('progress-bar');
     const statusLabel = document.getElementById('status-label');
-    const consoleLogs = document.getElementById('console-logs');
-    const modulesList = document.getElementById('modules-list');
 
-    const modulesStateMap = {};
+    // Partículas ligeras flotando en el lienzo transparente
+    const canvas = document.getElementById('particles');
+    const ctx = canvas.getContext('2d');
+    const DPR = window.devicePixelRatio || 1;
+    let width = 520;
+    let height = 520;
 
-    setInterval(() => {
-      const elapsed = ((Date.now() - startTime) / 1000).toFixed(2);
-      timerElement.innerText = `arranque: ${elapsed}s`;
-    }, 50);
-
-    function addLog(text, type = 'system') {
-      const line = document.createElement('div');
-      line.className = `log-line ${type}`;
-      line.innerText = `> ${text}`;
-      consoleLogs.appendChild(line);
-      consoleLogs.scrollTop = consoleLogs.scrollHeight;
+    function resizeCanvas() {
+      width = window.innerWidth || 520;
+      height = window.innerHeight || 520;
+      canvas.width = width * DPR;
+      canvas.height = height * DPR;
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     }
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
 
-    function updateModuleUI(moduleId, state) {
-      if (!moduleId) return;
-      
-      modulesStateMap[moduleId] = state;
-      
-      let element = document.getElementById(`mod_${moduleId}`);
-      if (!element) {
-        element = document.createElement('div');
-        element.id = `mod_${moduleId}`;
-        element.className = 'module-item';
-        modulesList.appendChild(element);
+    const palette = ['96,165,250', '168,85,247', '251,191,36'];
+    const particles = Array.from({ length: 32 }, (_, idx) => ({
+      angle: (Math.PI * 2 * idx) / 32,
+      radius: 85 + Math.random() * 155,
+      speed: (0.004 + Math.random() * 0.007) * (idx % 2 === 0 ? 1 : -1),
+      driftY: (Math.random() - 0.5) * 0.25,
+      size: 1.4 + Math.random() * 2.2,
+      alpha: 0.35 + Math.random() * 0.6,
+      color: palette[idx % palette.length]
+    }));
+
+    function animateParticles() {
+      ctx.clearRect(0, 0, width, height);
+      const cx = width / 2;
+      const cy = height / 2 - 26;
+
+      for (const p of particles) {
+        p.angle += p.speed;
+        const x = cx + Math.cos(p.angle) * p.radius;
+        const y = cy + Math.sin(p.angle) * p.radius * 0.92;
+        ctx.beginPath();
+        ctx.arc(x, y, p.size, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${p.color}, ${p.alpha})`;
+        ctx.fill();
       }
-
-      const stateClass = state.toLowerCase();
-      element.innerHTML = `
-        <span class="module-name">${moduleId}</span>
-        <span class="module-state ${stateClass}">${state}</span>
-      `;
+      requestAnimationFrame(animateParticles);
     }
+    animateParticles();
 
     ipcRenderer.on('init-status', (event, rawData) => {
       try {
         const data = JSON.parse(rawData);
-        
         if (data.progress !== undefined) {
-          progressBar.style.width = `${data.progress}%`;
+          const pct = Math.max(12, Math.min(100, Number(data.progress) || 12));
+          progressBar.style.width = `${pct}%`;
         }
-        
-        if (data.message) {
-          let logType = 'system';
-          if (data.message.includes('ERROR') || data.message.includes('FALLO')) {
-            logType = 'error';
-          } else if (data.message.includes('completada') || data.state === 'Ready') {
-            logType = 'success';
-          }
-          addLog(data.message, logType);
+        if (data.fadeOut) {
+          scene.classList.add('leaving');
+        }
+        if (data.message && !String(data.message).includes('DesktopRuntimeModule')) {
           statusLabel.innerText = data.message;
         }
-
-        if (data.moduleId && data.state) {
-          updateModuleUI(data.moduleId, data.state);
+      } catch {
+        if (rawData && !String(rawData).includes('DesktopRuntimeModule')) {
+          statusLabel.innerText = rawData;
         }
-
-      } catch (err) {
-        addLog(rawData);
-        statusLabel.innerText = rawData;
       }
     });
   </script>

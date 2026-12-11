@@ -14,7 +14,7 @@ try {
   console.warn('⚠️ No se pudo registrar ts-node en Electron:', err.message);
 }
 
-const { app, BrowserWindow, globalShortcut, Tray, Menu, ipcMain, nativeImage, session } = require('electron');
+const { app, BrowserWindow, globalShortcut, Tray, Menu, ipcMain, nativeImage, session, clipboard, desktopCapturer, screen, Notification, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn, execSync } = require('child_process');
@@ -42,6 +42,11 @@ if (isPackaged) {
 }
 const rootDir = path.resolve(__dirname, '../..');
 const APP_PORT = process.env.PORT || '3001';
+
+// Duración mínima visible de la pantalla de carga holográfica (en milisegundos).
+// Puedes ajustar este número libremente (ej: 10000 = 10s, 15000 = 15s, 20000 = 20s).
+const BOOT_MIN_DISPLAY_MS = 15000;
+let bootStartedAt = 0;
 
 // Spawnea el servidor Next.js en segundo plano usando el binario embebido (sin depender de npm global)
 function startNextServer() {
@@ -81,23 +86,35 @@ function getAppIconPath() {
   return fs.existsSync(logoPath) ? logoPath : undefined;
 }
 
-// Crea la pantalla de carga Frameless
+// Crea la pantalla de carga holográfica sin fondo ni caja sobre el escritorio
 function createBootWindow() {
+  bootStartedAt = Date.now();
+  const workArea = screen.getPrimaryDisplay()?.workArea || { x: 0, y: 0, width: 1280, height: 720 };
+  const winSize = Math.min(680, Math.round(Math.min(workArea.width, workArea.height) * 0.85));
+  const x = Math.round(workArea.x + (workArea.width - winSize) / 2);
+  const y = Math.round(workArea.y + (workArea.height - winSize) / 2);
+
   bootWindow = new BrowserWindow({
-    width: 400,
-    height: 400,
+    width: winSize,
+    height: winSize,
+    x,
+    y,
     frame: false,
     transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
     alwaysOnTop: true,
+    skipTaskbar: true,
+    focusable: false,
     resizable: false,
     icon: getAppIconPath(),
-    backgroundColor: '#05050a',
     webPreferences: {
       nodeIntegration: true,
       contextIsolation: false
     }
   });
 
+  bootWindow.setIgnoreMouseEvents(true);
   bootWindow.loadFile(path.join(__dirname, 'boot.html'));
 
   bootWindow.on('closed', () => {
@@ -106,6 +123,8 @@ function createBootWindow() {
 }
 
 function createWindow() {
+  Menu.setApplicationMenu(null);
+
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
@@ -113,22 +132,95 @@ function createWindow() {
     minHeight: 600,
     frame: true,
     show: false, // Oculto inicialmente hasta que el Boot termine
+    autoHideMenuBar: true,
     icon: getAppIconPath(),
     backgroundColor: '#05050a',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      backgroundThrottling: false
     }
   });
+
+  mainWindow.setMenuBarVisibility(false);
+  mainWindow.setMenu(null);
+
+  mainWindow.on('minimize', (event) => {
+    const cfg = configManager.getConfig();
+    if (cfg.minimizeToTray) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+
+  const showMaximizedMainWindow = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!mainWindow.isMaximized()) {
+      mainWindow.maximize();
+    }
+    mainWindow.show();
+    mainWindow.focus();
+  };
 
   const loadURLWithRetry = () => {
     if (!mainWindow) return;
     mainWindow.loadURL(`http://localhost:${APP_PORT}/alpha`).then(() => {
-      if (bootWindow) {
-        bootWindow.close();
+      if (!bootWindow || bootWindow.isDestroyed()) {
+        showMaximizedMainWindow();
+        return;
       }
-      if (mainWindow) mainWindow.show();
+
+      const elapsedMs = Date.now() - (bootStartedAt || Date.now());
+      const remainingMs = Math.max(0, BOOT_MIN_DISPLAY_MS - elapsedMs);
+
+      const revealMainWindow = () => {
+        if (bootWindow && !bootWindow.isDestroyed()) {
+          bootWindow.webContents.send(
+            'init-status',
+            JSON.stringify({ progress: 100, phase: 'ui', fadeOut: true, message: 'Alpha en línea.' })
+          );
+          setTimeout(() => {
+            if (bootWindow && !bootWindow.isDestroyed()) {
+              bootWindow.close();
+            }
+            showMaximizedMainWindow();
+          }, 280);
+        } else {
+          showMaximizedMainWindow();
+        }
+      };
+
+      if (remainingMs <= 300) {
+        revealMainWindow();
+        return;
+      }
+
+      const waitStart = Date.now();
+      const bootPhases = [
+        'Sincronizando geometría primordial...',
+        'Calibrando interfaz cognitiva...',
+        'Preparando sensores de voz y contexto...',
+        'Estabilizando entorno Alpha...'
+      ];
+
+      const ticker = setInterval(() => {
+        if (!bootWindow || bootWindow.isDestroyed()) {
+          clearInterval(ticker);
+          return;
+        }
+        const ratio = Math.min(1, (Date.now() - waitStart) / remainingMs);
+        const pct = Math.round(88 + ratio * 11); // Avanza suave de 88% a 99%
+        const msgIdx = Math.min(bootPhases.length - 1, Math.floor(ratio * bootPhases.length));
+        bootWindow.webContents.send(
+          'init-status',
+          JSON.stringify({ progress: pct, phase: 'ui', message: bootPhases[msgIdx] })
+        );
+        if (ratio >= 1) {
+          clearInterval(ticker);
+          revealMainWindow();
+        }
+      }, 250);
     }).catch(() => {
       console.log('Servidor Alpha no está listo, reintentando en 1000ms...');
       setTimeout(loadURLWithRetry, 1000);
@@ -192,6 +284,14 @@ function createTray() {
         }
       } 
     },
+    {
+      label: 'Ocultar a bandeja (Escucha activa)',
+      click: () => {
+        if (mainWindow) {
+          mainWindow.hide();
+        }
+      }
+    },
     { type: 'separator' },
     { 
       label: 'Reiniciar Alpha', 
@@ -252,7 +352,8 @@ function registerShortcuts() {
     if (voiceAccel) {
       globalShortcut.register(voiceAccel, () => {
         if (mainWindow) {
-          if (!mainWindow.isVisible()) {
+          const cfg = configManager.getConfig();
+          if (!mainWindow.isVisible() && !cfg.backgroundListening) {
             mainWindow.show();
           }
           mainWindow.webContents.send('voice-hotkey-triggered');
@@ -278,18 +379,25 @@ function setupAutoStart() {
 // ==========================================
 
 app.whenReady().then(async () => {
-  // Habilitar permisos de micrófono y medios para la ventana de Alpha
-  const allowedMediaPermissions = new Set(['media', 'microphone', 'audioCapture']);
+  // Habilitar permisos de micrófono, medios y portapapeles para la ventana de Alpha
+  const allowedPermissions = new Set([
+    'media',
+    'microphone',
+    'audioCapture',
+    'clipboard-sanitized-write',
+    'clipboard-write',
+    'clipboard-read'
+  ]);
 
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    if (allowedMediaPermissions.has(permission)) {
+    if (allowedPermissions.has(permission)) {
       return callback(true);
     }
     callback(false);
   });
 
   session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
-    if (allowedMediaPermissions.has(permission)) {
+    if (allowedPermissions.has(permission)) {
       return true;
     }
     return false;
@@ -303,16 +411,25 @@ app.whenReady().then(async () => {
 
   // 3. Ejecutar el boot secuencial de los motores a través del Runtime Sequencer
   await runtime.boot((statusText) => {
-    if (bootWindow) {
+    if (bootWindow && !bootWindow.isDestroyed()) {
       bootWindow.webContents.send('init-status', statusText);
     }
   });
+  if (bootWindow && !bootWindow.isDestroyed()) {
+    bootWindow.webContents.send(
+      'init-status',
+      JSON.stringify({ progress: 88, phase: 'ui', message: 'Preparando interfaz de escritorio...' })
+    );
+  }
 
   // 4. Crear los menús y la ventana principal
   createTray();
   createWindow();
   registerShortcuts();
   setupAutoStart();
+  ensureActionApprovalHandler();
+  ensureScreenCaptureProvider();
+  ensureNativeDesktopProviders();
   appAutoUpdater.initialize(() => mainWindow, () => terminateAllProcesses());
   if (isPackaged && appAutoUpdater.isValidFeedUrl(appAutoUpdater.resolveFeedUrl())) {
     setTimeout(() => {
@@ -473,6 +590,12 @@ ipcMain.handle('alpha-core-chat', async (event, { message, history }) => {
 });
 
 const pendingToolApprovals = new Map();
+let lastCaptureWindowPref = {
+  wasHidden: false,
+  wasMinimized: false,
+  capturedFromBackground: false,
+  expiresAt: 0
+};
 
 function ensureActionApprovalHandler() {
   try {
@@ -482,16 +605,26 @@ function ensureActionApprovalHandler() {
         if (!mainWindow || mainWindow.isDestroyed()) {
           return resolve('deny');
         }
+        const wasHidden = !mainWindow.isVisible();
+        const wasMinimized = mainWindow.isMinimized();
+
         const timer = setTimeout(() => {
           pendingToolApprovals.delete(req.approvalId);
           resolve('deny');
         }, 120000);
 
-        pendingToolApprovals.set(req.approvalId, (decision) => {
-          clearTimeout(timer);
-          resolve(decision);
+        pendingToolApprovals.set(req.approvalId, {
+          toolName: req.toolName,
+          wasHidden,
+          wasMinimized,
+          resolve: (decision) => {
+            clearTimeout(timer);
+            resolve(decision);
+          }
         });
 
+        if (wasMinimized) mainWindow.restore();
+        if (wasHidden) mainWindow.show();
         mainWindow.webContents.send('action-approval-required', req);
       });
     });
@@ -500,11 +633,150 @@ function ensureActionApprovalHandler() {
   }
 }
 
+function ensureScreenCaptureProvider() {
+  try {
+    const { ScreenCaptureExecutor } = require('../../core/action-os/executors/screen-capture-executor');
+    ScreenCaptureExecutor.setCaptureProvider(async ({ target, windowTitle }) => {
+      let temporarilyMinimized = false;
+
+      if (target === 'screen' && mainWindow && !mainWindow.isDestroyed()) {
+        const bgPrefActive =
+          lastCaptureWindowPref.expiresAt > Date.now() &&
+          lastCaptureWindowPref.capturedFromBackground;
+
+        if (bgPrefActive) {
+          lastCaptureWindowPref.expiresAt = 0;
+          if (lastCaptureWindowPref.wasHidden && mainWindow.isVisible()) {
+            mainWindow.hide();
+          } else if (lastCaptureWindowPref.wasMinimized && !mainWindow.isMinimized()) {
+            mainWindow.minimize();
+          }
+          await new Promise((r) => setTimeout(r, 340));
+        } else if (mainWindow.isVisible() && !mainWindow.isMinimized()) {
+          temporarilyMinimized = true;
+          mainWindow.minimize();
+          await new Promise((r) => setTimeout(r, 340));
+        }
+      }
+
+      try {
+        const primary = screen.getPrimaryDisplay();
+        const dipSize = primary?.size || { width: 1280, height: 720 };
+        const scale = Math.min(1, 1440 / Math.max(1, dipSize.width), 900 / Math.max(1, dipSize.height));
+        const thumbWidth = Math.max(640, Math.round(dipSize.width * scale));
+        const thumbHeight = Math.max(360, Math.round(dipSize.height * scale));
+
+        const sources = await desktopCapturer.getSources({
+          types: target === 'window' ? ['window', 'screen'] : ['screen'],
+          thumbnailSize: { width: thumbWidth, height: thumbHeight }
+        });
+
+        if (!sources || sources.length === 0) {
+          throw new Error('No se encontraron pantallas o ventanas activas para capturar.');
+        }
+
+        let selected = sources[0];
+        if (target === 'window') {
+          const externalWindows = sources.filter(
+            (s) => s.id.startsWith('window:') && !/^Alpha(\s|$)/i.test((s.name || '').trim())
+          );
+          if (windowTitle) {
+            const needle = windowTitle.toLowerCase();
+            selected =
+              externalWindows.find((s) => (s.name || '').toLowerCase().includes(needle)) ||
+              sources.find((s) => (s.name || '').toLowerCase().includes(needle)) ||
+              externalWindows[0] ||
+              sources[0];
+          } else {
+            selected = externalWindows[0] || sources[0];
+          }
+        }
+
+        const jpegBuf = selected.thumbnail.toJPEG(85);
+        const imgSize = selected.thumbnail.getSize();
+        return {
+          sourceName: selected.name || 'Pantalla Principal',
+          target,
+          mimeType: 'image/jpeg',
+          width: imgSize.width || thumbWidth,
+          height: imgSize.height || thumbHeight,
+          base64: jpegBuf.toString('base64'),
+          byteLength: jpegBuf.length
+        };
+      } finally {
+        if (temporarilyMinimized && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.restore();
+        }
+      }
+    });
+  } catch (e) {
+    console.error('[Main] No se pudo registrar ScreenCaptureExecutor:', e);
+  }
+}
+
+function ensureNativeDesktopProviders() {
+  try {
+    const iconPath = getAppIconPath();
+    const { NotificationExecutor } = require('../../core/action-os/executors/notification-executor');
+    NotificationExecutor.setNotificationProvider(({ title, body, sound }) => {
+      if (Notification.isSupported()) {
+        new Notification({
+          title: title || 'Alpha',
+          body: body || '',
+          icon: iconPath,
+          silent: !sound
+        }).show();
+      }
+    });
+
+    const { BrowserExecutor } = require('../../core/action-os/executors/browser-executor');
+    BrowserExecutor.setExternalOpener((url) => shell.openExternal(url));
+
+    const { desktopTimerService } = require('../../core/action-os/timers/desktop-timer-service');
+    desktopTimerService.setTriggerHandler((timer) => {
+      if (Notification.isSupported()) {
+        new Notification({
+          title: timer.title || 'Recordatorio de Alpha',
+          body: timer.message || '',
+          icon: iconPath,
+          silent: false
+        }).show();
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('desktop-timer-triggered', timer);
+      }
+    });
+  } catch (e) {
+    console.error('[Main] No se pudieron registrar proveedores nativos de escritorio:', e);
+  }
+}
+
 ipcMain.handle('action-approval-respond', async (event, { approvalId, decision }) => {
-  const resolver = pendingToolApprovals.get(approvalId);
-  if (resolver) {
+  const entry = pendingToolApprovals.get(approvalId);
+  if (entry) {
     pendingToolApprovals.delete(approvalId);
-    resolver(decision || 'deny');
+    const chosen = decision || 'deny';
+    if (
+      entry.toolName === 'screen_capture_analyze' &&
+      (entry.wasHidden || entry.wasMinimized) &&
+      mainWindow &&
+      !mainWindow.isDestroyed()
+    ) {
+      if (chosen !== 'deny') {
+        lastCaptureWindowPref = {
+          wasHidden: entry.wasHidden,
+          wasMinimized: entry.wasMinimized,
+          capturedFromBackground: true,
+          expiresAt: Date.now() + 30000
+        };
+      }
+      if (entry.wasHidden) {
+        mainWindow.hide();
+      } else if (entry.wasMinimized) {
+        mainWindow.minimize();
+      }
+    }
+    entry.resolve(chosen);
     return true;
   }
   return false;
@@ -512,6 +784,8 @@ ipcMain.handle('action-approval-respond', async (event, { approvalId, decision }
 
 ipcMain.on('alpha-core-chat-stream', async (event, { requestId, message, history, workspaceDir }) => {
   ensureActionApprovalHandler();
+  ensureScreenCaptureProvider();
+  ensureNativeDesktopProviders();
   const { brainOS } = require('../../core/brain-os');
   const candidateWs = (workspaceDir && workspaceDir.trim()) || configManager.getConfig().workspaceDir || '';
   const effectiveWorkspaceDir = candidateWs && fs.existsSync(candidateWs) ? candidateWs : rootDir;
@@ -960,6 +1234,34 @@ ipcMain.handle('user-model-get', async () => {
 ipcMain.handle('user-model-reset', async () => {
   const { userModelManager } = require('../../core/genesis-core');
   return userModelManager.resetProfile(await resolveActiveUserId());
+});
+
+ipcMain.handle('copy-text-to-clipboard', async (event, text) => {
+  try {
+    clipboard.writeText(String(text ?? ''));
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('window-control', async (event, mode) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (mode === 'minimize') {
+    mainWindow.minimize();
+    return true;
+  }
+  if (mode === 'hide-to-tray') {
+    mainWindow.hide();
+    return true;
+  }
+  if (mode === 'show') {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    return true;
+  }
+  return false;
 });
 
 // Handler IPC para Salir limpiamente de Alpha y matar subprocesos

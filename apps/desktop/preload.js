@@ -95,5 +95,7 @@ contextBridge.exposeInMainWorld('alphaAPI', {
   creatorAuthorityStatus: (workspaceDir) => ipcRenderer.invoke('creator-authority-status', workspaceDir),
   userModelGet: () => ipcRenderer.invoke('user-model-get'),
   userModelReset: () => ipcRenderer.invoke('user-model-reset'),
+  copyText: (text) => ipcRenderer.invoke('copy-text-to-clipboard', text),
+  windowControl: (mode) => ipcRenderer.invoke('window-control', mode),
   quitApp: () => ipcRenderer.invoke('quit-app')
 });

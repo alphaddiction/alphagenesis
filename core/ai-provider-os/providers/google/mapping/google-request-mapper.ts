@@ -48,10 +48,25 @@ export class GoogleRequestMapper {
         };
 
         const prev = contents[contents.length - 1];
+        const partsToPush: any[] = [part];
+        if (Array.isArray(m.attachments)) {
+          for (const att of m.attachments) {
+            if (att?.data) {
+              const cleanMime = String(att.mimeType || 'image/jpeg').split(';')[0].trim() || 'image/jpeg';
+              partsToPush.push({
+                inlineData: {
+                  mimeType: cleanMime,
+                  data: att.data
+                }
+              });
+            }
+          }
+        }
+
         if (prev && prev.role === 'user' && prev.parts.some(p => p.functionResponse)) {
-          prev.parts.push(part);
+          prev.parts.push(...partsToPush);
         } else {
-          contents.push({ role: 'user', parts: [part] });
+          contents.push({ role: 'user', parts: partsToPush });
         }
         continue;
       }

@@ -21,6 +21,8 @@ class ConfigManager {
       localModelName: 'llama3',
       workspaceDir: '',
       autoStart: false,
+      minimizeToTray: false,
+      backgroundListening: true,
       shortcut: 'CommandOrControl+Alt+A',
       voiceShortcut: 'CommandOrControl+Shift+M',
       wakeWord: 'oye alpha',

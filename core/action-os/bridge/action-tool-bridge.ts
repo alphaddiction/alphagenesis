@@ -7,6 +7,8 @@ import {
   publishCreatorUpdateToGithub,
   issueCloudAccessTokenAsCreator
 } from '../creator/creator-tools';
+import { ScreenCaptureExecutor } from '../executors/screen-capture-executor';
+import { desktopTimerService } from '../timers/desktop-timer-service';
 
 export type ToolApprovalDecision = 'allow_once' | 'allow_session' | 'deny';
 
@@ -23,6 +25,8 @@ export type ToolApprovalHandler = (req: IToolApprovalRequest) => Promise<ToolApp
 const SENSITIVE_TOOLS = new Set([
   'shell_execute',
   'filesystem_write',
+  'screen_capture_analyze',
+  'open_external_url',
   'creator_github_publish',
   'creator_issue_access_token'
 ]);
@@ -254,6 +258,127 @@ export class ActionToolBridge {
               }
             }
           }
+        },
+        {
+          name: 'clipboard_read',
+          description:
+            'Lee el texto actual copiado en el portapapeles real de Windows para explicar errores, código o texto que el usuario acaba de copiar.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {}
+          }
+        },
+        {
+          name: 'clipboard_write',
+          description:
+            'Escribe texto o código útil directamente en el portapapeles real de Windows para que el usuario pueda pegarlo al instante.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              text: {
+                type: 'STRING',
+                description: 'Texto o código exacto a copiar al portapapeles.'
+              }
+            },
+            required: ['text']
+          }
+        },
+        {
+          name: 'screen_capture_analyze',
+          description:
+            'Toma una captura visual puntual de la pantalla o ventana del usuario (solo bajo petición explícita y previa confirmación) para analizar errores, UI o código en pantalla.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              target: {
+                type: 'STRING',
+                description: '"screen" para pantalla completa (por defecto) o "window" para buscar una ventana concreta.'
+              },
+              windowTitle: {
+                type: 'STRING',
+                description: 'Opcional si target="window": título parcial de la ventana a capturar (ej: "Visual Studio Code").'
+              }
+            }
+          }
+        },
+        {
+          name: 'web_read_page',
+          description:
+            'Lee y extrae el texto principal de una URL pública (http/https) para resumir documentación, artículos o páginas web reales.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              url: {
+                type: 'STRING',
+                description: 'URL pública completa empezando por https:// o http://'
+              }
+            },
+            required: ['url']
+          }
+        },
+        {
+          name: 'open_external_url',
+          description:
+            'Abre una URL pública (http/https) en el navegador predeterminado del ordenador del usuario.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              url: {
+                type: 'STRING',
+                description: 'URL pública completa empezando por https:// o http://'
+              }
+            },
+            required: ['url']
+          }
+        },
+        {
+          name: 'timer_set',
+          description:
+            'Programa un temporizador o recordatorio real en el escritorio que avisará con notificación nativa y voz al cumplirse el tiempo.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              title: {
+                type: 'STRING',
+                description: 'Título breve del recordatorio (ej: "Revisar deploy").'
+              },
+              message: {
+                type: 'STRING',
+                description: 'Mensaje completo que dirá y mostrará Alpha al vencer.'
+              },
+              delaySeconds: {
+                type: 'NUMBER',
+                description: 'Tiempo de espera en segundos (usa esto o minutes).'
+              },
+              minutes: {
+                type: 'NUMBER',
+                description: 'Tiempo de espera en minutos (ej: 10).'
+              }
+            },
+            required: ['title']
+          }
+        },
+        {
+          name: 'timer_list',
+          description: 'Lista los temporizadores y recordatorios activos o recientes en Alpha Desktop.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {}
+          }
+        },
+        {
+          name: 'timer_cancel',
+          description: 'Cancela un temporizador programado indicando su timerId.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              timerId: {
+                type: 'STRING',
+                description: 'Identificador del temporizador devuelto por timer_set o timer_list.'
+              }
+            },
+            required: ['timerId']
+          }
         }
     ];
 
@@ -376,6 +501,7 @@ export class ActionToolBridge {
       }
 
       let result: any;
+      let attachment: { mimeType: string; data: string } | null = null;
 
       switch (toolName) {
         case 'filesystem_read': {
@@ -561,6 +687,98 @@ export class ActionToolBridge {
           break;
         }
 
+        case 'clipboard_read': {
+          result = await this.runExecutorAction({
+            executorId: 'clipboard',
+            name: 'clipboard:read',
+            description: 'Lectura del portapapeles de Windows',
+            workspacePath,
+            parameters: { operation: 'read' },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'clipboard_write': {
+          result = await this.runExecutorAction({
+            executorId: 'clipboard',
+            name: 'clipboard:write',
+            description: 'Escritura al portapapeles de Windows',
+            workspacePath,
+            parameters: { operation: 'write', text: String(toolArgs?.text ?? '') },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'screen_capture_analyze': {
+          result = await this.runExecutorAction({
+            executorId: 'screen_capture',
+            name: `screen:${toolArgs?.target === 'window' ? 'window' : 'screen'}`,
+            description: 'Captura puntual de pantalla para análisis multimodal',
+            workspacePath,
+            parameters: {
+              target: toolArgs?.target === 'window' ? 'window' : 'screen',
+              windowTitle: typeof toolArgs?.windowTitle === 'string' ? toolArgs.windowTitle : undefined
+            },
+            requestId,
+            toolName
+          });
+          if (result?.captureId) {
+            attachment = ScreenCaptureExecutor.takeAttachment(result.captureId);
+          }
+          break;
+        }
+
+        case 'web_read_page': {
+          result = await this.runExecutorAction({
+            executorId: 'browser',
+            name: `web:read`,
+            description: `Lectura web de ${toolArgs?.url}`,
+            workspacePath,
+            parameters: { operation: 'read', url: String(toolArgs?.url || '') },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'open_external_url': {
+          result = await this.runExecutorAction({
+            executorId: 'browser',
+            name: `web:open`,
+            description: `Abrir enlace externo ${toolArgs?.url}`,
+            workspacePath,
+            parameters: { operation: 'open', url: String(toolArgs?.url || '') },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'timer_set': {
+          result = desktopTimerService.scheduleTimer({
+            title: toolArgs?.title,
+            message: toolArgs?.message,
+            delaySeconds: toolArgs?.delaySeconds !== undefined ? Number(toolArgs.delaySeconds) : undefined,
+            minutes: toolArgs?.minutes !== undefined ? Number(toolArgs.minutes) : undefined
+          });
+          break;
+        }
+
+        case 'timer_list': {
+          result = desktopTimerService.listTimers();
+          break;
+        }
+
+        case 'timer_cancel': {
+          const cancelled = desktopTimerService.cancelTimer(String(toolArgs?.timerId || ''));
+          result = { cancelled, timerId: toolArgs?.timerId };
+          break;
+        }
+
         case 'creator_git_status_diff': {
           result = await inspectCreatorGitStatus(workspacePath);
           break;
@@ -604,7 +822,8 @@ export class ActionToolBridge {
       return {
         success: true,
         toolName,
-        data: result
+        data: result,
+        ...(attachment ? { attachment } : {})
       };
 
     } catch (err: any) {

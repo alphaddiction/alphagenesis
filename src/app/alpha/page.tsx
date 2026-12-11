@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { voiceManager, formatKeyboardEventToAccelerator, matchStopWord } from '@/lib/voice-manager';
+import { matchInstantVoiceCommand, InstantVoiceCommand } from '@/lib/voice-commands';
+import { copyTextSafely } from '@/lib/clipboard';
 import { AlphaSelect } from '@/components/alpha/AlphaSelect';
 import { AuthGateScreen } from '@/components/alpha/AuthGateScreen';
 import { HelpConsentsModal, UserConsents } from '@/components/alpha/HelpConsentsModal';
@@ -136,6 +138,7 @@ export default function AlphaStandalonePage() {
   const soundEnabledRef = useRef<boolean>(true);
   const messagesRef = useRef<Message[]>(messages);
   const handleSendMessageRef = useRef<(overrideText?: string) => Promise<void>>(async () => {});
+  const executeInstantVoiceCommandRef = useRef<(cmd: InstantVoiceCommand) => void>(() => {});
   const continuousVoiceLoopRef = useRef<boolean>(false);
   const shouldRearmMicRef = useRef<boolean>(false);
   const [voiceIdentity, setVoiceIdentity] = useState<any>(null);
@@ -187,13 +190,16 @@ export default function AlphaStandalonePage() {
   const [newTokenNote, setNewTokenNote] = useState<string>('');
   const [newTokenSingleUse, setNewTokenSingleUse] = useState<boolean>(true);
   const [creatorAuthority, setCreatorAuthority] = useState<any>(null);
+  const [minimizeToTray, setMinimizeToTray] = useState<boolean>(false);
+  const [backgroundListening, setBackgroundListening] = useState<boolean>(true);
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
   const [userConsents, setUserConsents] = useState<UserConsents>({
     voiceCapture: true,
     ambientListening: false,
     persistentMemory: true,
     adaptiveUserModel: true,
-    cloudFallback: true
+    cloudFallback: true,
+    screenCapture: true
   });
   const [pendingApproval, setPendingApproval] = useState<{
     approvalId: string;
@@ -227,6 +233,8 @@ export default function AlphaStandalonePage() {
     wakeWord?: string;
     stopWord?: string;
     wakeWordEnabled?: boolean;
+    minimizeToTray?: boolean;
+    backgroundListening?: boolean;
   }
 
   // System Config
@@ -331,6 +339,8 @@ export default function AlphaStandalonePage() {
           setStopWordInput(cfg.stopWord || 'para alpha');
           stopWordRef.current = cfg.stopWord || 'para alpha';
           setWakeWordEnabled(cfg.wakeWordEnabled !== undefined ? !!cfg.wakeWordEnabled : true);
+          setMinimizeToTray(!!cfg.minimizeToTray);
+          setBackgroundListening(cfg.backgroundListening !== undefined ? !!cfg.backgroundListening : true);
           setIsDeveloperMode(!!cfg.developerMode);
           setSoundEnabled(!!cfg.soundEnabled);
           setUsername(cfg.username || 'Alberto');
@@ -403,6 +413,27 @@ export default function AlphaStandalonePage() {
       window.alphaAPI.onEvent?.('action-approval-required', (req: any) => {
         if (req?.approvalId) {
           setPendingApproval(req);
+        }
+      });
+      window.alphaAPI.onEvent?.('navigate-to-tab', (tabName: string) => {
+        if (tabName === 'chat' || tabName === 'workspaces' || tabName === 'objectives' || tabName === 'planner' || tabName === 'agents' || tabName === 'marketplace' || tabName === 'settings') {
+          setActiveTab(tabName);
+        }
+      });
+      window.alphaAPI.onEvent?.('desktop-timer-triggered', (timer: { title?: string; message?: string }) => {
+        const title = timer?.title || 'Recordatorio';
+        const body = timer?.message || title;
+        addLog(`Timer: "${title}" activado.`);
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: `⏰ **Recordatorio:** ${title}${body !== title ? ` — ${body}` : ''}`,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          }
+        ]);
+        if (soundEnabledRef.current) {
+          void voiceManager.speak(`Recordatorio: ${title}. ${body !== title ? body : ''}`);
         }
       });
       window.alphaAPI.voiceSttGetPreferences?.().then((prefs) => {
@@ -504,7 +535,7 @@ export default function AlphaStandalonePage() {
       rate: 1.05,
       username,
       handsFreeMode: handsFreeVoice,
-      silenceDelayMs: 1000
+      silenceDelayMs: 1650
     });
 
     voiceManager.setCallbacks({
@@ -546,6 +577,11 @@ export default function AlphaStandalonePage() {
             voiceManager.stopSpeaking();
             voiceManager.stopListening();
             addLog(`VoiceControls: Voz desactivada por palabra clave ("${stopWordRef.current}").`);
+            return;
+          }
+          const instantCmd = matchInstantVoiceCommand(transcript);
+          if (instantCmd) {
+            executeInstantVoiceCommandRef.current(instantCmd);
             return;
           }
           if (meta?.autoSend) {
@@ -665,6 +701,11 @@ export default function AlphaStandalonePage() {
     voiceManager.startWakeWordMonitor(wakeWord, (commandText) => {
       addLog(`VoiceControls: Palabra clave "${wakeWord}" detectada.`);
       if (commandText) {
+        const instantCmd = matchInstantVoiceCommand(commandText);
+        if (instantCmd) {
+          executeInstantVoiceCommandRef.current(instantCmd);
+          return;
+        }
         shouldRearmMicRef.current = continuousVoiceLoopRef.current;
         handleSendMessageRef.current(commandText);
       } else {
@@ -1022,6 +1063,34 @@ export default function AlphaStandalonePage() {
 
   handleSendMessageRef.current = handleSendMessage;
 
+  const executeInstantVoiceCommand = (cmd: InstantVoiceCommand) => {
+    addLog(`VoiceCommand: Ejecutando orden local -> ${cmd.label}`);
+    switch (cmd.type) {
+      case 'stop_listening':
+        shouldRearmMicRef.current = false;
+        setContinuousVoiceLoop(false);
+        voiceManager.stopSpeaking();
+        voiceManager.stopListening();
+        return;
+      case 'navigate_tab':
+        setActiveTab(cmd.tab);
+        void window.alphaAPI?.windowControl?.('show');
+        if (soundEnabledRef.current) void voiceManager.speak(`Abriendo ${cmd.label.replace('Abrir ', '')}.`);
+        return;
+      case 'window_control':
+        void window.alphaAPI?.windowControl?.(cmd.mode);
+        return;
+      case 'set_jarvis_mode':
+        setIsJarvisMode(cmd.enabled);
+        setActiveTab('chat');
+        if (soundEnabledRef.current) {
+          void voiceManager.speak(cmd.enabled ? 'Modo voz activado.' : 'Volviendo al chat normal.');
+        }
+        return;
+    }
+  };
+  executeInstantVoiceCommandRef.current = executeInstantVoiceCommand;
+
   // Guardar cambios en configuración
   const handleSaveSettings = async (updatedFields: Partial<AppConfig>) => {
     const nextConfig = { ...config, ...updatedFields };
@@ -1350,9 +1419,12 @@ export default function AlphaStandalonePage() {
 
   // Copiar contenido de texto
   const copyToClipboard = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
+    void copyTextSafely(text).then((ok) => {
+      if (ok) {
+        setCopiedId(id);
+        setTimeout(() => setCopiedId(null), 2000);
+      }
+    });
   };
 
   // Generar trazados de gráficos sparklines
@@ -1689,7 +1761,12 @@ export default function AlphaStandalonePage() {
                 }`}
               >
                 <Icon className={`w-4.5 h-4.5 ${isActive ? 'text-purple-400' : 'text-gray-50'}`} />
-                {item.label}
+                <span className="flex-1 text-left">{item.label}</span>
+                {item.id === 'marketplace' && (
+                  <span className="text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/25 text-amber-300">
+                    Pronto
+                  </span>
+                )}
               </button>
             );
           })}
@@ -2024,9 +2101,25 @@ export default function AlphaStandalonePage() {
                 </button>
               </>
             )}
-            <div className="text-[10px] text-gray-400 bg-white/[0.02] border border-white/5 px-3 py-1.5 rounded-xl font-mono">
-              v1.0.0
-            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              title={
+                appUpdateState?.status === 'available' || appUpdateState?.status === 'downloaded'
+                  ? `Actualización disponible: v${appUpdateState.availableVersion}`
+                  : 'Ver versión y actualizaciones'
+              }
+              className={`text-[10px] px-3 py-1.5 rounded-xl font-mono border flex items-center gap-1.5 transition-all ${
+                appUpdateState?.status === 'available' || appUpdateState?.status === 'downloaded'
+                  ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/35 hover:bg-emerald-500/20'
+                  : 'text-gray-400 bg-white/[0.02] border-white/5 hover:border-white/15'
+              }`}
+            >
+              <span>v{appUpdateState?.currentVersion || systemUpdateInfo?.currentVersion || '0.1.0'}</span>
+              {(appUpdateState?.status === 'available' || appUpdateState?.status === 'downloaded') && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              )}
+            </button>
 
             <button
               onClick={() => {
@@ -3360,33 +3453,71 @@ export default function AlphaStandalonePage() {
           {activeTab === 'marketplace' && (
             <div className="space-y-6">
               <div className="p-6 bg-[#0b0c16]/50 border border-white/5 rounded-2xl">
-                <h3 className="text-xs font-bold text-white uppercase tracking-wider mb-2 font-mono flex items-center gap-2">
-                  <Globe className="w-4.5 h-4.5 text-blue-400" />
-                  Marketplace de Plugins
-                </h3>
-                <p className="text-[11px] text-gray-500 mb-6 font-medium">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2">
+                    <Globe className="w-4.5 h-4.5 text-blue-400" />
+                    Marketplace de Plugins
+                  </h3>
+                  <span className="text-[9px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 text-amber-300">
+                    Próximamente
+                  </span>
+                </div>
+                <p className="text-[11px] text-gray-500 mb-4 font-medium">
                   Instale plugins certificados para ampliar el Capability Registry y habilitar nuevas habilidades lógicas para Alpha.
                 </p>
+                <div className="mb-6 p-3.5 rounded-xl bg-amber-500/[0.04] border border-amber-500/20 flex items-start gap-2.5">
+                  <Sparkles className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                  <p className="text-[10px] text-gray-300 leading-relaxed">
+                    <span className="font-bold text-amber-200">Vista previa de ecosistema:</span> la instalación dinámica de conectores externos (como <span className="font-mono text-white">Notion Sync</span> o servidores MCP) llegará en próximas versiones. Las capacidades marcadas como <span className="text-emerald-400 font-semibold">Activo de serie</span> ya funcionan hoy de forma nativa en Alpha.
+                  </p>
+                </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   {[
-                    { name: 'Web Scraper API', author: 'OpenGenesis', desc: 'Extrae contenido semántico de páginas web.', installed: true },
-                    { name: 'File Controller', author: 'OpenGenesis', desc: 'Escritura y lectura segura de archivos locales.', installed: true },
-                    { name: 'Notion Sync', author: 'Comunidad', desc: 'Integre sus objetivos en tableros de Notion.', installed: false }
+                    {
+                      name: 'Web Scraper API',
+                      author: 'OpenGenesis',
+                      desc: 'Lectura y extracción de contenido semántico de páginas web.',
+                      status: 'included' as const,
+                    },
+                    {
+                      name: 'File Controller',
+                      author: 'OpenGenesis',
+                      desc: 'Escritura y lectura segura de archivos locales en tu workspace.',
+                      status: 'included' as const,
+                    },
+                    {
+                      name: 'Notion Sync',
+                      author: 'Comunidad · v1.x',
+                      desc: 'Integre sus objetivos, notas y tableros directamente con Notion.',
+                      status: 'coming_soon' as const,
+                    },
                   ].map((plug, i) => (
-                    <div key={i} className="p-4 rounded-xl bg-white/[0.01] border border-white/5 hover:bg-white/[0.02] transition-all flex flex-col justify-between h-36">
+                    <div
+                      key={i}
+                      className="p-4 rounded-xl bg-white/[0.01] border border-white/5 hover:bg-white/[0.02] transition-all flex flex-col justify-between min-h-[156px]"
+                    >
                       <div>
-                        <div className="flex justify-between items-start">
+                        <div className="flex justify-between items-start gap-2">
                           <h4 className="text-xs font-bold text-white font-mono leading-tight">{plug.name}</h4>
+                          {plug.status === 'coming_soon' && (
+                            <span className="text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-300 shrink-0">
+                              Pronto
+                            </span>
+                          )}
                         </div>
                         <span className="text-[8px] font-mono text-gray-500">por {plug.author}</span>
                         <p className="text-[9px] text-gray-400 mt-2 font-medium leading-normal">{plug.desc}</p>
                       </div>
-                      <button className={`w-full py-1.5 mt-3 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all ${
-                        plug.installed 
-                          ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 cursor-default'
-                          : 'bg-purple-600 hover:bg-purple-500 text-white'
-                      }`}>
-                        {plug.installed ? 'Instalado' : 'Instalar'}
+                      <button
+                        type="button"
+                        disabled
+                        className={`w-full py-1.5 mt-3 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all cursor-not-allowed ${
+                          plug.status === 'included'
+                            ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400'
+                            : 'bg-amber-500/10 border border-amber-500/20 text-amber-300/90'
+                        }`}
+                      >
+                        {plug.status === 'included' ? 'Activo de serie' : 'Próximamente'}
                       </button>
                     </div>
                   ))}
@@ -3685,6 +3816,58 @@ export default function AlphaStandalonePage() {
                         Guardar
                       </button>
                     </div>
+                  </div>
+                  {/* Escucha en segundo plano y bandeja */}
+                  <div className="flex justify-between items-center gap-4 pt-2 border-t border-white/5">
+                    <div>
+                      <h4 className="text-xs font-bold text-white font-mono">Escucha y Respuesta en Segundo Plano</h4>
+                      <p className="text-[10px] text-gray-500 font-medium">
+                        Mantiene activo &ldquo;{wakeWord}&rdquo; y los avisos hablados aunque minimices Alpha o uses otras ventanas sin robar foco.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !backgroundListening;
+                        setBackgroundListening(next);
+                        handleSaveSettings({ backgroundListening: next });
+                      }}
+                      className={`w-11 h-6 rounded-full transition-all duration-300 relative border flex-shrink-0 ${
+                        backgroundListening
+                          ? 'bg-emerald-600 border-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.3)]'
+                          : 'bg-white/5 border-white/10'
+                      }`}
+                    >
+                      <span className={`absolute top-0.5 w-4.5 h-4.5 rounded-full bg-white transition-all duration-300 ${
+                        backgroundListening ? 'left-5.5' : 'left-0.5'
+                      }`} />
+                    </button>
+                  </div>
+
+                  <div className="flex justify-between items-center gap-4 pt-1">
+                    <div>
+                      <h4 className="text-xs font-bold text-white font-mono">Minimizar a la Bandeja del Sistema</h4>
+                      <p className="text-[10px] text-gray-500 font-medium">
+                        Si se activa, oculta el icono de la barra inferior y lo deja solo junto al reloj/WiFi. Desactívalo para mantenerlo visible abajo aunque escuche en segundo plano.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !minimizeToTray;
+                        setMinimizeToTray(next);
+                        handleSaveSettings({ minimizeToTray: next });
+                      }}
+                      className={`w-11 h-6 rounded-full transition-all duration-300 relative border flex-shrink-0 ${
+                        minimizeToTray
+                          ? 'bg-purple-600 border-purple-500 shadow-[0_0_8px_rgba(168,85,247,0.3)]'
+                          : 'bg-white/5 border-white/10'
+                      }`}
+                    >
+                      <span className={`absolute top-0.5 w-4.5 h-4.5 rounded-full bg-white transition-all duration-300 ${
+                        minimizeToTray ? 'left-5.5' : 'left-0.5'
+                      }`} />
+                    </button>
                   </div>
                 </div>
 
@@ -4477,10 +4660,10 @@ export default function AlphaStandalonePage() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => navigator.clipboard.writeText(lastIssuedToken)}
+                      onClick={() => copyToClipboard(lastIssuedToken, 'issued-token')}
                       className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] text-white shrink-0"
                     >
-                      Copiar
+                      {copiedId === 'issued-token' ? 'Copiado' : 'Copiar'}
                     </button>
                   </div>
                 )}
@@ -4814,6 +4997,24 @@ export default function AlphaStandalonePage() {
                   {pendingApproval.arguments?.note && (
                     <div className="text-gray-300">Nota: {pendingApproval.arguments.note}</div>
                   )}
+                </>
+              ) : pendingApproval.toolName === 'screen_capture_analyze' ? (
+                <>
+                  <div className="text-[10px] text-amber-300 uppercase">Visión de Pantalla (Captura puntual):</div>
+                  <div className="text-cyan-300">
+                    Objetivo: {pendingApproval.arguments?.target === 'window' ? 'Ventana externa' : 'Pantalla completa'}
+                  </div>
+                  {pendingApproval.arguments?.windowTitle && (
+                    <div className="text-purple-300">Ventana solicitada: {pendingApproval.arguments.windowTitle}</div>
+                  )}
+                  <div className="text-gray-400">
+                    Solo se toma una imagen JPEG puntual y no se guarda en disco ni en Actions.json.
+                  </div>
+                </>
+              ) : pendingApproval.toolName === 'open_external_url' ? (
+                <>
+                  <div className="text-[10px] text-amber-300 uppercase">Abrir Enlace Externo en Navegador:</div>
+                  <div className="text-cyan-300 break-all">{pendingApproval.arguments?.url}</div>
                 </>
               ) : (
                 <>

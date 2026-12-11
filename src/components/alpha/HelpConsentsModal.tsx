@@ -20,6 +20,7 @@ export interface UserConsents {
   persistentMemory: boolean;
   adaptiveUserModel: boolean;
   cloudFallback: boolean;
+  screenCapture?: boolean;
 }
 
 interface HelpConsentsModalProps {
@@ -212,12 +213,17 @@ export function HelpConsentsModal({
                       desc: 'Autoriza a Alpha a aprender tu forma de expresarte, jerga y rutinas para responder de forma más cercana.'
                     },
                     {
+                      key: 'screenCapture' as const,
+                      title: 'Visión de Pantalla bajo Demanda',
+                      desc: 'Permite capturas puntuales de tu pantalla o ventana solo cuando tú se lo pidas y tras pulsar Confirmar.'
+                    },
+                    {
                       key: 'ambientListening' as const,
-                      title: 'Escucha Ambiental / Reuniones (Cuando se active)',
-                      desc: 'Modo pasivo para resumir reuniones sin interrumpir salvo cuando digas la palabra clave.'
+                      title: 'Escucha Ambiental / Reuniones (Fase v1.0.1 Móvil)',
+                      desc: 'Modo pasivo reservado para v1.0.1 móvil para resumir reuniones sin interrumpir.'
                     }
                   ].map((item) => {
-                    const enabled = consents[item.key];
+                    const enabled = item.key === 'screenCapture' ? consents.screenCapture !== false : Boolean(consents[item.key]);
                     return (
                       <div
                         key={item.key}

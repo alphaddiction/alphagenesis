@@ -273,11 +273,14 @@ export class BrainOS {
                 requestId
               );
 
+              const { attachment, ...serializableResult } = executionResult || {};
+
               currentMessages.push({
                 role: 'function',
                 name: tc.name,
                 ...(tc.remoteCallId ? { toolCallId: tc.remoteCallId } : {}),
-                content: JSON.stringify(executionResult)
+                content: JSON.stringify(serializableResult),
+                ...(attachment?.data ? { attachments: [attachment] } : {})
               });
             }
 

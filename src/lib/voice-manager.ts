@@ -34,9 +34,9 @@ export class VoiceManager {
     private language: string = 'es-ES';
     private activeUsername: string = '';
     private handsFreeMode: boolean = true;
-    private silenceDelayMs: number = 1000;
+    private silenceDelayMs: number = 1650;
     private minSpeechMs: number = 300;
-    private rmsThreshold: number = 0.016;
+    private rmsThreshold: number = 0.013;
     private vadTimer: ReturnType<typeof setInterval> | null = null;
     private vadAudioContext: AudioContext | null = null;
     private speechSilenceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -45,6 +45,10 @@ export class VoiceManager {
     private bargeInContext: AudioContext | null = null;
     private speechQueue: string[] = [];
     private speechCancelled: boolean = false;
+    private speechSessionId: number = 0;
+    private activeUtterances = new Set<SpeechSynthesisUtterance>();
+    private speechNextTimer: ReturnType<typeof setTimeout> | null = null;
+    private speechKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
     private wakeWordActive: boolean = false;
     private wakeWordPhrase: string = 'oye alpha';
     private wakeWordStream: MediaStream | null = null;
@@ -166,6 +170,9 @@ export class VoiceManager {
                 if (!this.isListening || !this.handsFreeMode) {
                     this.stopVadMonitor();
                     return;
+                }
+                if (ctx.state === 'suspended') {
+                    void ctx.resume().catch(() => {});
                 }
 
                 analyser.getByteTimeDomainData(buffer);
@@ -671,23 +678,19 @@ if (this.activeUsername && window.alphaAPI?.voiceStudioTts) {
 this.speakWithBrowserTts(cleanText);
     }
 
-  private splitIntoSpeechChunks(text: string, maxLen: number = 180): string[] {
-    const sentences = text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [text];
-    const chunks: string[] = [];
-    let current = '';
+  private splitIntoSpeechChunks(text: string): string[] {
+    return splitTextIntoSpeechChunks(text);
+  }
 
-    for (const raw of sentences) {
-      const s = raw.trim();
-      if (!s) continue;
-      if (current && current.length + s.length + 1 > maxLen) {
-        chunks.push(current);
-        current = s;
-      } else {
-        current = current ? `${current} ${s}` : s;
-      }
+  private clearSpeechTimers(): void {
+    if (this.speechNextTimer) {
+      clearTimeout(this.speechNextTimer);
+      this.speechNextTimer = null;
     }
-    if (current) chunks.push(current);
-    return chunks.length > 0 ? chunks : [text];
+    if (this.speechKeepAliveTimer) {
+      clearInterval(this.speechKeepAliveTimer);
+      this.speechKeepAliveTimer = null;
+    }
   }
 
   /**
@@ -724,13 +727,17 @@ this.speakWithBrowserTts(cleanText);
 
       const buffer = new Uint8Array(analyser.fftSize);
       const pollMs = 60;
-      const bargeInThreshold = 0.048;
-      const requiredSpeechMs = 360;
+      const bargeInThreshold = 0.088;
+      const requiredSpeechMs = 580;
+      const startedSpeakingAt = Date.now();
       let activeMs = 0;
 
       this.bargeInTimer = setInterval(() => {
         if (!this.isSpeaking) {
           this.stopBargeInMonitor();
+          return;
+        }
+        if (Date.now() - startedSpeakingAt < 900) {
           return;
         }
         analyser.getByteTimeDomainData(buffer);
@@ -776,18 +783,81 @@ this.speakWithBrowserTts(cleanText);
   private speakWithBrowserTts(cleanText: string): void {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
 
-    this.speechQueue = this.splitIntoSpeechChunks(cleanText, 180);
+    this.clearSpeechTimers();
+    this.activeUtterances.clear();
+    this.speechQueue = this.splitIntoSpeechChunks(cleanText);
     this.speechCancelled = false;
+    const sessionId = ++this.speechSessionId;
     let started = false;
 
-    const speakNext = () => {
-      if (this.speechCancelled || this.speechQueue.length === 0) {
-        this.isSpeaking = false;
-        this.currentUtterance = null;
-        this.stopBargeInMonitor();
-        if (started) {
-          this.callbacks.onSpeakingEnd?.();
+    let currentStarted = false;
+    let currentSettled = true;
+    let lastBoundaryAt = Date.now();
+    let lastPauseResumeAt = Date.now();
+    let silentStoppedSince: number | null = null;
+    let advanceCurrent: (() => void) | null = null;
+
+    const finishSession = () => {
+      if (sessionId !== this.speechSessionId) return;
+      this.clearSpeechTimers();
+      this.activeUtterances.clear();
+      this.isSpeaking = false;
+      this.currentUtterance = null;
+      this.stopBargeInMonitor();
+      if (started) {
+        this.callbacks.onSpeakingEnd?.();
+      }
+    };
+
+    const scheduleNext = (delayMs: number) => {
+      if (this.speechNextTimer) {
+        clearTimeout(this.speechNextTimer);
+      }
+      this.speechNextTimer = setTimeout(() => {
+        this.speechNextTimer = null;
+        speakNext();
+      }, delayMs);
+    };
+
+    // Supervisa el motor real sin imponer límites de tiempo ni caracteres:
+    // solo recupera si Chromium dejó speaking=false y pending=false sin disparar onend,
+    // o envía keepalive si lleva >10s sin eventos onboundary mientras sigue hablando.
+    this.speechKeepAliveTimer = setInterval(() => {
+      if (this.speechCancelled || sessionId !== this.speechSessionId) {
+        this.clearSpeechTimers();
+        return;
+      }
+      if (currentSettled) return;
+
+      const synthSpeaking = window.speechSynthesis.speaking;
+      const synthPending = window.speechSynthesis.pending;
+      const synthPaused = window.speechSynthesis.paused;
+
+      if (synthSpeaking || synthPending) {
+        silentStoppedSince = null;
+        if (synthSpeaking && !synthPaused && Date.now() - lastBoundaryAt > 10000 && Date.now() - lastPauseResumeAt > 10000) {
+          lastPauseResumeAt = Date.now();
+          try {
+            window.speechSynthesis.pause();
+            window.speechSynthesis.resume();
+          } catch {}
         }
+        return;
+      }
+
+      if (currentStarted && !synthSpeaking && !synthPending) {
+        if (!silentStoppedSince) {
+          silentStoppedSince = Date.now();
+        } else if (Date.now() - silentStoppedSince >= 1500) {
+          silentStoppedSince = null;
+          advanceCurrent?.();
+        }
+      }
+    }, 600);
+
+    const speakNext = () => {
+      if (this.speechCancelled || sessionId !== this.speechSessionId || this.speechQueue.length === 0) {
+        finishSession();
         return;
       }
 
@@ -803,7 +873,28 @@ this.speakWithBrowserTts(cleanText);
           utterance.voice = this.selectedVoice;
         }
 
+        // Retener referencia fuerte frente al GC de V8
+        this.activeUtterances.add(utterance);
+        currentStarted = false;
+        currentSettled = false;
+        silentStoppedSince = null;
+        lastBoundaryAt = Date.now();
+
+        const settleAndContinue = (delayMs: number) => {
+          if (currentSettled) return;
+          currentSettled = true;
+          advanceCurrent = null;
+          this.activeUtterances.delete(utterance);
+          if (!this.speechCancelled && sessionId === this.speechSessionId) {
+            scheduleNext(delayMs);
+          }
+        };
+        advanceCurrent = () => settleAndContinue(40);
+
         utterance.onstart = () => {
+          if (this.speechCancelled || sessionId !== this.speechSessionId) return;
+          currentStarted = true;
+          lastBoundaryAt = Date.now();
           if (!started) {
             started = true;
             this.isSpeaking = true;
@@ -811,20 +902,34 @@ this.speakWithBrowserTts(cleanText);
           }
         };
 
-        utterance.onend = () => {
-          if (!this.speechCancelled) {
-            speakNext();
-          }
+        utterance.onboundary = () => {
+          lastBoundaryAt = Date.now();
         };
 
-        utterance.onerror = (err) => {
-          console.warn('[VoiceManager] SpeechSynthesis error:', err);
-          this.speechQueue = [];
-          this.isSpeaking = false;
-          this.currentUtterance = null;
-          this.stopBargeInMonitor();
-          if (started) {
-            this.callbacks.onSpeakingEnd?.();
+        utterance.onend = () => {
+          settleAndContinue(45);
+        };
+
+        utterance.onerror = (err: any) => {
+          const errCode = String(err?.error || '');
+          if (this.speechCancelled || sessionId !== this.speechSessionId) {
+            currentSettled = true;
+            this.activeUtterances.delete(utterance);
+            return;
+          }
+          if (errCode === 'canceled' || errCode === 'interrupted') {
+            currentSettled = true;
+            this.activeUtterances.delete(utterance);
+            finishSession();
+            return;
+          }
+          console.warn('[VoiceManager] SpeechSynthesis error en oración:', errCode || err);
+          if (this.speechQueue.length > 0) {
+            settleAndContinue(60);
+          } else {
+            currentSettled = true;
+            this.activeUtterances.delete(utterance);
+            finishSession();
           }
         };
 
@@ -833,12 +938,12 @@ this.speakWithBrowserTts(cleanText);
       } catch (err: any) {
         console.error('[VoiceManager] Fallo en síntesis de voz:', err);
         this.speechQueue = [];
-        this.isSpeaking = false;
-        this.stopBargeInMonitor();
+        finishSession();
       }
     };
 
-    speakNext();
+    // Pequeño margen tras speechSynthesis.cancel() antes de iniciar la lectura completa
+    scheduleNext(50);
   }
 
   /**
@@ -848,8 +953,11 @@ this.speakWithBrowserTts(cleanText);
     if (typeof window === 'undefined') return;
 
     const wasSpeaking = this.isSpeaking;
+    this.speechSessionId += 1;
     this.speechCancelled = true;
     this.speechQueue = [];
+    this.clearSpeechTimers();
+    this.activeUtterances.clear();
     this.stopBargeInMonitor();
 
     if (this.currentAudio) {
@@ -959,12 +1067,17 @@ this.speakWithBrowserTts(cleanText);
 
         const buffer = new Uint8Array(new ArrayBuffer(analyser.fftSize));
         const pollMs = 70;
-        const wakeRmsThreshold = 0.009;
+        const wakeRmsThreshold = 0.014;
+        let consecutiveVoicedFrames = 0;
 
         this.wakeWordTimer = setInterval(() => {
           if (!this.wakeWordActive) return;
           if (this.wakeWordBusy || this.isListening || this.isStarting || this.isTranscribing || this.isSpeaking) {
+            consecutiveVoicedFrames = 0;
             return;
+          }
+          if (ctx.state === 'suspended') {
+            void ctx.resume().catch(() => {});
           }
 
           analyser.getByteTimeDomainData(buffer);
@@ -976,7 +1089,13 @@ this.speakWithBrowserTts(cleanText);
           const rms = Math.sqrt(sum / buffer.length);
 
           if (rms >= wakeRmsThreshold) {
-            this.captureWakePhraseBurst(stream, analyser, buffer);
+            consecutiveVoicedFrames += 1;
+            if (consecutiveVoicedFrames >= 2) {
+              consecutiveVoicedFrames = 0;
+              this.captureWakePhraseBurst(stream, analyser, buffer);
+            }
+          } else {
+            consecutiveVoicedFrames = 0;
           }
         }, pollMs);
       } catch (err) {
@@ -1018,7 +1137,7 @@ this.speakWithBrowserTts(cleanText);
           if (rms >= 0.008) lastVoiceAt = Date.now();
 
           const elapsed = Date.now() - startedAt;
-          if ((elapsed >= 650 && Date.now() - lastVoiceAt >= 650) || elapsed >= 3400) {
+          if ((elapsed >= 1000 && Date.now() - lastVoiceAt >= 1050) || elapsed >= 6500) {
             clearInterval(silenceWatcher);
             if (recorder.state !== 'inactive') recorder.stop();
           }
@@ -1099,6 +1218,19 @@ this.speakWithBrowserTts(cleanText);
       }
     }
   }
+
+export function splitTextIntoSpeechChunks(text: string): string[] {
+  const clean = (text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+
+  // Dividir únicamente por oraciones reales (. ! ? seguidos de espacio) sin límites artificiales de caracteres
+  const sentences = clean
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+
+  return sentences.length > 0 ? sentences : [clean];
+}
 
 export function normalizeSpeechForMatch(text: string): string {
   return (text || '')

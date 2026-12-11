@@ -4,6 +4,8 @@ export interface AlphaConfig {
   wakeWord?: string;
   stopWord?: string;
   wakeWordEnabled?: boolean;
+  minimizeToTray?: boolean;
+  backgroundListening?: boolean;
   autoStart: boolean;
   developerMode: boolean;
   theme: string;
@@ -27,6 +29,7 @@ export interface AlphaConfig {
     persistentMemory?: boolean;
     adaptiveUserModel?: boolean;
     cloudFallback?: boolean;
+    screenCapture?: boolean;
   };
 }
 
@@ -353,6 +356,8 @@ export interface AlphaAPI {
   }>;
   userModelGet(): Promise<any>;
   userModelReset(): Promise<any>;
+  copyText(text: string): Promise<boolean>;
+  windowControl(mode: 'minimize' | 'hide-to-tray' | 'show'): Promise<boolean>;
   quitApp(): Promise<boolean>;
 }
 

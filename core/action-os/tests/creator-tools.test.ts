@@ -15,17 +15,25 @@ async function runTests() {
   const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'alpha-creator-test-'));
 
   try {
-    // 1. Por defecto ActionToolBridge expone exactamente las 11 herramientas de usuario
+    // 1. Por defecto ActionToolBridge expone exactamente las 19 herramientas de usuario
     const publicTools = ActionToolBridge.getToolDeclarations();
-    assert.strictEqual(publicTools.length, 11);
+    assert.strictEqual(publicTools.length, 19);
+    assert.ok(publicTools.some((t) => t.name === 'clipboard_read'));
+    assert.ok(publicTools.some((t) => t.name === 'clipboard_write'));
+    assert.ok(publicTools.some((t) => t.name === 'screen_capture_analyze'));
+    assert.ok(publicTools.some((t) => t.name === 'web_read_page'));
+    assert.ok(publicTools.some((t) => t.name === 'open_external_url'));
+    assert.ok(publicTools.some((t) => t.name === 'timer_set'));
     assert.ok(!publicTools.some((t) => t.name.startsWith('creator_')));
 
-    // Con privilegios de creador expone las 3 herramientas adicionales
+    // Con privilegios de creador expone las 3 herramientas adicionales (22 total)
     const creatorTools = ActionToolBridge.getToolDeclarations({
       canPublishGithub: true,
       canIssueCloudTokens: true
     });
-    assert.strictEqual(creatorTools.length, 14);
+    assert.strictEqual(creatorTools.length, 22);
+    assert.ok(ActionToolBridge.isSensitiveTool('screen_capture_analyze'));
+    assert.ok(ActionToolBridge.isSensitiveTool('open_external_url'));
     assert.ok(ActionToolBridge.isSensitiveTool('creator_github_publish'));
     assert.ok(ActionToolBridge.isSensitiveTool('creator_issue_access_token'));
 

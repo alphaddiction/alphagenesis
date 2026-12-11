@@ -16,12 +16,18 @@ export interface IToolDeclaration {
   };
 }
 
+export interface IAIMessageAttachment {
+  mimeType: string;
+  data: string;
+}
+
 export interface IAIMessage {
   role: 'user' | 'assistant' | 'system' | 'function' | 'tool';
   content: string;
   name?: string;
   toolCallId?: string;
   toolCalls?: IToolCall[];
+  attachments?: IAIMessageAttachment[];
 }
 
 export interface IAIProviderOptions {

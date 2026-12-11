@@ -90,7 +90,7 @@ class RuntimeSequencer {
       unsubscribeTransition();
 
       if (success) {
-        updateStatus(100, 'Alpha listo para colaborar.', 'DesktopRuntimeModule', 'Ready');
+        updateStatus(75, 'Servicios del núcleo en línea.', 'DesktopRuntimeModule', 'Ready');
         eventBus.publish('runtime:ready', { status: 'Healthy' });
         return true;
       } else {
