@@ -60,5 +60,11 @@ module.exports = {
     requestAdminEndpoint(gatewayUrl, adminSecret, '/v1/admin/tokens/revoke', {
       method: 'POST',
       body: payload || {}
-    })
+    }),
+  listTelemetryReports: (gatewayUrl, adminSecret) =>
+    requestAdminEndpoint(gatewayUrl, adminSecret, '/v1/admin/telemetry', { method: 'GET' }),
+  clearTelemetryReports: (gatewayUrl, adminSecret, id) => {
+    const suffix = id ? `?id=${encodeURIComponent(String(id).trim())}` : '';
+    return requestAdminEndpoint(gatewayUrl, adminSecret, `/v1/admin/telemetry${suffix}`, { method: 'DELETE' });
+  }
 };

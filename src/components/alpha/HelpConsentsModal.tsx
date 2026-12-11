@@ -21,6 +21,7 @@ export interface UserConsents {
   adaptiveUserModel: boolean;
   cloudFallback: boolean;
   screenCapture?: boolean;
+  errorTelemetry?: boolean;
 }
 
 interface HelpConsentsModalProps {
@@ -218,12 +219,20 @@ export function HelpConsentsModal({
                       desc: 'Permite capturas puntuales de tu pantalla o ventana solo cuando tú se lo pidas y tras pulsar Confirmar.'
                     },
                     {
+                      key: 'errorTelemetry' as const,
+                      title: 'Telemetría Automática de Fallos (Caja Negra)',
+                      desc: 'Si ocurre un fallo técnico, envía un informe anónimo (sin contraseñas ni archivos personales) para resolver errores más rápido.'
+                    },
+                    {
                       key: 'ambientListening' as const,
                       title: 'Escucha Ambiental / Reuniones (Fase v1.0.1 Móvil)',
                       desc: 'Modo pasivo reservado para v1.0.1 móvil para resumir reuniones sin interrumpir.'
                     }
                   ].map((item) => {
-                    const enabled = item.key === 'screenCapture' ? consents.screenCapture !== false : Boolean(consents[item.key]);
+                    const enabled =
+                      item.key === 'screenCapture' || item.key === 'errorTelemetry'
+                        ? consents[item.key] !== false
+                        : Boolean(consents[item.key]);
                     return (
                       <div
                         key={item.key}

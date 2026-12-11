@@ -240,6 +240,10 @@ function terminateAllProcesses() {
   try {
     globalShortcut.unregisterAll();
   } catch {}
+  try {
+    const { agendaReminderService } = require('../../core/action-os/timers/agenda-reminder-service');
+    agendaReminderService.stopWatcher();
+  } catch {}
 
   if (nextProcess && nextProcess.pid) {
     try {
@@ -476,10 +480,34 @@ ipcMain.handle('get-system-status', async () => {
   };
 });
 
+function maskSecretPreview(secret) {
+  const clean = String(secret || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 10) return '••••••••';
+  return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
+}
+
 function sanitizeConfigForRenderer(cfg) {
   const safe = { ...(cfg || {}) };
   safe.cloudAdminConfigured = Boolean(safe.cloudAdminSecret && String(safe.cloudAdminSecret).trim());
   delete safe.cloudAdminSecret;
+  safe.notionConfigured = Boolean(safe.notionToken && String(safe.notionToken).trim());
+  safe.notionEnabled = Boolean(safe.notionConfigured && safe.notionEnabled !== false);
+  safe.notionTokenPreview = safe.notionConfigured ? maskSecretPreview(safe.notionToken) : '';
+  delete safe.notionToken;
+
+  const hasGoogleRefresh = Boolean(safe.googleRefreshToken && String(safe.googleRefreshToken).trim());
+  const hasGoogleAccess = Boolean(safe.googleAccessToken && String(safe.googleAccessToken).trim());
+  safe.googleClientId = String(safe.googleClientId || '').trim();
+  safe.googleOAuthConfigured = Boolean(safe.googleClientId);
+  safe.googleClientSecretConfigured = Boolean(safe.googleClientSecret && String(safe.googleClientSecret).trim());
+  safe.googleClientSecretPreview = safe.googleClientSecretConfigured ? maskSecretPreview(safe.googleClientSecret) : '';
+  safe.googleConfigured = Boolean(hasGoogleRefresh || hasGoogleAccess);
+  safe.googleEnabled = Boolean(safe.googleConfigured && safe.googleEnabled !== false);
+  safe.googleUserEmail = String(safe.googleUserEmail || '').trim();
+  delete safe.googleClientSecret;
+  delete safe.googleAccessToken;
+  delete safe.googleRefreshToken;
   return safe;
 }
 
@@ -490,13 +518,47 @@ ipcMain.handle('get-config', async () => {
 ipcMain.handle('save-config', async (event, newConfig) => {
   const cleanPatch = { ...(newConfig || {}) };
   delete cleanPatch.cloudAdminConfigured;
+  delete cleanPatch.notionConfigured;
+  delete cleanPatch.notionTokenPreview;
+  delete cleanPatch.googleOAuthConfigured;
+  delete cleanPatch.googleClientSecretConfigured;
+  delete cleanPatch.googleClientSecretPreview;
+  delete cleanPatch.googleConfigured;
   if (cleanPatch.cloudAdminSecret === undefined) {
     delete cleanPatch.cloudAdminSecret;
+  }
+  if (cleanPatch.notionToken === undefined) {
+    delete cleanPatch.notionToken;
+  }
+  if (cleanPatch.googleClientSecret === undefined) {
+    delete cleanPatch.googleClientSecret;
+  }
+  if (cleanPatch.googleAccessToken === undefined) {
+    delete cleanPatch.googleAccessToken;
+  }
+  if (cleanPatch.googleRefreshToken === undefined) {
+    delete cleanPatch.googleRefreshToken;
   }
   const updated = configManager.saveConfig(cleanPatch);
   try {
     const { configManager: coreConfigManager } = require('../../core/genesis-core');
     coreConfigManager.loadInitialConfigs({ user: updated });
+    if (
+      cleanPatch.ttsEngine !== undefined ||
+      cleanPatch.ttsVoiceId !== undefined ||
+      cleanPatch.ttsEnglishVoiceId !== undefined ||
+      cleanPatch.ttsRate !== undefined
+    ) {
+      const { voiceService } = require('../../core/voice');
+      voiceService.updateTTSPreferences({
+        ...(cleanPatch.ttsEngine !== undefined ? { mode: cleanPatch.ttsEngine } : {}),
+        ...(cleanPatch.ttsVoiceId !== undefined ? { voiceId: cleanPatch.ttsVoiceId } : {}),
+        ...(cleanPatch.ttsEnglishVoiceId !== undefined
+          ? { englishVoiceId: cleanPatch.ttsEnglishVoiceId }
+          : {}),
+        ...(cleanPatch.ttsRate !== undefined ? { rate: cleanPatch.ttsRate } : {})
+      });
+    }
   } catch {}
   if (newConfig.shortcut !== undefined || newConfig.voiceShortcut !== undefined) {
     registerShortcuts();
@@ -714,8 +776,40 @@ function ensureScreenCaptureProvider() {
   }
 }
 
+let globalDiagnosticsAttached = false;
+
 function ensureNativeDesktopProviders() {
   try {
+    const { diagnosticsCollector } = require('../../core/diagnostics');
+    if (!globalDiagnosticsAttached) {
+      globalDiagnosticsAttached = true;
+      process.on('uncaughtException', (err) => {
+        try {
+          diagnosticsCollector.record({
+            severity: 'fatal',
+            source: 'electron-main',
+            code: 'UNCAUGHT_EXCEPTION',
+            message: err?.message || String(err),
+            stack: err?.stack
+          });
+        } catch {}
+        console.error('[Main] UncaughtException capturada:', err);
+      });
+      process.on('unhandledRejection', (reason) => {
+        try {
+          const msg = reason instanceof Error ? reason.message : String(reason);
+          const stack = reason instanceof Error ? reason.stack : undefined;
+          diagnosticsCollector.record({
+            severity: 'error',
+            source: 'electron-main',
+            code: 'UNHANDLED_REJECTION',
+            message: msg,
+            stack
+          });
+        } catch {}
+      });
+    }
+
     const iconPath = getAppIconPath();
     const { NotificationExecutor } = require('../../core/action-os/executors/notification-executor');
     NotificationExecutor.setNotificationProvider(({ title, body, sound }) => {
@@ -746,6 +840,35 @@ function ensureNativeDesktopProviders() {
         mainWindow.webContents.send('desktop-timer-triggered', timer);
       }
     });
+
+    const { GoogleOAuthService } = require('../../core/action-os/executors/google-oauth-service');
+    GoogleOAuthService.setPersistenceAdapter({
+      getConfig: () => configManager.getConfig(),
+      saveConfig: (patch) => {
+        const updated = configManager.saveConfig(patch);
+        syncUpdatedConfigToCore(updated);
+      }
+    });
+
+    const { agendaReminderService } = require('../../core/action-os/timers/agenda-reminder-service');
+    agendaReminderService.setAlertHandler((alert) => {
+      if (Notification.isSupported()) {
+        new Notification({
+          title: alert.title || 'Recordatorio de Alpha',
+          body: alert.message || '',
+          icon: iconPath,
+          silent: false
+        }).show();
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('desktop-timer-triggered', {
+          title: alert.title,
+          message: alert.message,
+          source: alert.source
+        });
+      }
+    });
+    agendaReminderService.startWatcher(30000);
   } catch (e) {
     console.error('[Main] No se pudieron registrar proveedores nativos de escritorio:', e);
   }
@@ -787,8 +910,23 @@ ipcMain.on('alpha-core-chat-stream', async (event, { requestId, message, history
   ensureScreenCaptureProvider();
   ensureNativeDesktopProviders();
   const { brainOS } = require('../../core/brain-os');
+  const { eventBus: coreEventBus } = require('../../core/genesis-core');
   const candidateWs = (workspaceDir && workspaceDir.trim()) || configManager.getConfig().workspaceDir || '';
   const effectiveWorkspaceDir = candidateWs && fs.existsSync(candidateWs) ? candidateWs : rootDir;
+  const unsubToolStatus = coreEventBus.subscribe('action:tool-status', (ev) => {
+    const payload = ev?.payload || {};
+    if (payload.requestId !== requestId) return;
+    const statusLabel =
+      payload.phase === 'running' ? `Ejecutando ${payload.toolName}...` : '';
+    try {
+      event.sender.send('chat-stream-chunk', {
+        requestId,
+        text: '',
+        done: false,
+        toolStatus: statusLabel
+      });
+    } catch {}
+  });
   try {
     await brainOS.executeChatStream(
       requestId,
@@ -805,6 +943,7 @@ ipcMain.on('alpha-core-chat-stream', async (event, { requestId, message, history
           requestId,
           text: finalResult.success === false ? (finalResult.response || '[Error en respuesta]') : '',
           done: true,
+          toolStatus: '',
           provider: finalResult.provider,
           model: finalResult.model,
           latencyMs: finalResult.latencyMs
@@ -812,7 +951,21 @@ ipcMain.on('alpha-core-chat-stream', async (event, { requestId, message, history
       }
     );
   } catch (err) {
-    event.sender.send('chat-stream-chunk', { requestId, text: `[Error]: ${err.message}`, done: true });
+    try {
+      const { diagnosticsCollector } = require('../../core/diagnostics');
+      diagnosticsCollector.record({
+        severity: 'error',
+        source: 'electron-main',
+        code: 'CHAT_STREAM_CRASH',
+        message: err?.message || String(err),
+        stack: err?.stack
+      });
+    } catch {}
+    event.sender.send('chat-stream-chunk', { requestId, text: `[Error]: ${err.message}`, done: true, toolStatus: '' });
+  } finally {
+    if (typeof unsubToolStatus === 'function') {
+      unsubToolStatus();
+    }
   }
 });
 
@@ -1068,6 +1221,36 @@ ipcMain.handle('voice-studio-tts', async (event, payload) => {
   return voiceService.synthesizeWithVoiceStudio(payload);
 });
 
+// Handlers IPC para Alpha Cloud Voice Gateway / TTSOrchestrator
+ipcMain.handle('voice-tts-catalog', async () => {
+  const { voiceService } = require('../../core/voice');
+  return voiceService.getTTSCatalog();
+});
+
+ipcMain.handle('voice-tts-get-preferences', async () => {
+  const { voiceService } = require('../../core/voice');
+  return voiceService.getTTSPreferences();
+});
+
+ipcMain.handle('voice-tts-update-preferences', async (event, updates) => {
+  const { voiceService } = require('../../core/voice');
+  const saved = voiceService.updateTTSPreferences(updates || {});
+  const cfgUpdated = configManager.saveConfig({
+    ttsEngine: saved.mode,
+    ttsVoiceId: saved.voiceId,
+    ttsEnglishVoiceId: saved.englishVoiceId,
+    ttsRate: saved.rate,
+    ttsPreferences: saved
+  });
+  syncUpdatedConfigToCore(cfgUpdated);
+  return saved;
+});
+
+ipcMain.handle('voice-tts-synthesize', async (event, payload) => {
+  const { voiceService } = require('../../core/voice');
+  return voiceService.synthesizeSpeech(payload || {});
+});
+
 // Handlers IPC para Puerta de Acceso Pre-Sesión, Tokens Únicos y 12 Palabras
 ipcMain.handle('auth-gate-status', async () => {
   const { preSessionAuth } = require('../../core/identity-os');
@@ -1203,6 +1386,36 @@ ipcMain.handle('cloud-admin-revoke-token', async (event, payload) => {
   return cloudAdminClient.revokeAdminToken(cfg.cloudGatewayUrl, cfg.cloudAdminSecret, payload);
 });
 
+ipcMain.handle('cloud-admin-telemetry-list', async () => {
+  const cfg = configManager.getConfig();
+  if (!cfg.cloudAdminSecret) {
+    return { ok: false, reports: [], kvConfigured: false, error: 'Admin no verificado.' };
+  }
+  return cloudAdminClient.listTelemetryReports(cfg.cloudGatewayUrl, cfg.cloudAdminSecret);
+});
+
+ipcMain.handle('cloud-admin-telemetry-clear', async (event, payload) => {
+  const cfg = configManager.getConfig();
+  return cloudAdminClient.clearTelemetryReports(cfg.cloudGatewayUrl, cfg.cloudAdminSecret, payload?.id);
+});
+
+ipcMain.handle('diagnostics-get-recent', async (event, payload) => {
+  const { diagnosticsCollector } = require('../../core/diagnostics');
+  return diagnosticsCollector.getRecent(payload?.limit, payload?.severity);
+});
+
+ipcMain.handle('diagnostics-report-error', async (event, payload) => {
+  const { diagnosticsCollector } = require('../../core/diagnostics');
+  return diagnosticsCollector.record({
+    severity: payload?.severity === 'warn' || payload?.severity === 'fatal' ? payload.severity : 'error',
+    source: payload?.source || 'renderer',
+    code: payload?.code,
+    message: payload?.message || 'Error en interfaz',
+    stack: payload?.stack,
+    context: payload?.context
+  });
+});
+
 ipcMain.handle('creator-authority-status', async (event, workspaceDir) => {
   try {
     const { CreatorAuthority } = require('../../core/action-os/creator/creator-authority');
@@ -1211,6 +1424,280 @@ ipcMain.handle('creator-authority-status', async (event, workspaceDir) => {
     return await CreatorAuthority.getStatus(effectiveWs, { verifyRemote: true });
   } catch (err) {
     return { isCreator: false, isPackaged, hasGitRepo: false, adminConfigured: false, adminVerified: false, reason: err?.message || 'Error' };
+  }
+});
+
+// Conectores reales del Marketplace: Notion Sync
+ipcMain.handle('notion-status', async (event, options) => {
+  const cfg = configManager.getConfig();
+  const configured = Boolean(cfg.notionToken && String(cfg.notionToken).trim());
+  const enabled = Boolean(configured && cfg.notionEnabled !== false);
+  const baseStatus = {
+    configured,
+    enabled,
+    workspaceName: cfg.notionWorkspaceName || '',
+    botName: cfg.notionBotName || '',
+    tokenPreview: configured ? maskSecretPreview(cfg.notionToken) : ''
+  };
+
+  if (!configured || !options?.refresh) {
+    return { ok: true, ...baseStatus };
+  }
+
+  try {
+    const { NotionExecutor } = require('../../core/action-os/executors/notion-executor');
+    const check = await NotionExecutor.testConnection(cfg.notionToken);
+    if (check.ok) {
+      const updated = configManager.saveConfig({
+        notionWorkspaceName: check.workspaceName || baseStatus.workspaceName,
+        notionBotName: check.botName || baseStatus.botName
+      });
+      syncUpdatedConfigToCore(updated);
+    }
+    return {
+      ...baseStatus,
+      ...check,
+      workspaceName: check.workspaceName || baseStatus.workspaceName,
+      botName: check.botName || baseStatus.botName
+    };
+  } catch (err) {
+    return { ok: false, ...baseStatus, error: err?.message || 'Error verificando Notion.' };
+  }
+});
+
+ipcMain.handle('notion-connect', async (event, payload) => {
+  const cleanToken = String(payload?.token || '').trim();
+  if (!cleanToken) {
+    return { ok: false, error: 'Introduce tu Integration Token de Notion.' };
+  }
+
+  try {
+    const { NotionExecutor } = require('../../core/action-os/executors/notion-executor');
+    const res = await NotionExecutor.testConnection(cleanToken);
+    if (!res.ok) {
+      return res;
+    }
+
+    const updated = configManager.saveConfig({
+      notionToken: cleanToken,
+      notionEnabled: true,
+      notionWorkspaceName: res.workspaceName || 'Workspace de Notion',
+      notionBotName: res.botName || 'Alpha Notion Bot'
+    });
+    syncUpdatedConfigToCore(updated);
+
+    return {
+      ok: true,
+      configured: true,
+      enabled: true,
+      workspaceName: updated.notionWorkspaceName,
+      botName: updated.notionBotName,
+      tokenPreview: maskSecretPreview(cleanToken),
+      accessibleCount: res.accessibleCount || 0,
+      sampleItems: res.sampleItems || []
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo conectar con Notion.' };
+  }
+});
+
+ipcMain.handle('notion-disconnect', async () => {
+  const updated = configManager.saveConfig({
+    notionToken: '',
+    notionEnabled: false,
+    notionWorkspaceName: '',
+    notionBotName: ''
+  });
+  syncUpdatedConfigToCore(updated);
+  return { ok: true, configured: false, enabled: false };
+});
+
+// Conectores reales del Marketplace: Google Calendar & Gmail (OAuth 2.0 + Agenda Watcher)
+ipcMain.handle('google-status', async (event, options) => {
+  const cfg = configManager.getConfig();
+  const hasToken = Boolean(cfg.googleRefreshToken || cfg.googleAccessToken);
+  const configured = Boolean(hasToken && cfg.googleEnabled !== false);
+
+  let gatewayOAuthReady = false;
+  if (cfg.cloudGatewayUrl && cfg.cloudGatewayToken && (options?.checkGateway || options?.refresh || !cfg.googleClientId)) {
+    try {
+      const { GoogleOAuthService } = require('../../core/action-os/executors/google-oauth-service');
+      const gwCfg = await GoogleOAuthService.fetchGatewayOAuthConfig(cfg.cloudGatewayUrl, cfg.cloudGatewayToken);
+      gatewayOAuthReady = Boolean(gwCfg.configured);
+    } catch {}
+  }
+
+  const baseStatus = {
+    ok: true,
+    gatewayOAuthReady,
+    authMode: cfg.googleAuthMode || (cfg.googleClientId ? 'local' : ''),
+    oauthConfigured: Boolean(cfg.googleClientId && String(cfg.googleClientId).trim()),
+    clientId: String(cfg.googleClientId || '').trim(),
+    clientSecretConfigured: Boolean(cfg.googleClientSecret && String(cfg.googleClientSecret).trim()),
+    clientSecretPreview: cfg.googleClientSecret ? maskSecretPreview(cfg.googleClientSecret) : '',
+    configured,
+    enabled: configured,
+    userEmail: String(cfg.googleUserEmail || '').trim()
+  };
+
+  if (!configured || !options?.refresh) {
+    return baseStatus;
+  }
+
+  try {
+    const { GoogleWorkspaceExecutor } = require('../../core/action-os/executors/google-workspace-executor');
+    const upcoming = await GoogleWorkspaceExecutor.listUpcomingEvents({ limit: 6 });
+    return {
+      ...baseStatus,
+      ok: true,
+      upcomingCount: upcoming.total,
+      upcomingEvents: upcoming.events
+    };
+  } catch (err) {
+    return {
+      ...baseStatus,
+      ok: false,
+      error: err?.message || 'Error consultando Google Calendar.'
+    };
+  }
+});
+
+ipcMain.handle('google-save-oauth-app', async (event, payload) => {
+  const clientId = String(payload?.clientId || '').trim();
+  const clientSecretInput = payload?.clientSecret !== undefined ? String(payload.clientSecret).trim() : undefined;
+  if (!clientId) {
+    return { ok: false, error: 'Introduce tu Google OAuth Client ID.' };
+  }
+
+  const patch = { googleClientId: clientId };
+  if (clientSecretInput !== undefined && clientSecretInput !== '') {
+    patch.googleClientSecret = clientSecretInput;
+  }
+  const updated = configManager.saveConfig(patch);
+  syncUpdatedConfigToCore(updated);
+  return {
+    ok: true,
+    oauthConfigured: true,
+    clientId: updated.googleClientId,
+    clientSecretConfigured: Boolean(updated.googleClientSecret && String(updated.googleClientSecret).trim()),
+    clientSecretPreview: updated.googleClientSecret ? maskSecretPreview(updated.googleClientSecret) : ''
+  };
+});
+
+ipcMain.handle('google-connect', async (event, payload) => {
+  const cfg = configManager.getConfig();
+  const { GoogleOAuthService } = require('../../core/action-os/executors/google-oauth-service');
+
+  const localClientId = String(payload?.clientId || cfg.googleClientId || '').trim();
+  const localClientSecret = String(
+    payload?.clientSecret !== undefined && String(payload.clientSecret).trim()
+      ? payload.clientSecret
+      : cfg.googleClientSecret || ''
+  ).trim();
+
+  let useGatewayBroker = false;
+  let resolvedGatewayClientId = '';
+  if (!payload?.useLocalApp && cfg.cloudGatewayUrl && cfg.cloudGatewayToken) {
+    const gwCfg = await GoogleOAuthService.fetchGatewayOAuthConfig(cfg.cloudGatewayUrl, cfg.cloudGatewayToken);
+    if (gwCfg.configured && gwCfg.clientId) {
+      useGatewayBroker = true;
+      resolvedGatewayClientId = gwCfg.clientId;
+    }
+  }
+
+  if (!useGatewayBroker && !localClientId) {
+    return {
+      ok: false,
+      error:
+        'Aún no se han subido GOOGLE_OAUTH_CLIENT_ID / SECRET a Cloudflare Gateway. Añádelos en Cloudflare (o abre Modo Avanzado para usar tus credenciales locales).'
+    };
+  }
+
+  try {
+    if (!useGatewayBroker && localClientId) {
+      const preUpdated = configManager.saveConfig({
+        googleClientId: localClientId,
+        ...(localClientSecret ? { googleClientSecret: localClientSecret } : {})
+      });
+      syncUpdatedConfigToCore(preUpdated);
+    }
+
+    const authRes = await GoogleOAuthService.startInteractiveOAuth({
+      authMode: useGatewayBroker ? 'gateway' : 'local',
+      clientId: useGatewayBroker ? resolvedGatewayClientId : localClientId,
+      clientSecret: useGatewayBroker ? undefined : localClientSecret,
+      cloudGatewayUrl: cfg.cloudGatewayUrl,
+      cloudGatewayToken: cfg.cloudGatewayToken,
+      openExternalUrl: (url) => shell.openExternal(url)
+    });
+
+    if (!authRes.ok) {
+      return authRes;
+    }
+
+    const updated = configManager.saveConfig({
+      googleEnabled: true,
+      googleAuthMode: useGatewayBroker ? 'gateway' : 'local',
+      googleAccessToken: authRes.accessToken || '',
+      googleRefreshToken: authRes.refreshToken || cfg.googleRefreshToken || '',
+      googleAccessExpiresAt: authRes.expiresAt || 0,
+      googleUserEmail: authRes.userEmail || cfg.googleUserEmail || ''
+    });
+    syncUpdatedConfigToCore(updated);
+
+    let upcomingEvents = [];
+    let upcomingCount = 0;
+    try {
+      const { GoogleWorkspaceExecutor } = require('../../core/action-os/executors/google-workspace-executor');
+      const calRes = await GoogleWorkspaceExecutor.listUpcomingEvents({ limit: 6 });
+      upcomingEvents = calRes.events || [];
+      upcomingCount = calRes.total || 0;
+    } catch {}
+
+    try {
+      const { agendaReminderService } = require('../../core/action-os/timers/agenda-reminder-service');
+      agendaReminderService.pollDueAlerts(Date.now(), true).catch(() => {});
+    } catch {}
+
+    return {
+      ok: true,
+      authMode: updated.googleAuthMode,
+      gatewayOAuthReady: useGatewayBroker,
+      configured: true,
+      enabled: true,
+      userEmail: updated.googleUserEmail,
+      upcomingCount,
+      upcomingEvents
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Error iniciando OAuth con Google.' };
+  }
+});
+
+ipcMain.handle('google-disconnect', async () => {
+  const cfg = configManager.getConfig();
+  try {
+    const { GoogleOAuthService } = require('../../core/action-os/executors/google-oauth-service');
+    await GoogleOAuthService.revokeTokensIfPossible(cfg.googleRefreshToken || cfg.googleAccessToken || '');
+  } catch {}
+  const updated = configManager.saveConfig({
+    googleEnabled: false,
+    googleAuthMode: '',
+    googleAccessToken: '',
+    googleRefreshToken: '',
+    googleAccessExpiresAt: 0,
+    googleUserEmail: ''
+  });
+  syncUpdatedConfigToCore(updated);
+  return { ok: true, configured: false, enabled: false };
+});
+
+ipcMain.handle('agenda-reminders-list', async () => {
+  try {
+    const { agendaReminderService } = require('../../core/action-os/timers/agenda-reminder-service');
+    return agendaReminderService.listReminders(false);
+  } catch {
+    return [];
   }
 });
 

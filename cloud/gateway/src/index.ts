@@ -26,6 +26,8 @@ export interface GatewayEnv {
   ALPHA_GATEWAY_TOKENS?: string;
   ALPHA_GATEWAY_TOKEN?: string;
   ALPHA_ADMIN_SECRET?: string;
+  GOOGLE_OAUTH_CLIENT_ID?: string;
+  GOOGLE_OAUTH_CLIENT_SECRET?: string;
   ALLOWED_MODELS?: string;
   DAILY_LIMIT_PER_TOKEN?: string;
   ALPHA_TOKENS_KV?: KVNamespaceLike;
@@ -56,6 +58,24 @@ export interface StoredCloudTokenRecord {
   revokedAt?: string;
 }
 
+export interface StoredErrorTelemetryRecord {
+  id: string;
+  receivedAt: string;
+  timestamp: string;
+  tokenId: string;
+  tokenPrefix: string;
+  plan: TokenPlan;
+  severity: 'warn' | 'error' | 'fatal';
+  source: string;
+  code?: string;
+  message: string;
+  stack?: string;
+  context?: Record<string, string | number | boolean>;
+  appVersion: string;
+  platform: string;
+  arch: string;
+}
+
 interface HmacTokenPayload {
   id: string;
   role: TokenRole;
@@ -67,6 +87,9 @@ interface HmacTokenPayload {
 const DEFAULT_ALLOWED_MODELS = [
   'gemini-2.5-flash',
   'gemini-2.0-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
+  'gemini-2.5-flash-preview-tts',
   'gemini-2.0-flash-exp',
   'gemini-1.5-flash',
   'gemini-1.5-pro'
@@ -393,7 +416,7 @@ function checkAdminAuth(request: Request, env: GatewayEnv): Response | null {
   return null;
 }
 
-async function safeParseJsonBody(request: Request): Promise<Record<string, any>> {
+async function safeParseJsonBody(request: { json(): Promise<unknown> }): Promise<Record<string, any>> {
   try {
     const parsed = await request.json();
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, any>) : {};
@@ -424,6 +447,7 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       authConfigured: staticTokens.length > 0 || adminConfigured || kvConfigured,
       adminConfigured,
       kvConfigured,
+      googleOAuthConfigured: Boolean(env.GOOGLE_OAUTH_CLIENT_ID && env.GOOGLE_OAUTH_CLIENT_ID.trim()),
       allowedModels
     });
   }
@@ -651,6 +675,70 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       });
     }
 
+    if (request.method === 'GET' && pathname === '/v1/admin/telemetry') {
+      if (!env.ALPHA_TOKENS_KV) {
+        return jsonResponse({
+          ok: true,
+          kvConfigured: false,
+          reports: [],
+          message: 'Conecta Cloudflare KV (ALPHA_TOKENS_KV) para consultar los reportes de fallos.'
+        });
+      }
+
+      const listed = await env.ALPHA_TOKENS_KV.list({ prefix: 'err:', limit: 100 });
+      const reports: StoredErrorTelemetryRecord[] = [];
+      for (const entry of listed.keys) {
+        const raw = await env.ALPHA_TOKENS_KV.get(entry.name);
+        if (!raw) continue;
+        try {
+          reports.push(JSON.parse(raw) as StoredErrorTelemetryRecord);
+        } catch {}
+      }
+      reports.sort((a, b) => Date.parse(b.receivedAt || b.timestamp) - Date.parse(a.receivedAt || a.timestamp));
+
+      return jsonResponse({
+        ok: true,
+        kvConfigured: true,
+        reports
+      });
+    }
+
+    if (request.method === 'DELETE' && pathname === '/v1/admin/telemetry') {
+      if (!env.ALPHA_TOKENS_KV) {
+        return jsonResponse({
+          ok: false,
+          error: 'Cloudflare KV (ALPHA_TOKENS_KV) no está configurado.'
+        }, 400);
+      }
+
+      const targetId = url.searchParams.get('id')?.trim() || '';
+      const listed = await env.ALPHA_TOKENS_KV.list({ prefix: 'err:', limit: 100 });
+      let deletedCount = 0;
+
+      for (const entry of listed.keys) {
+        if (!targetId) {
+          await env.ALPHA_TOKENS_KV.delete(entry.name);
+          deletedCount += 1;
+          continue;
+        }
+        const raw = await env.ALPHA_TOKENS_KV.get(entry.name);
+        if (!raw) continue;
+        try {
+          const rec = JSON.parse(raw) as StoredErrorTelemetryRecord;
+          if (rec.id === targetId || entry.name.endsWith(`:${targetId}`)) {
+            await env.ALPHA_TOKENS_KV.delete(entry.name);
+            deletedCount += 1;
+            break;
+          }
+        } catch {}
+      }
+
+      return jsonResponse({
+        ok: true,
+        deletedCount
+      });
+    }
+
     return jsonResponse({ error: 'Endpoint de administrador no encontrado.' }, 404);
   }
 
@@ -670,6 +758,60 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
   const tokenCtx = await resolveTokenContext(clientToken, env, dailyLimit);
   if (!tokenCtx.valid || !tokenCtx.usageKey) {
     return jsonResponse({ error: tokenCtx.error || 'Token de acceso inválido o ausente.' }, tokenCtx.status);
+  }
+
+  // 3.5 Telemetría anónima de fallos hacia Alpha Administrator (no consume cuota Gemini)
+  if (request.method === 'POST' && pathname === '/v1/telemetry/errors') {
+    const contentLength = Number(request.headers.get('Content-Length') || '0');
+    if (contentLength > 24 * 1024) {
+      return jsonResponse({ error: 'Reporte de error demasiado grande.' }, 413);
+    }
+
+    if (!env.ALPHA_TOKENS_KV) {
+      return jsonResponse({ ok: true, stored: false, reason: 'kv_not_configured' });
+    }
+
+    const body = await safeParseJsonBody(request);
+    const rawMsg = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!rawMsg) {
+      return jsonResponse({ error: 'Falta message en el reporte de error.' }, 400);
+    }
+
+    const severityRaw = String(body.severity || 'error');
+    const severity: 'warn' | 'error' | 'fatal' =
+      severityRaw === 'warn' || severityRaw === 'fatal' ? severityRaw : 'error';
+    const reportId =
+      typeof body.id === 'string' && /^[a-zA-Z0-9_-]{6,64}$/.test(body.id)
+        ? body.id
+        : `err_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const nowIso = new Date().toISOString();
+
+    const record: StoredErrorTelemetryRecord = {
+      id: reportId,
+      receivedAt: nowIso,
+      timestamp: typeof body.timestamp === 'string' ? body.timestamp.slice(0, 40) : nowIso,
+      tokenId: tokenCtx.kvRecord?.tokenId || tokenCtx.usageKey || 'static',
+      tokenPrefix: clientToken ? `${clientToken.slice(0, 10)}...` : 'ALPHA-***',
+      plan: tokenCtx.plan || 'free',
+      severity,
+      source: typeof body.source === 'string' ? body.source.slice(0, 40) : 'other',
+      ...(typeof body.code === 'string' && body.code.trim() ? { code: body.code.trim().slice(0, 64) } : {}),
+      message: rawMsg.slice(0, 800),
+      ...(typeof body.stack === 'string' && body.stack.trim() ? { stack: body.stack.trim().slice(0, 3000) } : {}),
+      ...(body.context && typeof body.context === 'object'
+        ? { context: body.context as Record<string, string | number | boolean> }
+        : {}),
+      appVersion: typeof body.appVersion === 'string' ? body.appVersion.slice(0, 32) : 'unknown',
+      platform: typeof body.platform === 'string' ? body.platform.slice(0, 24) : 'unknown',
+      arch: typeof body.arch === 'string' ? body.arch.slice(0, 24) : 'unknown'
+    };
+
+    const kvKey = `err:${Date.now()}:${reportId}`;
+    await env.ALPHA_TOKENS_KV.put(kvKey, JSON.stringify(record), {
+      expirationTtl: 14 * 24 * 60 * 60
+    });
+
+    return jsonResponse({ ok: true, stored: true, id: reportId });
   }
 
   const effectiveLimit = tokenCtx.dailyLimit || dailyLimit;
@@ -721,6 +863,86 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       dailyLimit: effectiveLimit,
       remainingToday: getRemainingQuota(tokenCtx.usageKey, effectiveLimit)
     });
+  }
+
+  // 5b. Broker OAuth 2.0 de Google (1-clic para usuarios sin exponer Client Secret en el .exe)
+  if (pathname === '/v1/oauth/google/config' && request.method === 'GET') {
+    const googleClientId = (env.GOOGLE_OAUTH_CLIENT_ID || '').trim();
+    return jsonResponse({
+      ok: true,
+      configured: Boolean(googleClientId),
+      clientId: googleClientId || null
+    });
+  }
+
+  if (pathname === '/v1/oauth/google/exchange' && request.method === 'POST') {
+    const googleClientId = (env.GOOGLE_OAUTH_CLIENT_ID || '').trim();
+    const googleClientSecret = (env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim();
+    if (!googleClientId) {
+      return jsonResponse({ error: 'Google OAuth no está configurado en Alpha Cloud Gateway.' }, 503);
+    }
+
+    const body = await safeParseJsonBody(request);
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    const codeVerifier = typeof body.codeVerifier === 'string' ? body.codeVerifier.trim() : '';
+    const redirectUri = typeof body.redirectUri === 'string' ? body.redirectUri.trim() : '';
+
+    if (!code || !codeVerifier || !/^http:\/\/127\.0\.0\.1:\d+\/oauth\/google\/callback$/i.test(redirectUri)) {
+      return jsonResponse(
+        { error: 'Solicitud OAuth inválida (requiere code, codeVerifier y redirectUri local loopback).' },
+        400
+      );
+    }
+
+    const form = new URLSearchParams({
+      client_id: googleClientId,
+      code,
+      code_verifier: codeVerifier,
+      grant_type: 'authorization_code',
+      redirect_uri: redirectUri
+    });
+    if (googleClientSecret) {
+      form.set('client_secret', googleClientSecret);
+    }
+
+    const upstream = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString()
+    });
+    const tokenPayload = await safeParseJsonBody(upstream);
+    return jsonResponse(tokenPayload, upstream.status);
+  }
+
+  if (pathname === '/v1/oauth/google/refresh' && request.method === 'POST') {
+    const googleClientId = (env.GOOGLE_OAUTH_CLIENT_ID || '').trim();
+    const googleClientSecret = (env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim();
+    if (!googleClientId) {
+      return jsonResponse({ error: 'Google OAuth no está configurado en Alpha Cloud Gateway.' }, 503);
+    }
+
+    const body = await safeParseJsonBody(request);
+    const refreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
+    if (!refreshToken) {
+      return jsonResponse({ error: 'Falta refreshToken en la petición.' }, 400);
+    }
+
+    const form = new URLSearchParams({
+      client_id: googleClientId,
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken
+    });
+    if (googleClientSecret) {
+      form.set('client_secret', googleClientSecret);
+    }
+
+    const upstream = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString()
+    });
+    const tokenPayload = await safeParseJsonBody(upstream);
+    return jsonResponse(tokenPayload, upstream.status);
   }
 
   // 6. Proxy hacia Gemini API (/v1/gemini/<model>:<action>)

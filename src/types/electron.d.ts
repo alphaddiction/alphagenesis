@@ -13,10 +13,27 @@ export interface AlphaConfig {
   username?: string;
   language?: string;
   aiProvider?: string;
+  ttsEngine?: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
+  ttsVoiceId?: string;
+  ttsEnglishVoiceId?: string;
+  ttsRate?: number;
   apiKey?: string;
   cloudGatewayUrl?: string;
   cloudGatewayToken?: string;
   cloudAdminConfigured?: boolean;
+  notionConfigured?: boolean;
+  notionEnabled?: boolean;
+  notionWorkspaceName?: string;
+  notionBotName?: string;
+  notionTokenPreview?: string;
+  googleOAuthConfigured?: boolean;
+  googleAuthMode?: 'local' | 'gateway' | '';
+  googleClientId?: string;
+  googleClientSecretConfigured?: boolean;
+  googleClientSecretPreview?: string;
+  googleConfigured?: boolean;
+  googleEnabled?: boolean;
+  googleUserEmail?: string;
   updateFeedUrl?: string;
   localAiEndpoint?: string;
   localModelName?: string;
@@ -30,6 +47,7 @@ export interface AlphaConfig {
     adaptiveUserModel?: boolean;
     cloudFallback?: boolean;
     screenCapture?: boolean;
+    errorTelemetry?: boolean;
   };
 }
 
@@ -234,6 +252,53 @@ export interface AlphaAPI {
     text: string;
     language?: string;
   }): Promise<{ audioBase64: string; mimeType: string } | null>;
+  voiceTtsCatalog(): Promise<Array<{
+    id: string;
+    name: string;
+    provider: 'edge-neural' | 'gemini-tts';
+    providerVoiceName: string;
+    language: string;
+    gender: 'male' | 'female' | 'neutral';
+    tier: 'free' | 'pro';
+    description: string;
+  }>>;
+  voiceTtsGetPreferences(): Promise<{
+    mode: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
+    voiceId: string;
+    englishVoiceId: string;
+    rate: number;
+    allowGeminiFallback: boolean;
+  }>;
+  voiceTtsUpdatePreferences(updates: Partial<{
+    mode: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
+    voiceId: string;
+    englishVoiceId: string;
+    rate: number;
+    allowGeminiFallback: boolean;
+  }>): Promise<{
+    mode: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
+    voiceId: string;
+    englishVoiceId: string;
+    rate: number;
+    allowGeminiFallback: boolean;
+  }>;
+  voiceTtsSynthesize(payload: {
+    text: string;
+    language?: string;
+    voiceId?: string;
+    mode?: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
+    rate?: number;
+    username?: string;
+  }): Promise<{
+    audioBase64: string;
+    mimeType: string;
+    provider: 'voicestudio-local' | 'edge-neural' | 'gemini-tts' | 'system';
+    voiceId: string;
+    latencyMs: number;
+    fallbackUsed: boolean;
+    engineLabel: string;
+    preserveRateMultiplier?: number;
+  } | null>;
   authGateStatus(): Promise<{
     initialized: boolean;
     isAuthenticated: boolean;
@@ -354,8 +419,98 @@ export interface AlphaAPI {
     adminVerified: boolean;
     reason?: string;
   }>;
+  notionStatus(options?: { refresh?: boolean }): Promise<{
+    ok: boolean;
+    configured: boolean;
+    enabled: boolean;
+    workspaceName?: string;
+    botName?: string;
+    tokenPreview?: string;
+    accessibleCount?: number;
+    sampleItems?: Array<{ id: string; object: string; title: string }>;
+    error?: string;
+  }>;
+  notionConnect(token: string): Promise<{
+    ok: boolean;
+    configured?: boolean;
+    enabled?: boolean;
+    workspaceName?: string;
+    botName?: string;
+    tokenPreview?: string;
+    accessibleCount?: number;
+    sampleItems?: Array<{ id: string; object: string; title: string }>;
+    error?: string;
+  }>;
+  notionDisconnect(): Promise<{ ok: boolean; configured: boolean; enabled: boolean }>;
+  googleStatus(options?: { refresh?: boolean; checkGateway?: boolean }): Promise<{
+    ok: boolean;
+    gatewayOAuthReady?: boolean;
+    authMode?: string;
+    oauthConfigured: boolean;
+    clientId?: string;
+    clientSecretConfigured?: boolean;
+    clientSecretPreview?: string;
+    configured: boolean;
+    enabled: boolean;
+    userEmail?: string;
+    upcomingCount?: number;
+    upcomingEvents?: Array<{ id: string; summary: string; start: string; end: string; location?: string }>;
+    error?: string;
+  }>;
+  googleSaveOAuthApp(clientId: string, clientSecret?: string): Promise<{
+    ok: boolean;
+    oauthConfigured?: boolean;
+    clientId?: string;
+    clientSecretConfigured?: boolean;
+    clientSecretPreview?: string;
+    error?: string;
+  }>;
+  googleConnect(payload?: { clientId?: string; clientSecret?: string; useLocalApp?: boolean }): Promise<{
+    ok: boolean;
+    authMode?: 'local' | 'gateway';
+    gatewayOAuthReady?: boolean;
+    configured?: boolean;
+    enabled?: boolean;
+    userEmail?: string;
+    upcomingCount?: number;
+    upcomingEvents?: Array<{ id: string; summary: string; start: string; end: string; location?: string }>;
+    error?: string;
+  }>;
+  googleDisconnect(): Promise<{ ok: boolean; configured: boolean; enabled: boolean }>;
+  agendaRemindersList(): Promise<Array<{ reminderId: string; title: string; startAt: string; notifyMinutesBefore: number; status: string }>>;
   userModelGet(): Promise<any>;
   userModelReset(): Promise<any>;
+  cloudAdminTelemetryList(): Promise<{
+    ok: boolean;
+    kvConfigured?: boolean;
+    reports?: Array<{
+      id: string;
+      receivedAt: string;
+      timestamp: string;
+      tokenId: string;
+      tokenPrefix: string;
+      plan: string;
+      severity: 'warn' | 'error' | 'fatal';
+      source: string;
+      code?: string;
+      message: string;
+      stack?: string;
+      appVersion: string;
+      platform: string;
+      arch: string;
+    }>;
+    error?: string;
+  }>;
+  cloudAdminTelemetryClear(id?: string): Promise<{ ok: boolean; deletedCount?: number; error?: string }>;
+  diagnosticsGetRecent(limit?: number, severity?: 'warn' | 'error' | 'fatal'): Promise<any[]>;
+  diagnosticsReportError(payload: {
+    severity?: 'warn' | 'error' | 'fatal';
+    source?: string;
+    code?: string;
+    message: string;
+    stack?: string;
+    context?: Record<string, string | number | boolean>;
+  }): Promise<any>;
   copyText(text: string): Promise<boolean>;
   windowControl(mode: 'minimize' | 'hide-to-tray' | 'show'): Promise<boolean>;
   quitApp(): Promise<boolean>;

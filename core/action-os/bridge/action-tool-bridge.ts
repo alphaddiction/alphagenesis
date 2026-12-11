@@ -5,10 +5,16 @@ import { eventBus } from '../../genesis-core/event-bus';
 import {
   inspectCreatorGitStatus,
   publishCreatorUpdateToGithub,
-  issueCloudAccessTokenAsCreator
+  issueCloudAccessTokenAsCreator,
+  fetchCreatorTelemetryReports,
+  clearCreatorTelemetryReports
 } from '../creator/creator-tools';
 import { ScreenCaptureExecutor } from '../executors/screen-capture-executor';
+import { NotionExecutor } from '../executors/notion-executor';
+import { GoogleOAuthService } from '../executors/google-oauth-service';
 import { desktopTimerService } from '../timers/desktop-timer-service';
+import { agendaReminderService } from '../timers/agenda-reminder-service';
+import { diagnosticsCollector } from '../../diagnostics';
 
 export type ToolApprovalDecision = 'allow_once' | 'allow_session' | 'deny';
 
@@ -27,8 +33,18 @@ const SENSITIVE_TOOLS = new Set([
   'filesystem_write',
   'screen_capture_analyze',
   'open_external_url',
+  'notion_create_item',
+  'notion_update_page',
+  'google_calendar_create_event',
+  'google_calendar_update_event',
+  'google_calendar_delete_event',
+  'google_gmail_send',
+  'office_create_excel',
+  'office_create_word',
+  'office_create_pdf',
   'creator_github_publish',
-  'creator_issue_access_token'
+  'creator_issue_access_token',
+  'creator_telemetry_clear'
 ]);
 
 export class ActionToolBridge {
@@ -53,6 +69,8 @@ export class ActionToolBridge {
   public static getToolDeclarations(options?: {
     canPublishGithub?: boolean;
     canIssueCloudTokens?: boolean;
+    notionEnabled?: boolean;
+    googleEnabled?: boolean;
   }): IToolDeclaration[] {
     const baseTools: IToolDeclaration[] = [
       {
@@ -379,8 +397,630 @@ export class ActionToolBridge {
             },
             required: ['timerId']
           }
+        },
+        {
+          name: 'reminder_schedule_datetime',
+          description:
+            'Guarda un recordatorio persistente en Alpha para una fecha y hora futura concreta (incluso dentro de días o semanas). Alpha avisará con notificación y voz al llegar el momento.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              title: {
+                type: 'STRING',
+                description: 'Título de la cita o recordatorio (ej: "Dentista", "Reunión equipo").'
+              },
+              startAt: {
+                type: 'STRING',
+                description: 'Fecha y hora exacta en formato ISO (ej: "2026-12-15T17:30:00").'
+              },
+              notifyMinutesBefore: {
+                type: 'NUMBER',
+                description: 'Minutos de antelación para avisar en PC (por defecto 15).'
+              },
+              description: {
+                type: 'STRING',
+                description: 'Detalles o notas opcionales del recordatorio.'
+              }
+            },
+            required: ['title', 'startAt']
+          }
+        },
+        {
+          name: 'reminder_list',
+          description: 'Lista los recordatorios por fecha/hora programados en la agenda local de Alpha.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              includePast: {
+                type: 'BOOLEAN',
+                description: 'Incluir ya notificados/cancelados (por defecto false).'
+              }
+            }
+          }
+        },
+        {
+          name: 'reminder_cancel',
+          description: 'Cancela un recordatorio de fecha/hora guardado en Alpha indicando su reminderId.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              reminderId: {
+                type: 'STRING',
+                description: 'ID del recordatorio devuelto por reminder_schedule_datetime o reminder_list.'
+              }
+            },
+            required: ['reminderId']
+          }
+        },
+        {
+          name: 'office_read_document',
+          description:
+            'Lee e inspecciona documentos reales de oficina (.xlsx, .xlsm, .csv, .docx, .pdf) extrayendo hojas, filas, fórmulas de Excel, variables/marcadores de plantilla Word o texto de PDF.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              path: {
+                type: 'STRING',
+                description: 'Ruta relativa al workspace o ruta absoluta del documento (.xlsx, .csv, .docx, .pdf).'
+              },
+              sheetName: {
+                type: 'STRING',
+                description: 'Opcional (solo Excel): nombre concreto de la hoja a leer.'
+              },
+              maxRows: {
+                type: 'NUMBER',
+                description: 'Opcional (Excel/CSV): máximo de filas a devolver (por defecto 150).'
+              }
+            },
+            required: ['path']
+          }
+        },
+        {
+          name: 'office_create_excel',
+          description:
+            'Crea o rellena un libro Excel (.xlsx) real con hojas, encabezados, filas numéricas, formatos de moneda y fórmulas reales (=SUM, =AVERAGE, =IF en inglés). Permite pasar templatePath para copiar una plantilla de empresa conservando sus estilos y diseño. Requiere confirmación del usuario.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              outputPath: {
+                type: 'STRING',
+                description: 'Ruta destino del archivo .xlsx (ej: "Informes/Cuentas_Diciembre.xlsx").'
+              },
+              templatePath: {
+                type: 'STRING',
+                description: 'Opcional: ruta de un archivo .xlsx existente para usar como plantilla base sin perder formato.'
+              },
+              companyInfo: {
+                type: 'OBJECT',
+                description: 'Opcional: datos ficticios/corporativos y logotipo automático en cabecera.',
+                properties: {
+                  name: { type: 'STRING', description: 'Nombre de la empresa.' },
+                  cif: { type: 'STRING', description: 'CIF o NIF ficticio/real.' },
+                  address: { type: 'STRING', description: 'Dirección física.' },
+                  phone: { type: 'STRING', description: 'Teléfono de contacto.' },
+                  email: { type: 'STRING', description: 'Email de contacto.' },
+                  website: { type: 'STRING', description: 'Sitio web opcional.' },
+                  includeLogo: { type: 'BOOLEAN', description: 'Incrustar logotipo PNG corporativo en la cabecera.' },
+                  logoPath: { type: 'STRING', description: 'Ruta opcional a PNG/JPG existente para el logo.' }
+                }
+              },
+              sheets: {
+                type: 'ARRAY',
+                description: 'Lista de hojas a crear o rellenar en el Excel.',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    name: { type: 'STRING', description: 'Nombre de la hoja (máx 31 caracteres).' },
+                    title: { type: 'STRING', description: 'Título superior opcional.' },
+                    headers: {
+                      type: 'ARRAY',
+                      description: 'Encabezados de columna.',
+                      items: { type: 'STRING' }
+                    },
+                    rows: {
+                      type: 'ARRAY',
+                      description:
+                        'Filas de datos. Pasa SIEMPRE cada fila como objeto { cells: [...] } con celdas limpias en el orden exacto de columns (A=1, B=2, C=3, D=4, E=5). Usa "{ROW}" en fórmulas (ej: "=C{ROW}*D{ROW}") y comprueba sumar la columna correcta (ej: "=SUM(E8:E12)").',
+                      items: {
+                        type: 'OBJECT',
+                        properties: {
+                          cells: {
+                            type: 'ARRAY',
+                            description: 'Celdas de esta fila (ej: ["FAC-001", "Neumático 225/45", "4", "85.50", "=C{ROW}*D{ROW}"]).',
+                            items: { type: 'STRING' }
+                          }
+                        },
+                        required: ['cells']
+                      }
+                    },
+                    startRow: { type: 'NUMBER', description: 'Opcional: fila inicial 1-based al rellenar una plantilla.' },
+                    currencyColumns: {
+                      type: 'ARRAY',
+                      description: 'Opcional: números de columna 1-based con formato moneda.',
+                      items: { type: 'NUMBER' }
+                    },
+                    currencyFormat: { type: 'STRING', description: 'Opcional: formato Excel, ej. "#,##0.00 €".' },
+                    summaryRowLabel: {
+                      type: 'STRING',
+                      description: 'Opcional: texto de fila resumen automática al final (ej. "TOTAL") con fórmulas SUM.'
+                    },
+                    cellUpdatesList: {
+                      type: 'ARRAY',
+                      description: 'Opcional: celdas concretas a actualizar (ideal para plantillas), ej. [{ cell: "D12", value: "=SUM(D2:D11)" }].',
+                      items: {
+                        type: 'OBJECT',
+                        properties: {
+                          cell: { type: 'STRING', description: 'Referencia de celda (ej. "B4").' },
+                          value: { type: 'STRING', description: 'Valor o fórmula (ej. "=B2+B3").' }
+                        },
+                        required: ['cell', 'value']
+                      }
+                    }
+                  },
+                  required: ['name']
+                }
+              }
+            },
+            required: ['outputPath', 'sheets']
+          }
+        },
+        {
+          name: 'office_create_word',
+          description:
+            'Crea o rellena un documento Microsoft Word (.docx) profesional con secciones, listas y tablas, o rellena una plantilla .docx existente con {{variables}} manteniendo diseño y encabezados. Requiere confirmación del usuario.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              outputPath: { type: 'STRING', description: 'Ruta destino del archivo .docx.' },
+              templatePath: {
+                type: 'STRING',
+                description: 'Opcional: ruta a un .docx plantilla con marcadores {var} o {{var}}.'
+              },
+              templateVariables: {
+                type: 'ARRAY',
+                description: 'Pares clave/valor cuando se usa templatePath.',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    key: { type: 'STRING' },
+                    value: { type: 'STRING' }
+                  },
+                  required: ['key', 'value']
+                }
+              },
+              title: { type: 'STRING', description: 'Título del documento Word.' },
+              subtitle: { type: 'STRING', description: 'Subtítulo o fecha opcional.' },
+              footerText: { type: 'STRING', description: 'Pie de documento opcional.' },
+              companyInfo: {
+                type: 'OBJECT',
+                description: 'Opcional: logotipo y datos de empresa/contacto en cabecera.',
+                properties: {
+                  name: { type: 'STRING' },
+                  cif: { type: 'STRING' },
+                  address: { type: 'STRING' },
+                  phone: { type: 'STRING' },
+                  email: { type: 'STRING' },
+                  website: { type: 'STRING' },
+                  includeLogo: { type: 'BOOLEAN' },
+                  logoPath: { type: 'STRING' }
+                }
+              },
+              sections: {
+                type: 'ARRAY',
+                description: 'Secciones de contenido estructurado.',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    heading: { type: 'STRING' },
+                    paragraphs: { type: 'ARRAY', items: { type: 'STRING' } },
+                    bullets: { type: 'ARRAY', items: { type: 'STRING' } },
+                    table: {
+                      type: 'OBJECT',
+                      properties: {
+                        headers: { type: 'ARRAY', items: { type: 'STRING' } },
+                        rows: {
+                          type: 'ARRAY',
+                          items: {
+                            type: 'OBJECT',
+                            properties: {
+                              cells: { type: 'ARRAY', items: { type: 'STRING' } }
+                            },
+                            required: ['cells']
+                          }
+                        }
+                      },
+                      required: ['headers', 'rows']
+                    }
+                  }
+                }
+              }
+            },
+            required: ['outputPath']
+          }
+        },
+        {
+          name: 'office_create_pdf',
+          description:
+            'Genera un informe o documento PDF (.pdf) paginado con cabecera, secciones, listas y tablas formateadas listo para compartir o imprimir. Requiere confirmación del usuario.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              outputPath: { type: 'STRING', description: 'Ruta destino del archivo .pdf.' },
+              title: { type: 'STRING', description: 'Título del documento PDF.' },
+              subtitle: { type: 'STRING', description: 'Subtítulo opcional en la cabecera.' },
+              footerText: { type: 'STRING', description: 'Texto opcional al pie de cada página.' },
+              companyInfo: {
+                type: 'OBJECT',
+                description: 'Opcional: logotipo y datos de empresa/contacto en cabecera.',
+                properties: {
+                  name: { type: 'STRING' },
+                  cif: { type: 'STRING' },
+                  address: { type: 'STRING' },
+                  phone: { type: 'STRING' },
+                  email: { type: 'STRING' },
+                  website: { type: 'STRING' },
+                  includeLogo: { type: 'BOOLEAN' },
+                  logoPath: { type: 'STRING' }
+                }
+              },
+              sections: {
+                type: 'ARRAY',
+                description: 'Secciones de texto, viñetas y tablas del PDF.',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    heading: { type: 'STRING' },
+                    paragraphs: { type: 'ARRAY', items: { type: 'STRING' } },
+                    bullets: { type: 'ARRAY', items: { type: 'STRING' } },
+                    table: {
+                      type: 'OBJECT',
+                      properties: {
+                        headers: { type: 'ARRAY', items: { type: 'STRING' } },
+                        rows: {
+                          type: 'ARRAY',
+                          items: {
+                            type: 'OBJECT',
+                            properties: {
+                              cells: { type: 'ARRAY', items: { type: 'STRING' } }
+                            },
+                            required: ['cells']
+                          }
+                        }
+                      },
+                      required: ['headers', 'rows']
+                    }
+                  }
+                }
+              }
+            },
+            required: ['outputPath', 'title']
+          }
+        },
+        {
+          name: 'diagnostics_get_recent',
+          description:
+            'Consulta la Caja Negra local de Alpha para diagnosticar errores recientes (herramientas, conectores Google/Notion, voz, IA o Electron) con sus trazas sanitizadas.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              limit: { type: 'NUMBER', description: 'Cantidad máxima de registros a mostrar (por defecto 20).' },
+              severity: { type: 'STRING', description: 'Filtro opcional: "warn", "error" o "fatal".' }
+            }
+          }
         }
     ];
+
+    const isNotionEnabled =
+      options?.notionEnabled !== undefined
+        ? Boolean(options.notionEnabled)
+        : Boolean(NotionExecutor.resolveConfiguredToken());
+
+    if (isNotionEnabled) {
+      baseTools.push(
+        {
+          name: 'notion_search',
+          description:
+            'Busca páginas y bases de datos en el espacio de trabajo de Notion conectado por el usuario (útil para encontrar IDs y esquemas de columnas antes de leer o crear elementos).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              query: {
+                type: 'STRING',
+                description: 'Texto o título aproximado a buscar en Notion (déjalo vacío para listar elementos recientes).'
+              },
+              filter: {
+                type: 'STRING',
+                description: 'Opcional: "page" para solo páginas o "database" para solo bases de datos/tableros.'
+              },
+              limit: {
+                type: 'NUMBER',
+                description: 'Máximo de resultados a devolver (por defecto 12).'
+              }
+            }
+          }
+        },
+        {
+          name: 'notion_read_page',
+          description:
+            'Lee las propiedades y el contenido en texto de una página concreta de Notion a partir de su pageId o URL.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              pageId: {
+                type: 'STRING',
+                description: 'ID o URL de la página de Notion.'
+              }
+            },
+            required: ['pageId']
+          }
+        },
+        {
+          name: 'notion_query_database',
+          description:
+            'Consulta filas/tareas/eventos dentro de una base de datos o tablero de Notion, devolviendo además sus columnas y opciones disponibles.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              databaseId: {
+                type: 'STRING',
+                description: 'ID o URL de la base de datos de Notion.'
+              },
+              limit: {
+                type: 'NUMBER',
+                description: 'Máximo de elementos a leer (por defecto 20).'
+              }
+            },
+            required: ['databaseId']
+          }
+        },
+        {
+          name: 'notion_create_item',
+          description:
+            'Crea una nueva entrada/tarea/reunión en una base de datos de Notion o una subpágina dentro de una página de Notion (requiere confirmación previa del usuario).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              parentId: {
+                type: 'STRING',
+                description: 'ID o URL de la base de datos o página padre en Notion (obtenido con notion_search).'
+              },
+              parentType: {
+                type: 'STRING',
+                description: 'Opcional: "database" o "page".'
+              },
+              title: {
+                type: 'STRING',
+                description: 'Título de la tarea, nota o reunión.'
+              },
+              content: {
+                type: 'STRING',
+                description: 'Cuerpo o descripción en texto/markdown sencillo que se añadirá dentro de la página.'
+              },
+              date: {
+                type: 'STRING',
+                description: 'Fecha ISO opcional si el tablero tiene columna de fecha (ej: "2026-12-15" o "2026-12-15T17:00:00").'
+              },
+              status: {
+                type: 'STRING',
+                description: 'Estado o etiqueta select opcional coincidente con el esquema del tablero.'
+              },
+              completed: {
+                type: 'BOOLEAN',
+                description: 'Valor checkbox opcional si la base de datos tiene casilla de completado.'
+              }
+            },
+            required: ['parentId', 'title']
+          }
+        },
+        {
+          name: 'notion_update_page',
+          description:
+            'Actualiza propiedades (estado, fecha, checkbox, título) y/o añade bloques de texto al final de una página existente de Notion (requiere confirmación previa).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              pageId: {
+                type: 'STRING',
+                description: 'ID o URL de la página de Notion a actualizar.'
+              },
+              title: {
+                type: 'STRING',
+                description: 'Nuevo título opcional.'
+              },
+              date: {
+                type: 'STRING',
+                description: 'Nueva fecha ISO opcional.'
+              },
+              status: {
+                type: 'STRING',
+                description: 'Nuevo estado/select opcional.'
+              },
+              completed: {
+                type: 'BOOLEAN',
+                description: 'Marcar o desmarcar checkbox opcional.'
+              },
+              appendContent: {
+                type: 'STRING',
+                description: 'Texto o lista markdown para añadir al final del contenido de la página.'
+              }
+            },
+            required: ['pageId']
+          }
+        }
+      );
+    }
+
+    const isGoogleEnabled =
+      options?.googleEnabled !== undefined
+        ? Boolean(options.googleEnabled)
+        : GoogleOAuthService.isConnected();
+
+    if (isGoogleEnabled) {
+      baseTools.push(
+        {
+          name: 'google_calendar_list_events',
+          description:
+            'Consulta eventos y citas reales del Google Calendar principal del usuario en un rango de fechas.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              timeMin: {
+                type: 'STRING',
+                description: 'Inicio del rango en formato ISO (opcional, por defecto ahora).'
+              },
+              timeMax: {
+                type: 'STRING',
+                description: 'Fin del rango en formato ISO (opcional, por defecto +7 días).'
+              },
+              query: {
+                type: 'STRING',
+                description: 'Filtro opcional de búsqueda por texto.'
+              },
+              limit: {
+                type: 'NUMBER',
+                description: 'Máximo de eventos a devolver (por defecto 15).'
+              }
+            }
+          }
+        },
+        {
+          name: 'google_calendar_create_event',
+          description:
+            'Crea un evento, reunión o cita real en Google Calendar con recordatorios para móvil y escritorio (requiere confirmación previa).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              summary: {
+                type: 'STRING',
+                description: 'Título de la cita o reunión (ej: "Dentista", "Reunión proyecto").'
+              },
+              start: {
+                type: 'STRING',
+                description: 'Fecha y hora de inicio en formato ISO (ej: "2026-12-15T17:30:00" o "2026-12-15" si es día completo).'
+              },
+              end: {
+                type: 'STRING',
+                description: 'Fin opcional en ISO. Si se omite en cita con hora, dura 60 minutos.'
+              },
+              durationMinutes: {
+                type: 'NUMBER',
+                description: 'Duración en minutos si no se pasa end (por defecto 60).'
+              },
+              location: {
+                type: 'STRING',
+                description: 'Ubicación o enlace de videollamada opcional.'
+              },
+              description: {
+                type: 'STRING',
+                description: 'Notas adicionales del evento.'
+              },
+              reminderMinutes: {
+                type: 'NUMBER',
+                description: 'Minutos antes para el aviso en Google Calendar (por defecto 30).'
+              }
+            },
+            required: ['summary', 'start']
+          }
+        },
+        {
+          name: 'google_calendar_update_event',
+          description: 'Modifica fecha, título o detalles de un evento existente en Google Calendar (requiere confirmación).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              eventId: {
+                type: 'STRING',
+                description: 'ID del evento devuelto por google_calendar_list_events.'
+              },
+              summary: { type: 'STRING', description: 'Nuevo título opcional.' },
+              start: { type: 'STRING', description: 'Nueva fecha/hora de inicio ISO opcional.' },
+              end: { type: 'STRING', description: 'Nueva fecha/hora fin ISO opcional.' },
+              durationMinutes: { type: 'NUMBER', description: 'Nueva duración en minutos.' },
+              location: { type: 'STRING', description: 'Nueva ubicación.' },
+              description: { type: 'STRING', description: 'Nueva descripción.' }
+            },
+            required: ['eventId']
+          }
+        },
+        {
+          name: 'google_calendar_delete_event',
+          description: 'Elimina o cancela un evento de Google Calendar indicando su eventId (requiere confirmación).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              eventId: {
+                type: 'STRING',
+                description: 'ID del evento en Google Calendar.'
+              }
+            },
+            required: ['eventId']
+          }
+        },
+        {
+          name: 'google_gmail_search',
+          description:
+            'Busca correos en Gmail usando consultas estándar (ej: "is:unread", "from:carlos", "reunión").',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              query: {
+                type: 'STRING',
+                description: 'Filtro Gmail (opcional; vacío devuelve los más recientes).'
+              },
+              limit: {
+                type: 'NUMBER',
+                description: 'Máximo de correos a listar (por defecto 8, máx 12).'
+              }
+            }
+          }
+        },
+        {
+          name: 'google_gmail_read',
+          description: 'Lee el contenido completo, asunto, remitente y adjuntos de un correo concreto en Gmail.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              messageId: {
+                type: 'STRING',
+                description: 'ID del correo devuelto por google_gmail_search.'
+              }
+            },
+            required: ['messageId']
+          }
+        },
+        {
+          name: 'google_gmail_create_draft',
+          description: 'Crea un borrador en Gmail para que el usuario lo revise o envíe cuando quiera.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              to: { type: 'STRING', description: 'Correo destinatario.' },
+              subject: { type: 'STRING', description: 'Asunto del correo.' },
+              body: { type: 'STRING', description: 'Cuerpo en texto del correo.' },
+              cc: { type: 'STRING', description: 'Copia opcional.' },
+              threadId: { type: 'STRING', description: 'ThreadId si es respuesta a un hilo.' }
+            },
+            required: ['to', 'subject', 'body']
+          }
+        },
+        {
+          name: 'google_gmail_send',
+          description:
+            'Envía un correo electrónico real desde el Gmail del usuario. SIEMPRE requiere confirmación explícita en el modal de aprobación.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              to: { type: 'STRING', description: 'Correo destinatario.' },
+              subject: { type: 'STRING', description: 'Asunto del correo.' },
+              body: { type: 'STRING', description: 'Cuerpo exacto del correo.' },
+              cc: { type: 'STRING', description: 'Copia opcional.' },
+              threadId: { type: 'STRING', description: 'ThreadId opcional.' }
+            },
+            required: ['to', 'subject', 'body']
+          }
+        }
+      );
+    }
 
     if (options?.canPublishGithub) {
       baseTools.push(
@@ -452,6 +1092,31 @@ export class ActionToolBridge {
           }
         }
       });
+      baseTools.push(
+        {
+          name: 'creator_telemetry_list',
+          description:
+            '[SOLO CREADOR] Consulta los reportes automáticos de fallos enviados por usuarios/testers hacia Cloudflare Gateway.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {}
+          }
+        },
+        {
+          name: 'creator_telemetry_clear',
+          description:
+            '[SOLO CREADOR] Limpia o marca como resueltos reportes de fallos remotos en Cloudflare Gateway.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              id: {
+                type: 'STRING',
+                description: 'Opcional: ID concreto del fallo a borrar. Si se omite, limpia los actuales.'
+              }
+            }
+          }
+        }
+      );
     }
 
     return baseTools;
@@ -779,6 +1444,279 @@ export class ActionToolBridge {
           break;
         }
 
+        case 'reminder_schedule_datetime': {
+          result = agendaReminderService.scheduleReminder({
+            title: String(toolArgs?.title || ''),
+            startAt: String(toolArgs?.startAt || ''),
+            notifyMinutesBefore:
+              toolArgs?.notifyMinutesBefore !== undefined ? Number(toolArgs.notifyMinutesBefore) : undefined,
+            description: toolArgs?.description ? String(toolArgs.description) : undefined
+          });
+          break;
+        }
+
+        case 'reminder_list': {
+          result = agendaReminderService.listReminders(Boolean(toolArgs?.includePast));
+          break;
+        }
+
+        case 'reminder_cancel': {
+          const cancelled = agendaReminderService.cancelReminder(String(toolArgs?.reminderId || ''));
+          result = { cancelled, reminderId: toolArgs?.reminderId };
+          break;
+        }
+
+        case 'google_calendar_list_events': {
+          result = await this.runExecutorAction({
+            executorId: 'google_workspace',
+            name: 'google:calendar-list',
+            description: 'Consulta de próximos eventos en Google Calendar',
+            workspacePath,
+            parameters: {
+              operation: 'calendar_list',
+              timeMin: toolArgs?.timeMin,
+              timeMax: toolArgs?.timeMax,
+              query: toolArgs?.query,
+              limit: toolArgs?.limit
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'google_calendar_create_event': {
+          result = await this.runExecutorAction({
+            executorId: 'google_workspace',
+            name: `google:calendar-create`,
+            description: `Crear evento en Google Calendar: ${toolArgs?.summary || 'evento'}`,
+            workspacePath,
+            parameters: {
+              operation: 'calendar_create',
+              summary: toolArgs?.summary,
+              start: toolArgs?.start,
+              end: toolArgs?.end,
+              durationMinutes: toolArgs?.durationMinutes,
+              location: toolArgs?.location,
+              description: toolArgs?.description,
+              reminderMinutes: toolArgs?.reminderMinutes
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'google_calendar_update_event': {
+          result = await this.runExecutorAction({
+            executorId: 'google_workspace',
+            name: 'google:calendar-update',
+            description: `Actualizar evento en Google Calendar: ${toolArgs?.eventId}`,
+            workspacePath,
+            parameters: {
+              operation: 'calendar_update',
+              eventId: toolArgs?.eventId,
+              summary: toolArgs?.summary,
+              start: toolArgs?.start,
+              end: toolArgs?.end,
+              durationMinutes: toolArgs?.durationMinutes,
+              location: toolArgs?.location,
+              description: toolArgs?.description
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'google_calendar_delete_event': {
+          result = await this.runExecutorAction({
+            executorId: 'google_workspace',
+            name: 'google:calendar-delete',
+            description: `Cancelar evento en Google Calendar: ${toolArgs?.eventId}`,
+            workspacePath,
+            parameters: {
+              operation: 'calendar_delete',
+              eventId: toolArgs?.eventId
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'google_gmail_search': {
+          result = await this.runExecutorAction({
+            executorId: 'google_workspace',
+            name: 'google:gmail-search',
+            description: `Búsqueda en Gmail: ${toolArgs?.query || 'recientes'}`,
+            workspacePath,
+            parameters: {
+              operation: 'gmail_search',
+              query: toolArgs?.query,
+              limit: toolArgs?.limit
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'google_gmail_read': {
+          result = await this.runExecutorAction({
+            executorId: 'google_workspace',
+            name: 'google:gmail-read',
+            description: 'Lectura de correo en Gmail',
+            workspacePath,
+            parameters: {
+              operation: 'gmail_read',
+              messageId: toolArgs?.messageId
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'google_gmail_create_draft': {
+          result = await this.runExecutorAction({
+            executorId: 'google_workspace',
+            name: 'google:gmail-draft',
+            description: `Borrador de Gmail para ${toolArgs?.to}`,
+            workspacePath,
+            parameters: {
+              operation: 'gmail_create_draft',
+              to: toolArgs?.to,
+              subject: toolArgs?.subject,
+              body: toolArgs?.body,
+              cc: toolArgs?.cc,
+              threadId: toolArgs?.threadId
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'google_gmail_send': {
+          result = await this.runExecutorAction({
+            executorId: 'google_workspace',
+            name: 'google:gmail-send',
+            description: `Enviar Gmail a ${toolArgs?.to}`,
+            workspacePath,
+            parameters: {
+              operation: 'gmail_send',
+              to: toolArgs?.to,
+              subject: toolArgs?.subject,
+              body: toolArgs?.body,
+              cc: toolArgs?.cc,
+              threadId: toolArgs?.threadId
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'notion_search': {
+          result = await this.runExecutorAction({
+            executorId: 'notion',
+            name: `notion:search`,
+            description: `Búsqueda en Notion: ${toolArgs?.query || 'recientes'}`,
+            workspacePath,
+            parameters: {
+              operation: 'search',
+              query: toolArgs?.query,
+              filter: toolArgs?.filter,
+              limit: toolArgs?.limit
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'notion_read_page': {
+          result = await this.runExecutorAction({
+            executorId: 'notion',
+            name: `notion:read`,
+            description: `Lectura de página en Notion`,
+            workspacePath,
+            parameters: {
+              operation: 'read_page',
+              pageId: toolArgs?.pageId
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'notion_query_database': {
+          result = await this.runExecutorAction({
+            executorId: 'notion',
+            name: `notion:query-db`,
+            description: `Consulta de base de datos en Notion`,
+            workspacePath,
+            parameters: {
+              operation: 'query_database',
+              databaseId: toolArgs?.databaseId,
+              limit: toolArgs?.limit
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'notion_create_item': {
+          result = await this.runExecutorAction({
+            executorId: 'notion',
+            name: `notion:create`,
+            description: `Crear en Notion: ${toolArgs?.title || 'elemento'}`,
+            workspacePath,
+            parameters: {
+              operation: 'create_item',
+              parentId: toolArgs?.parentId,
+              parentType: toolArgs?.parentType,
+              title: toolArgs?.title,
+              content: toolArgs?.content,
+              date: toolArgs?.date,
+              status: toolArgs?.status,
+              tags: toolArgs?.tags,
+              completed: toolArgs?.completed,
+              properties: toolArgs?.properties
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'notion_update_page': {
+          result = await this.runExecutorAction({
+            executorId: 'notion',
+            name: `notion:update`,
+            description: `Actualizar página en Notion`,
+            workspacePath,
+            parameters: {
+              operation: 'update_page',
+              pageId: toolArgs?.pageId,
+              title: toolArgs?.title,
+              date: toolArgs?.date,
+              status: toolArgs?.status,
+              tags: toolArgs?.tags,
+              completed: toolArgs?.completed,
+              archived: toolArgs?.archived,
+              appendContent: toolArgs?.appendContent,
+              properties: toolArgs?.properties
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
         case 'creator_git_status_diff': {
           result = await inspectCreatorGitStatus(workspacePath);
           break;
@@ -804,6 +1742,104 @@ export class ActionToolBridge {
             singleUseActivation: toolArgs?.singleUseActivation,
             note: toolArgs?.note
           });
+          break;
+        }
+
+        case 'office_read_document': {
+          result = await this.runExecutorAction({
+            executorId: 'office',
+            name: 'office:read',
+            description: `Leer documento ${toolArgs?.path || ''}`,
+            workspacePath,
+            parameters: {
+              operation: 'read_document',
+              path: toolArgs?.path,
+              sheetName: toolArgs?.sheetName,
+              maxRows: toolArgs?.maxRows
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'office_create_excel': {
+          result = await this.runExecutorAction({
+            executorId: 'office',
+            name: 'office:create_excel',
+            description: `Crear Excel ${toolArgs?.outputPath || ''}`,
+            workspacePath,
+            parameters: {
+              operation: 'create_excel',
+              outputPath: toolArgs?.outputPath,
+              templatePath: toolArgs?.templatePath,
+              companyInfo: toolArgs?.companyInfo,
+              sheets: toolArgs?.sheets
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'office_create_word': {
+          result = await this.runExecutorAction({
+            executorId: 'office',
+            name: 'office:create_word',
+            description: `Crear Word ${toolArgs?.outputPath || ''}`,
+            workspacePath,
+            parameters: {
+              operation: 'create_word',
+              outputPath: toolArgs?.outputPath,
+              templatePath: toolArgs?.templatePath,
+              companyInfo: toolArgs?.companyInfo,
+              templateData: toolArgs?.templateData,
+              templateVariables: toolArgs?.templateVariables,
+              title: toolArgs?.title,
+              subtitle: toolArgs?.subtitle,
+              footerText: toolArgs?.footerText,
+              sections: toolArgs?.sections
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'office_create_pdf': {
+          result = await this.runExecutorAction({
+            executorId: 'office',
+            name: 'office:create_pdf',
+            description: `Crear PDF ${toolArgs?.outputPath || ''}`,
+            workspacePath,
+            parameters: {
+              operation: 'create_pdf',
+              outputPath: toolArgs?.outputPath,
+              companyInfo: toolArgs?.companyInfo,
+              title: toolArgs?.title,
+              subtitle: toolArgs?.subtitle,
+              footerText: toolArgs?.footerText,
+              sections: toolArgs?.sections
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'diagnostics_get_recent': {
+          const entries = diagnosticsCollector.getRecent(toolArgs?.limit, toolArgs?.severity);
+          result = { count: entries.length, entries };
+          break;
+        }
+
+        case 'creator_telemetry_list': {
+          result = await fetchCreatorTelemetryReports(workspacePath);
+          break;
+        }
+
+        case 'creator_telemetry_clear': {
+          result = await clearCreatorTelemetryReports(workspacePath, { id: toolArgs?.id });
           break;
         }
 

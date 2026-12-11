@@ -5,6 +5,8 @@
  * grabación de muestras de 10s para Voice Studio y reproducción TTS clonada con fallback local.
  */
 
+import { sanitizeTextForSpeech as sanitizeSpeechShared } from '../../shared/utils/speech-sanitizer';
+
 export interface VoiceManagerCallbacks {
     onListeningStart?: () => void;
     onListeningEnd?: () => void;
@@ -12,6 +14,12 @@ export interface VoiceManagerCallbacks {
     onTranscript?: (transcript: string, isFinal: boolean, meta?: { autoSend?: boolean }) => void;
     onSpeakingStart?: () => void;
     onSpeakingEnd?: () => void;
+    onTtsEngineUsed?: (meta: {
+        provider: string;
+        voiceId: string;
+        engineLabel: string;
+        fallbackUsed?: boolean;
+    }) => void;
     onError?: (error: string) => void;
     onTranscribing?: () => void;
     onTranscribingEnd?: () => void;
@@ -49,6 +57,9 @@ export class VoiceManager {
     private activeUtterances = new Set<SpeechSynthesisUtterance>();
     private speechNextTimer: ReturnType<typeof setTimeout> | null = null;
     private speechKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
+    private ttsAudioAborter: (() => void) | null = null;
+    private ttsMode: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system' = 'auto';
+    private ttsVoiceId: string = 'es-ES-AlvaroNeural';
     private wakeWordActive: boolean = false;
     private wakeWordPhrase: string = 'oye alpha';
     private wakeWordStream: MediaStream | null = null;
@@ -84,6 +95,8 @@ export class VoiceManager {
         username?: string;
         handsFreeMode?: boolean;
         silenceDelayMs?: number;
+        ttsMode?: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
+        ttsVoiceId?: string;
     }): void {
         if (opts.language) this.language = opts.language;
         if (opts.rate !== undefined) this.rate = opts.rate;
@@ -92,6 +105,8 @@ export class VoiceManager {
         if (opts.username !== undefined) this.activeUsername = opts.username;
         if (opts.handsFreeMode !== undefined) this.handsFreeMode = opts.handsFreeMode;
         if (opts.silenceDelayMs !== undefined) this.silenceDelayMs = Math.max(400, opts.silenceDelayMs);
+        if (opts.ttsMode) this.ttsMode = opts.ttsMode;
+        if (opts.ttsVoiceId) this.ttsVoiceId = opts.ttsVoiceId;
         this.initVoices();
     }
 
@@ -607,75 +622,209 @@ return await this.startListening();
     }
 
     /**
-     * Limpia el texto de marcas markdown antes de sintetizar voz
+     * Limpia el texto de marcas markdown, URLs y emoticonos antes de sintetizar voz
      */
     public cleanTextForSpeech(text: string): string {
-    if (!text) return '';
-    return text
-        .replace(/```[\s\S]*?```/g, ' [código omitido] ')
-        .replace(/`([^`]+)`/g, '$1')
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-        .replace(/https?:\/\/\S+/g, '')
-        .replace(/^#{1,6}\s+/gm, '')
-        .replace(/\*\*([^*]+)\*\*/g, '$1')
-        .replace(/\*([^*]+)\*/g, '$1')
-        .replace(/__([^_]+)__/g, '$1')
-        .replace(/_([^_]+)_/g, '$1')
-        .replace(/^\s*[-*+]\s+/gm, '')
-        .replace(/^\s*\d+\.\s+/gm, '')
-        .replace(/⚙️.*?(\n|$)/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
+    return sanitizeSpeechShared(text, {
+        codeBlockPlaceholder: ' [código omitido] '
+    });
 }
 
     /**
      * Sintetiza y reproduce el texto mediante Voice Studio clonado (si está activo) o SpeechSynthesis local
      */
-    public async speak(rawText: string): Promise < void> {
-    if(typeof window === 'undefined') return;
+    private playAudioPayload(
+        audioBase64: string,
+        mimeType: string,
+        rateMultiplier: number,
+        sessionId: number
+    ): Promise<'ended' | 'stopped' | 'error'> {
+        return new Promise((resolve) => {
+            if (this.speechCancelled || sessionId !== this.speechSessionId) {
+                resolve('stopped');
+                return;
+            }
 
-this.stopSpeaking();
-const cleanText = this.cleanTextForSpeech(rawText);
-if (!cleanText) return;
-
-// 1. Intentar TTS clonado en Voice Studio si hay perfil activo
-if (this.activeUsername && window.alphaAPI?.voiceStudioTts) {
-    try {
-        const cloned = await window.alphaAPI.voiceStudioTts({
-            username: this.activeUsername,
-            text: cleanText,
-            language: this.language.slice(0, 2)
-        });
-        if (cloned?.audioBase64) {
-            const audio = new Audio(`data:${cloned.mimeType || 'audio/wav'};base64,${cloned.audioBase64}`);
+            const audio = new Audio(`data:${mimeType || 'audio/mpeg'};base64,${audioBase64}`);
             audio.volume = this.volume;
-            this.currentAudio = audio;
-            audio.onplay = () => {
-                this.isSpeaking = true;
-                this.callbacks.onSpeakingStart?.();
+            if (rateMultiplier && rateMultiplier !== 1) {
+                audio.playbackRate = Math.min(1.8, Math.max(0.6, rateMultiplier));
+                if ('preservesPitch' in audio) {
+                    (audio as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
+                }
+            }
+
+            let settled = false;
+            const settle = (outcome: 'ended' | 'stopped' | 'error') => {
+                if (settled) return;
+                settled = true;
+                this.ttsAudioAborter = null;
+                if (this.currentAudio === audio) {
+                    this.currentAudio = null;
+                }
+                audio.onended = null;
+                audio.onerror = null;
+                audio.onabort = null;
+                resolve(outcome);
             };
-            audio.onended = () => {
+
+            this.ttsAudioAborter = () => {
+                try {
+                    audio.pause();
+                    audio.currentTime = 0;
+                } catch {}
+                settle('stopped');
+            };
+
+            audio.onended = () => settle('ended');
+            audio.onerror = () => settle('error');
+            audio.onabort = () => settle('stopped');
+
+            this.currentAudio = audio;
+            audio.play().catch(() => {
+                settle('error');
+            });
+        });
+    }
+
+    public async speak(
+        rawText: string,
+        overrideOptions?: {
+            voiceId?: string;
+            mode?: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
+            rate?: number;
+        }
+    ): Promise<void> {
+        if (typeof window === 'undefined') return;
+
+        this.stopSpeaking();
+        const cleanText = this.cleanTextForSpeech(rawText);
+        if (!cleanText) return;
+
+        const sessionId = ++this.speechSessionId;
+        this.speechCancelled = false;
+
+        const effectiveMode = overrideOptions?.mode || this.ttsMode;
+        const effectiveVoiceId = overrideOptions?.voiceId || this.ttsVoiceId;
+        const effectiveRate = overrideOptions?.rate ?? this.rate;
+
+        if (effectiveMode !== 'system' && (window.alphaAPI?.voiceTtsSynthesize || (this.activeUsername && window.alphaAPI?.voiceStudioTts))) {
+            const chunks = groupSpeechChunksForNeural(this.splitIntoSpeechChunks(cleanText));
+            const synthesizeChunk = async (chunkText: string) => {
+                if (window.alphaAPI?.voiceTtsSynthesize) {
+                    return window.alphaAPI.voiceTtsSynthesize({
+                        text: chunkText,
+                        username: this.activeUsername,
+                        language: this.language,
+                        voiceId: effectiveVoiceId,
+                        mode: effectiveMode,
+                        rate: effectiveRate
+                    });
+                }
+                if (this.activeUsername && window.alphaAPI?.voiceStudioTts) {
+                    const cloned = await window.alphaAPI.voiceStudioTts({
+                        username: this.activeUsername,
+                        text: chunkText,
+                        language: this.language.slice(0, 2)
+                    });
+                    return cloned?.audioBase64
+                        ? {
+                              audioBase64: cloned.audioBase64,
+                              mimeType: cloned.mimeType || 'audio/wav',
+                              provider: 'voicestudio-local' as const,
+                              voiceId: 'voicestudio',
+                              latencyMs: 0,
+                              fallbackUsed: false,
+                              engineLabel: 'Voice Studio (Voz Clonada)',
+                              preserveRateMultiplier: 1
+                          }
+                        : null;
+                }
+                return null;
+            };
+
+            let nextPromise = chunks.length > 0 ? synthesizeChunk(chunks[0]).catch(() => null) : Promise.resolve(null);
+            let startedNeural = false;
+
+            for (let i = 0; i < chunks.length; i++) {
+                if (this.speechCancelled || sessionId !== this.speechSessionId) {
+                    return;
+                }
+
+                const synthesized = await nextPromise;
+                if (this.speechCancelled || sessionId !== this.speechSessionId) {
+                    return;
+                }
+
+                if (!synthesized?.audioBase64) {
+                    const remainingText = chunks.slice(i).join(' ');
+                    if (!startedNeural) {
+                        this.callbacks.onTtsEngineUsed?.({
+                            provider: 'system',
+                            voiceId: 'system',
+                            engineLabel: 'Sistema Windows (Fallback)',
+                            fallbackUsed: true
+                        });
+                    }
+                    this.isSpeaking = false;
+                    this.speakWithBrowserTts(remainingText);
+                    return;
+                }
+
+                nextPromise =
+                    i + 1 < chunks.length
+                        ? synthesizeChunk(chunks[i + 1]).catch(() => null)
+                        : Promise.resolve(null);
+
+                this.callbacks.onTtsEngineUsed?.({
+                    provider: synthesized.provider,
+                    voiceId: synthesized.voiceId,
+                    engineLabel: synthesized.engineLabel,
+                    fallbackUsed: synthesized.fallbackUsed
+                });
+
+                if (!startedNeural) {
+                    startedNeural = true;
+                    this.isSpeaking = true;
+                    this.callbacks.onSpeakingStart?.();
+                }
+
+                const outcome = await this.playAudioPayload(
+                    synthesized.audioBase64,
+                    synthesized.mimeType || 'audio/mpeg',
+                    synthesized.preserveRateMultiplier ?? 1,
+                    sessionId
+                );
+
+                if (outcome === 'stopped' || this.speechCancelled || sessionId !== this.speechSessionId) {
+                    return;
+                }
+
+                if (outcome === 'error') {
+                    const remainingText = chunks.slice(i).join(' ');
+                    this.isSpeaking = false;
+                    this.speakWithBrowserTts(remainingText);
+                    return;
+                }
+            }
+
+            if (startedNeural && !this.speechCancelled && sessionId === this.speechSessionId) {
                 this.isSpeaking = false;
                 this.currentAudio = null;
                 this.stopBargeInMonitor();
                 this.callbacks.onSpeakingEnd?.();
-            };
-            audio.onerror = () => {
-                this.isSpeaking = false;
-                this.currentAudio = null;
-                this.stopBargeInMonitor();
-                this.speakWithBrowserTts(cleanText);
-            };
-            await audio.play();
+            }
             return;
         }
-    } catch {
-        // Fallback automático a voz del sistema
-    }
-}
 
-// 2. Fallback a síntesis local del sistema
-this.speakWithBrowserTts(cleanText);
+        // Fallback o modo explícito del sistema local
+        this.callbacks.onTtsEngineUsed?.({
+            provider: 'system',
+            voiceId: 'system',
+            engineLabel: 'Sistema Windows',
+            fallbackUsed: false
+        });
+        this.speakWithBrowserTts(cleanText);
     }
 
   private splitIntoSpeechChunks(text: string): string[] {
@@ -960,6 +1109,13 @@ this.speakWithBrowserTts(cleanText);
     this.activeUtterances.clear();
     this.stopBargeInMonitor();
 
+    if (this.ttsAudioAborter) {
+      try {
+        this.ttsAudioAborter();
+      } catch {}
+      this.ttsAudioAborter = null;
+    }
+
     if (this.currentAudio) {
       try {
         this.currentAudio.pause();
@@ -1230,6 +1386,45 @@ export function splitTextIntoSpeechChunks(text: string): string[] {
     .filter((s) => s.length > 0);
 
   return sentences.length > 0 ? sentences : [clean];
+}
+
+/**
+ * Agrupa oraciones para síntesis neural por lotes manteniendo el primer bloque corto (<1s de latencia inicial)
+ * y evitando microcortes entre frases breves consecutivas sin recortar jamás el texto.
+ */
+export function groupSpeechChunksForNeural(sentences: string[], maxGroupChars = 220): string[] {
+  const cleanSentences = sentences.map((s) => s.trim()).filter((s) => s.length > 0);
+  if (cleanSentences.length <= 1) return cleanSentences;
+
+  const groups: string[] = [];
+  let index = 0;
+
+  // Primer bloque ágil para arrancar audio inmediato
+  let first = cleanSentences[0];
+  index = 1;
+  if (first.length < 28 && index < cleanSentences.length && first.length + 1 + cleanSentences[index].length <= 150) {
+    first = `${first} ${cleanSentences[index]}`;
+    index += 1;
+  }
+  groups.push(first);
+
+  let current = '';
+  for (; index < cleanSentences.length; index++) {
+    const nextSentence = cleanSentences[index];
+    if (!current) {
+      current = nextSentence;
+    } else if (current.length + 1 + nextSentence.length <= maxGroupChars) {
+      current = `${current} ${nextSentence}`;
+    } else {
+      groups.push(current);
+      current = nextSentence;
+    }
+  }
+  if (current) {
+    groups.push(current);
+  }
+
+  return groups;
 }
 
 export function normalizeSpeechForMatch(text: string): string {

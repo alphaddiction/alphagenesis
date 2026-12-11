@@ -257,3 +257,62 @@ export async function issueCloudAccessTokenAsCreator(
     record: data.record
   };
 }
+
+export async function fetchCreatorTelemetryReports(
+  workspacePath: string,
+  fetchFn: typeof fetch = fetch
+): Promise<any> {
+  const { gatewayUrl, adminSecret } = await CreatorAuthority.assertCreatorAuthorized(workspacePath, 'tokens', {
+    forceRemoteVerify: true
+  });
+
+  const response = await fetchFn(`${gatewayUrl}/v1/admin/telemetry`, {
+    method: 'GET',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Alpha-Admin': adminSecret
+    },
+    signal: AbortSignal.timeout(10000)
+  });
+
+  const data = (await response.json().catch(() => ({}))) as Record<string, any>;
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.error || `Error HTTP ${response.status} al leer telemetría de fallos.`);
+  }
+
+  return {
+    kvConfigured: Boolean(data.kvConfigured),
+    count: Array.isArray(data.reports) ? data.reports.length : 0,
+    reports: Array.isArray(data.reports) ? data.reports : []
+  };
+}
+
+export async function clearCreatorTelemetryReports(
+  workspacePath: string,
+  options?: { id?: string },
+  fetchFn: typeof fetch = fetch
+): Promise<any> {
+  const { gatewayUrl, adminSecret } = await CreatorAuthority.assertCreatorAuthorized(workspacePath, 'tokens', {
+    forceRemoteVerify: true
+  });
+
+  const suffix = options?.id ? `?id=${encodeURIComponent(options.id)}` : '';
+  const response = await fetchFn(`${gatewayUrl}/v1/admin/telemetry${suffix}`, {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Alpha-Admin': adminSecret
+    },
+    signal: AbortSignal.timeout(10000)
+  });
+
+  const data = (await response.json().catch(() => ({}))) as Record<string, any>;
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.error || `Error HTTP ${response.status} al limpiar telemetría de fallos.`);
+  }
+
+  return {
+    cleared: true,
+    deletedCount: Number(data.deletedCount || 0)
+  };
+}

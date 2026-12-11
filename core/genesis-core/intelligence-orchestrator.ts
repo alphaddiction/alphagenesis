@@ -121,8 +121,12 @@ export class IntelligenceOrchestrator implements IIntelligenceOrchestrator {
     );
 
     if (available.length > 0) {
-      // Ordenar por prioridad configurable en ConfigManager si está presente, o prioridad por defecto
+      // Ordenar priorizando modelos sanos (AVAILABLE) sobre degradados, respetando prioridad configurada
       available.sort((a, b) => {
+        const aDegraded = a.status === ModelHealthStatus.DEGRADED ? 1 : 0;
+        const bDegraded = b.status === ModelHealthStatus.DEGRADED ? 1 : 0;
+        if (aDegraded !== bDegraded) return aDegraded - bDegraded;
+
         if (customPriority.length > 0) {
           const idxA = customPriority.indexOf(a.model);
           const idxB = customPriority.indexOf(b.model);
@@ -146,9 +150,10 @@ export class IntelligenceOrchestrator implements IIntelligenceOrchestrator {
       return { provider: selected.provider, model: selected.model };
     }
 
-    // Fallback si no hay ningún modelo disponible o todos están rate-limited
+    // Fallback si no hay ningún modelo disponible o todos están en cooldown
     eventBus.publish('orchestrator:provider-unavailable', { reason: 'No hay modelos disponibles en el pool de salud.' });
-    return { provider: 'gemini', model: 'gemini-1.5-flash' };
+    const emergencyModel = this.activeModel === 'gemini-2.5-flash' ? 'gemini-2.0-flash' : 'gemini-2.5-flash';
+    return { provider: 'gemini', model: emergencyModel };
   }
 
   /**
@@ -180,7 +185,7 @@ export class IntelligenceOrchestrator implements IIntelligenceOrchestrator {
       const provider = providersToTry[i];
       let model = currentModel;
       if (provider !== currentProvider) {
-        if (provider === 'gemini') model = 'gemini-1.5-flash';
+        if (provider === 'gemini') model = 'gemini-2.0-flash';
         else if (provider === 'openai') model = 'gpt-4o-mini';
         else if (provider === 'claude') model = 'claude-3-5-sonnet-20241022';
         else if (provider === 'local') model = 'llama3';
@@ -197,7 +202,7 @@ export class IntelligenceOrchestrator implements IIntelligenceOrchestrator {
             ...history.map(h => ({ role: h.role as 'user'|'assistant'|'system', content: h.content })),
             { role: 'user' as const, content: prompt }
           ];
-          const resObj = await provService.generateChatResponse(formattedMessages, { temperature: 0.7 });
+          const resObj = await provService.generateChatResponse(formattedMessages, { model, temperature: 0.7 });
           if (resObj && resObj.response) {
             response = resObj.response;
             currentProvider = provider;

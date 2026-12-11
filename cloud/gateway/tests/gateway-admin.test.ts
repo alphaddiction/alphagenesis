@@ -202,6 +202,56 @@ async function runTests() {
   );
   assert.strictEqual(verifyRevoked.status, 403);
 
+  // 3. Broker Google OAuth (solo usuarios autenticados, rechaza redirectUri no loopback)
+  const unauthGoogleCfg = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/oauth/google/config', { method: 'GET' }),
+    envKv
+  );
+  assert.strictEqual(unauthGoogleCfg.status, 401);
+
+  const envWithGoogle: GatewayEnv = {
+    ...envKv,
+    GOOGLE_OAUTH_CLIENT_ID: 'client-123.apps.googleusercontent.com',
+    GOOGLE_OAUTH_CLIENT_SECRET: 'secret-super-privado'
+  };
+
+  const healthGoogle = await handleGatewayRequest(
+    new Request('https://gateway.local/health', { method: 'GET' }),
+    envWithGoogle
+  );
+  const healthGoogleJson = (await healthGoogle.json()) as any;
+  assert.strictEqual(healthGoogleJson.googleOAuthConfigured, true);
+
+  const authGoogleCfg = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/oauth/google/config', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${kvCustomJson.token}` }
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(authGoogleCfg.status, 200);
+  const authGoogleCfgJson = (await authGoogleCfg.json()) as any;
+  assert.strictEqual(authGoogleCfgJson.configured, true);
+  assert.strictEqual(authGoogleCfgJson.clientId, 'client-123.apps.googleusercontent.com');
+  assert.strictEqual(JSON.stringify(authGoogleCfgJson).includes('secret-super-privado'), false);
+
+  const badRedirectExchange = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/oauth/google/exchange', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${kvCustomJson.token}`
+      },
+      body: JSON.stringify({
+        code: 'abc',
+        codeVerifier: 'xyz',
+        redirectUri: 'https://evil.example.com/callback'
+      })
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(badRedirectExchange.status, 400);
+
   console.log('ALL CLOUD GATEWAY ADMIN & TOKEN TESTS PASSED');
 }
 

@@ -11,7 +11,9 @@ export class GoogleErrorHandler {
       msg.includes('503') ||
       msg.includes('502') ||
       msg.includes('504') ||
+      msg.includes('no está disponible') ||
       msg.includes('overloaded') ||
+      msg.includes('high demand') ||
       msg.includes('unavailable') ||
       msg.includes('timeout') ||
       msg.includes('econnreset') ||

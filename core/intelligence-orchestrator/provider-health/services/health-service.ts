@@ -2,18 +2,17 @@ import { IProviderHealthService, IModelHealth, ModelHealthStatus } from '../cont
 import { healthRepository } from '../repositories/health-repository';
 import { eventBus } from '../../../genesis-core/event-bus';
 
+const RETIRED_GEMINI_MODELS = new Set(['gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-2.0-flash-exp']);
+
 export class ProviderHealthService implements IProviderHealthService {
   private cache = new Map<string, IModelHealth>();
 
   constructor() {
-    this.initializeDefaultModels().catch(console.error);
+    this.seedDefaultModelsSync();
   }
 
-  private async initializeDefaultModels() {
-    const persisted = await healthRepository.readHealths();
-    
-    // Modelos por defecto si no hay nada guardado
-    const defaultModels: IModelHealth[] = [
+  private getDefaultModels(): IModelHealth[] {
+    return [
       {
         provider: 'gemini',
         model: 'gemini-2.5-flash',
@@ -27,21 +26,10 @@ export class ProviderHealthService implements IProviderHealthService {
       },
       {
         provider: 'gemini',
-        model: 'gemini-1.5-flash',
+        model: 'gemini-2.0-flash',
         status: ModelHealthStatus.AVAILABLE,
         enabled: true,
         priority: 2,
-        averageLatency: 500,
-        successRate: 100,
-        failureCount: 0,
-        metadata: {}
-      },
-      {
-        provider: 'gemini',
-        model: 'gemini-2.0-flash-exp',
-        status: ModelHealthStatus.AVAILABLE,
-        enabled: true,
-        priority: 3,
         averageLatency: 450,
         successRate: 100,
         failureCount: 0,
@@ -49,29 +37,60 @@ export class ProviderHealthService implements IProviderHealthService {
       },
       {
         provider: 'gemini',
-        model: 'gemini-1.5-pro',
+        model: 'gemini-2.5-flash-lite',
+        status: ModelHealthStatus.AVAILABLE,
+        enabled: true,
+        priority: 3,
+        averageLatency: 350,
+        successRate: 100,
+        failureCount: 0,
+        metadata: {}
+      },
+      {
+        provider: 'gemini',
+        model: 'gemini-2.5-pro',
         status: ModelHealthStatus.AVAILABLE,
         enabled: true,
         priority: 4,
-        averageLatency: 800,
+        averageLatency: 900,
         successRate: 100,
         failureCount: 0,
         metadata: {}
       }
     ];
+  }
+
+  private seedDefaultModelsSync(): void {
+    const persisted = healthRepository.readHealthsSync();
+    const defaultModels = this.getDefaultModels();
 
     for (const model of defaultModels) {
       const key = `${model.provider}:${model.model}`;
-      const found = persisted.find(p => `${p.provider}:${p.model}` === key);
-      if (found) {
-        this.cache.set(key, found);
+      const found = persisted.find((p) => `${p.provider}:${p.model}` === key);
+      if (found && !RETIRED_GEMINI_MODELS.has(found.model)) {
+        const shouldHealDisabled = found.status === ModelHealthStatus.DISABLED || !found.enabled;
+        this.cache.set(key, {
+          ...found,
+          priority: model.priority,
+          enabled: true,
+          ...(shouldHealDisabled ? { status: ModelHealthStatus.AVAILABLE, cooldownUntil: undefined } : {})
+        });
       } else {
-        this.cache.set(key, model);
+        this.cache.set(key, { ...model });
       }
     }
 
-    // Guardar estado inicial
-    await healthRepository.writeHealths(Array.from(this.cache.values()));
+    for (const retired of RETIRED_GEMINI_MODELS) {
+      this.cache.delete(`gemini:${retired}`);
+    }
+
+    // Persistir limpieza si no existía, tenía modelos obsoletos o bloqueos heredados
+    const hadRetiredOrDisabled = persisted.some(
+      (p) => RETIRED_GEMINI_MODELS.has(p.model) || p.status === ModelHealthStatus.DISABLED || !p.enabled
+    );
+    if (persisted.length === 0 || hadRetiredOrDisabled) {
+      healthRepository.writeHealths(Array.from(this.cache.values())).catch(() => {});
+    }
   }
 
   public async registerModelHealth(modelHealth: IModelHealth): Promise<void> {
@@ -138,18 +157,31 @@ export class ProviderHealthService implements IProviderHealthService {
       health.status = ModelHealthStatus.RATE_LIMITED;
       cooldownSeconds = 60; // 60s cooldown para rate limit
       eventBus.publish('model:rate-limited', { provider, model, error });
-    } else if (errLower.includes('api_key') || errLower.includes('invalid_api') || errLower.includes('auth')) {
-      health.status = ModelHealthStatus.DISABLED;
-      health.enabled = false;
-      cooldownSeconds = 999999; // Deshabilitado permanentemente
-      eventBus.publish('provider:unavailable', { provider, model, error });
-    } else if (errLower.includes('timeout') || errLower.includes('network') || errLower.includes('fetch')) {
+    } else if (errLower.includes('api_key') || errLower.includes('invalid_api') || errLower.includes('autenticación') || errLower.includes('auth')) {
       health.status = ModelHealthStatus.TEMPORARILY_UNAVAILABLE;
-      cooldownSeconds = 15;
+      cooldownSeconds = 10;
+      eventBus.publish('provider:unavailable', { provider, model, error });
+    } else if (
+      errLower.includes('503') ||
+      errLower.includes('502') ||
+      errLower.includes('504') ||
+      errLower.includes('500') ||
+      errLower.includes('no está disponible') ||
+      errLower.includes('unavailable') ||
+      errLower.includes('overloaded') ||
+      errLower.includes('high demand') ||
+      errLower.includes('timeout') ||
+      errLower.includes('network') ||
+      errLower.includes('fetch') ||
+      errLower.includes('no permitido') ||
+      errLower.includes('404')
+    ) {
+      health.status = ModelHealthStatus.TEMPORARILY_UNAVAILABLE;
+      cooldownSeconds = errLower.includes('no permitido') || errLower.includes('404') ? 180 : 25;
       eventBus.publish('provider:unavailable', { provider, model, error });
     } else {
       health.status = ModelHealthStatus.DEGRADED;
-      cooldownSeconds = 10;
+      cooldownSeconds = 15;
     }
 
     health.cooldownUntil = new Date(Date.now() + cooldownSeconds * 1000).toISOString();
@@ -223,11 +255,10 @@ export class ProviderHealthService implements IProviderHealthService {
 
   public async resetCooldowns(): Promise<void> {
     for (const [key, h] of this.cache.entries()) {
-      if (h.status !== ModelHealthStatus.DISABLED) {
-        h.status = ModelHealthStatus.AVAILABLE;
-        h.cooldownUntil = undefined;
-        this.cache.set(key, h);
-      }
+      h.enabled = true;
+      h.status = ModelHealthStatus.AVAILABLE;
+      h.cooldownUntil = undefined;
+      this.cache.set(key, h);
     }
     await healthRepository.writeHealths(Array.from(this.cache.values()));
   }

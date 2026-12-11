@@ -6,6 +6,9 @@ import { BrowserExecutor } from './executors/browser-executor';
 import { NotificationExecutor } from './executors/notification-executor';
 import { ClipboardExecutor } from './executors/clipboard-executor';
 import { ScreenCaptureExecutor } from './executors/screen-capture-executor';
+import { NotionExecutor } from './executors/notion-executor';
+import { GoogleWorkspaceExecutor } from './executors/google-workspace-executor';
+import { OfficeExecutor } from './executors/office-executor';
 import { serviceRegistry } from '../genesis-core/service-registry';
 
 // Exportaciones de contratos, tipos y servicios
@@ -25,6 +28,9 @@ if (actionRegistry.listExecutors().length === 0) {
   actionRegistry.register(new NotificationExecutor());
   actionRegistry.register(new ClipboardExecutor());
   actionRegistry.register(new ScreenCaptureExecutor());
+  actionRegistry.register(new NotionExecutor());
+  actionRegistry.register(new GoogleWorkspaceExecutor());
+  actionRegistry.register(new OfficeExecutor());
 }
 
 // Registrar ActionService en el registro de servicios global de Genesis Core

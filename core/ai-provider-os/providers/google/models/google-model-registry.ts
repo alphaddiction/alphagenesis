@@ -8,7 +8,7 @@ export interface IGoogleModelCapabilities {
 export class GoogleModelRegistry {
   private static models = new Map<string, IGoogleModelCapabilities>([
     [
-      'gemini-1.5-flash',
+      'gemini-2.5-flash',
       {
         maxContextTokens: 1048576,
         supportsStreaming: true,
@@ -17,16 +17,16 @@ export class GoogleModelRegistry {
       }
     ],
     [
-      'gemini-1.5-pro',
+      'gemini-2.0-flash',
       {
-        maxContextTokens: 2097152,
+        maxContextTokens: 1048576,
         supportsStreaming: true,
         supportsVision: true,
         supportsTools: true
       }
     ],
     [
-      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
       {
         maxContextTokens: 1048576,
         supportsStreaming: true,

@@ -7,6 +7,14 @@ import {
 } from './types';
 import { voiceProfileManager } from './voice-profile-manager';
 import { sttOrchestrator, ISTTPreferences, WhisperModelId, IWhisperInstallStatus } from './stt';
+import {
+  ttsOrchestrator,
+  ITTSPreferences,
+  ITTSRequest,
+  ITTSResult,
+  ITTSVoiceDescriptor
+} from './tts';
+import { sanitizeTextForSpeech as sanitizeSpeechShared } from '../../shared/utils/speech-sanitizer';
 import { serviceRegistry } from '../genesis-core/service-registry';
 import { eventBus } from '../genesis-core/event-bus';
 
@@ -69,30 +77,9 @@ export class VoiceService {
    * Elimina bloques de código, sintaxis Markdown, URLs y caracteres especiales.
    */
   public sanitizeTextForSpeech(rawText: string): string {
-    if (!rawText) return '';
-
-    return rawText
-      // 1. Eliminar bloques de código markdown completos (```code```)
-      .replace(/```[\s\S]*?```/g, ' [Bloque de código omitido] ')
-      // 2. Eliminar fragmentos de código inline (`code`)
-      .replace(/`([^`]+)`/g, '$1')
-      // 3. Reemplazar enlaces markdown [texto](url) por 'texto'
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      // 4. Eliminar URLs directas
-      .replace(/https?:\/\/\S+/g, '')
-      // 5. Eliminar encabezados markdown (#, ##, ###)
-      .replace(/^#{1,6}\s+/gm, '')
-      // 6. Eliminar negritas y cursivas (**, *)
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/\*([^*]+)\*/g, '$1')
-      .replace(/__([^_]+)__/g, '$1')
-      .replace(/_([^_]+)_/g, '$1')
-      // 7. Eliminar viñetas de listas
-      .replace(/^\s*[-*+]\s+/gm, '')
-      .replace(/^\s*\d+\.\s+/gm, '')
-      // 8. Normalizar espacios en blanco y saltos de línea repetidos
-      .replace(/\s+/g, ' ')
-      .trim();
+    return sanitizeSpeechShared(rawText, {
+      codeBlockPlaceholder: ' [Bloque de código omitido] '
+    });
   }
 
   /**
@@ -457,6 +444,28 @@ export class VoiceService {
     } catch {
       return null;
     }
+  }
+
+  public getTTSCatalog(): ITTSVoiceDescriptor[] {
+    return ttsOrchestrator.listVoices();
+  }
+
+  public getTTSPreferences(): ITTSPreferences {
+    return ttsOrchestrator.getPreferences();
+  }
+
+  public updateTTSPreferences(updates: Partial<ITTSPreferences>): ITTSPreferences {
+    return ttsOrchestrator.updatePreferences(updates);
+  }
+
+  public async synthesizeSpeech(request: ITTSRequest): Promise<ITTSResult | null> {
+    ttsOrchestrator.setVoiceStudioHandler((params) => this.synthesizeWithVoiceStudio(params));
+    const cleanText = this.sanitizeTextForSpeech(request.text || '');
+    if (!cleanText) return null;
+    return ttsOrchestrator.synthesize({
+      ...request,
+      text: cleanText
+    });
   }
 }
 

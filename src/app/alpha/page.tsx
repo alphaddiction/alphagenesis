@@ -110,6 +110,7 @@ export default function AlphaStandalonePage() {
   ]);
   const [inputMessage, setInputMessage] = useState<string>('');
   const [isTyping, setIsTyping] = useState<boolean>(false);
+  const [activeToolStatus, setActiveToolStatus] = useState<string>('');
   const chatContainerRef = useRef<HTMLDivElement>(null);
   const isSendingRef = useRef<boolean>(false);
   const activeRequestIdRef = useRef<string | null>(null);
@@ -132,6 +133,30 @@ export default function AlphaStandalonePage() {
     maxRetries: 3
   });
   const [isInstallingWhisper, setIsInstallingWhisper] = useState<boolean>(false);
+  const [ttsCatalog, setTtsCatalog] = useState<Array<{
+    id: string;
+    name: string;
+    provider: 'edge-neural' | 'gemini-tts';
+    providerVoiceName: string;
+    language: string;
+    gender: 'male' | 'female' | 'neutral';
+    tier: 'free' | 'pro';
+    description: string;
+  }>>([]);
+  const [ttsPrefs, setTtsPrefs] = useState<{
+    mode: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
+    voiceId: string;
+    englishVoiceId: string;
+    rate: number;
+    allowGeminiFallback: boolean;
+  }>({
+    mode: 'auto',
+    voiceId: 'es-ES-AlvaroNeural',
+    englishVoiceId: 'en-US-AndrewMultilingualNeural',
+    rate: 1.05,
+    allowGeminiFallback: true
+  });
+  const [ttsLastEngineLabel, setTtsLastEngineLabel] = useState<string>('Alpha Cloud Neural');
   const [handsFreeVoice, setHandsFreeVoice] = useState<boolean>(true);
   const [continuousVoiceLoop, setContinuousVoiceLoop] = useState<boolean>(false);
   const [speechDetectedNow, setSpeechDetectedNow] = useState<boolean>(false);
@@ -179,6 +204,8 @@ export default function AlphaStandalonePage() {
   const [authGateStatus, setAuthGateStatus] = useState<any>(null);
   const [authGateChecked, setAuthGateChecked] = useState<boolean>(false);
   const [issuedTokens, setIssuedTokens] = useState<any[]>([]);
+  const [telemetryReports, setTelemetryReports] = useState<any[]>([]);
+  const [telemetryLoading, setTelemetryLoading] = useState<boolean>(false);
   const [newTokenPlan, setNewTokenPlan] = useState<'free' | 'pro' | 'enterprise'>('pro');
   const [lastIssuedToken, setLastIssuedToken] = useState<string>('');
   const [cloudAdminInput, setCloudAdminInput] = useState<string>('');
@@ -190,6 +217,62 @@ export default function AlphaStandalonePage() {
   const [newTokenNote, setNewTokenNote] = useState<string>('');
   const [newTokenSingleUse, setNewTokenSingleUse] = useState<boolean>(true);
   const [creatorAuthority, setCreatorAuthority] = useState<any>(null);
+  const [notionTokenInput, setNotionTokenInput] = useState<string>('');
+  const [showNotionConfig, setShowNotionConfig] = useState<boolean>(false);
+  const [notionState, setNotionState] = useState<{
+    configured: boolean;
+    enabled: boolean;
+    workspaceName: string;
+    botName: string;
+    tokenPreview: string;
+    accessibleCount?: number;
+    sampleItems?: Array<{ id: string; object: string; title: string }>;
+    loading: boolean;
+    feedback: string;
+    error: string;
+  }>({
+    configured: false,
+    enabled: false,
+    workspaceName: '',
+    botName: '',
+    tokenPreview: '',
+    loading: false,
+    feedback: '',
+    error: ''
+  });
+  const [googleClientIdInput, setGoogleClientIdInput] = useState<string>('');
+  const [googleClientSecretInput, setGoogleClientSecretInput] = useState<string>('');
+  const [showGoogleConfig, setShowGoogleConfig] = useState<boolean>(false);
+  const [showGoogleAdvanced, setShowGoogleAdvanced] = useState<boolean>(false);
+  const [googleState, setGoogleState] = useState<{
+    gatewayOAuthReady: boolean;
+    authMode: string;
+    oauthConfigured: boolean;
+    clientId: string;
+    clientSecretConfigured: boolean;
+    clientSecretPreview: string;
+    configured: boolean;
+    enabled: boolean;
+    userEmail: string;
+    upcomingCount?: number;
+    upcomingEvents?: Array<{ id: string; summary: string; start: string; end: string; location?: string }>;
+    loading: boolean;
+    feedback: string;
+    error: string;
+  }>({
+    gatewayOAuthReady: false,
+    authMode: '',
+    oauthConfigured: false,
+    clientId: '',
+    clientSecretConfigured: false,
+    clientSecretPreview: '',
+    configured: false,
+    enabled: false,
+    userEmail: '',
+    loading: false,
+    feedback: '',
+    error: ''
+  });
   const [minimizeToTray, setMinimizeToTray] = useState<boolean>(false);
   const [backgroundListening, setBackgroundListening] = useState<boolean>(true);
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
@@ -199,7 +282,8 @@ export default function AlphaStandalonePage() {
     persistentMemory: true,
     adaptiveUserModel: true,
     cloudFallback: true,
-    screenCapture: true
+    screenCapture: true,
+    errorTelemetry: true
   });
   const [pendingApproval, setPendingApproval] = useState<{
     approvalId: string;
@@ -357,6 +441,21 @@ export default function AlphaStandalonePage() {
           if (cfg.userConsents) {
             setUserConsents((prev) => ({ ...prev, ...cfg.userConsents }));
           }
+          if (cfg.googleClientId) {
+            setGoogleClientIdInput(cfg.googleClientId);
+          }
+          if (cfg.googleOAuthConfigured || cfg.googleConfigured) {
+            setGoogleState((prev) => ({
+              ...prev,
+              oauthConfigured: Boolean(cfg.googleOAuthConfigured),
+              clientId: cfg.googleClientId || '',
+              clientSecretConfigured: Boolean(cfg.googleClientSecretConfigured),
+              clientSecretPreview: cfg.googleClientSecretPreview || '',
+              configured: Boolean(cfg.googleConfigured),
+              enabled: Boolean(cfg.googleEnabled),
+              userEmail: cfg.googleUserEmail || ''
+            }));
+          }
 
           if (cfg.cloudAdminConfigured) {
             window.alphaAPI?.cloudAdminVerify?.().then((adminRes) => {
@@ -368,10 +467,25 @@ export default function AlphaStandalonePage() {
                     setIssuedTokens(listRes.tokens);
                   }
                 }).catch(() => {});
+                window.alphaAPI?.cloudAdminTelemetryList?.().then((telRes) => {
+                  if (telRes?.ok && Array.isArray(telRes.reports)) {
+                    setTelemetryReports(telRes.reports);
+                  }
+                }).catch(() => {});
               }
             }).catch(() => {});
           }
           window.alphaAPI?.creatorAuthorityStatus?.(cfg.workspaceDir).then(setCreatorAuthority).catch(() => {});
+          if (cfg.notionConfigured) {
+            setNotionState((prev) => ({
+              ...prev,
+              configured: true,
+              enabled: Boolean(cfg.notionEnabled),
+              workspaceName: cfg.notionWorkspaceName || 'Workspace de Notion',
+              botName: cfg.notionBotName || 'Alpha Notion Bot',
+              tokenPreview: cfg.notionTokenPreview || ''
+            }));
+          }
 
           // Si ya completó el asistente
           if (cfg.onboardingCompleted) {
@@ -439,6 +553,12 @@ export default function AlphaStandalonePage() {
       window.alphaAPI.voiceSttGetPreferences?.().then((prefs) => {
         if (prefs) setSttPrefs(prefs);
       }).catch(console.error);
+      window.alphaAPI.voiceTtsCatalog?.().then((catalog) => {
+        if (Array.isArray(catalog) && catalog.length > 0) setTtsCatalog(catalog);
+      }).catch(console.error);
+      window.alphaAPI.voiceTtsGetPreferences?.().then((prefs) => {
+        if (prefs) setTtsPrefs(prefs);
+      }).catch(console.error);
 
       // Cargar documentos
       window.alphaAPI.getGenesisDocs().then((docs) => {
@@ -468,8 +588,15 @@ export default function AlphaStandalonePage() {
   useEffect(() => {
     if (typeof window === 'undefined' || !window.alphaAPI) return;
 
-    const unsubscribe = window.alphaAPI.onEvent('chat-stream-chunk', (data: { requestId: string; text: string; done: boolean; provider?: string; model?: string; latencyMs?: number }) => {
+    const unsubscribe = window.alphaAPI.onEvent('chat-stream-chunk', (data: { requestId: string; text: string; done: boolean; toolStatus?: string; provider?: string; model?: string; latencyMs?: number }) => {
       if (data.requestId !== activeRequestIdRef.current) return;
+
+      if (data.toolStatus !== undefined) {
+        setActiveToolStatus(data.toolStatus);
+        if (data.toolStatus) {
+          addLog(`ActionOS: ${data.toolStatus}`);
+        }
+      }
 
       if (data.text) {
         streamingTextRef.current += data.text;
@@ -492,6 +619,7 @@ export default function AlphaStandalonePage() {
       if (data.done) {
         isSendingRef.current = false;
         setIsTyping(false);
+        setActiveToolStatus('');
         setAlphaState('normal');
         if (data.provider) {
           addLog(`AI: Inferencia stream completada (${data.provider} / ${data.model}) - Latencia: ${data.latencyMs}ms`);
@@ -515,6 +643,36 @@ export default function AlphaStandalonePage() {
     };
   }, []);
 
+  // Captura global de errores no controlados del renderizador para la Caja Negra
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.alphaAPI?.diagnosticsReportError) return;
+    const handleWindowError = (event: ErrorEvent) => {
+      window.alphaAPI?.diagnosticsReportError?.({
+        severity: 'error',
+        source: 'renderer',
+        code: 'WINDOW_ERROR',
+        message: event.message || 'Error inesperado en interfaz',
+        stack: event.error?.stack
+      }).catch(() => {});
+    };
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      window.alphaAPI?.diagnosticsReportError?.({
+        severity: 'error',
+        source: 'renderer',
+        code: 'WINDOW_UNHANDLED_REJECTION',
+        message: reason instanceof Error ? reason.message : String(reason || 'Promise rechazada sin controlar'),
+        stack: reason instanceof Error ? reason.stack : undefined
+      }).catch(() => {});
+    };
+    window.addEventListener('error', handleWindowError);
+    window.addEventListener('unhandledrejection', handleUnhandledRejection);
+    return () => {
+      window.removeEventListener('error', handleWindowError);
+      window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+    };
+  }, []);
+
   // Mantener refs sincronizados
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -532,10 +690,12 @@ export default function AlphaStandalonePage() {
   useEffect(() => {
     voiceManager.setOptions({
       language: language === 'en' ? 'en-US' : 'es-ES',
-      rate: 1.05,
+      rate: ttsPrefs.rate || 1.05,
       username,
       handsFreeMode: handsFreeVoice,
-      silenceDelayMs: 1650
+      silenceDelayMs: 1650,
+      ttsMode: ttsPrefs.mode,
+      ttsVoiceId: ttsPrefs.voiceId
     });
 
     voiceManager.setCallbacks({
@@ -618,6 +778,10 @@ export default function AlphaStandalonePage() {
           }, 500);
         }
       },
+      onTtsEngineUsed: (meta) => {
+        const suffix = meta.fallbackUsed ? ' (Respaldo)' : '';
+        setTtsLastEngineLabel(`${meta.engineLabel}${suffix}`);
+      },
       onError: (err) => {
         setIsTranscribing(false);
         setIsListening(false);
@@ -635,6 +799,14 @@ export default function AlphaStandalonePage() {
       voiceManager.stopListening();
     };
   }, [language, username, handsFreeVoice]);
+
+  useEffect(() => {
+    voiceManager.setOptions({
+      ttsMode: ttsPrefs.mode,
+      ttsVoiceId: ttsPrefs.voiceId,
+      rate: ttsPrefs.rate
+    });
+  }, [ttsPrefs.mode, ttsPrefs.voiceId, ttsPrefs.rate]);
 
   // Escuchar atajo global de micrófono desde Electron y respaldo de teclado en ventana
   useEffect(() => {
@@ -1131,6 +1303,312 @@ export default function AlphaStandalonePage() {
       setIsTestingCloudGateway(false);
     }
   };
+
+  const handleRefreshNotion = async () => {
+    if (!window.alphaAPI?.notionStatus) return;
+    setNotionState((prev) => ({ ...prev, loading: true, error: '' }));
+    try {
+      const res = await window.alphaAPI.notionStatus({ refresh: true });
+      setNotionState((prev) => ({
+        ...prev,
+        configured: Boolean(res.configured),
+        enabled: Boolean(res.enabled),
+        workspaceName: res.workspaceName || prev.workspaceName,
+        botName: res.botName || prev.botName,
+        tokenPreview: res.tokenPreview || prev.tokenPreview,
+        accessibleCount: res.accessibleCount,
+        sampleItems: res.sampleItems || [],
+        loading: false,
+        feedback: res.ok
+          ? `Sincronizado · ${res.accessibleCount ?? 0} recurso(s) compartido(s) accesible(s).`
+          : '',
+        error: res.ok ? '' : res.error || 'No se pudo comprobar la conexión.'
+      }));
+    } catch (err: unknown) {
+      setNotionState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Error al comprobar Notion.'
+      }));
+    }
+  };
+
+  const handleConnectNotion = async () => {
+    const clean = notionTokenInput.trim();
+    if (!clean || !window.alphaAPI?.notionConnect) {
+      setNotionState((prev) => ({ ...prev, error: 'Pega tu Internal Integration Token de Notion.' }));
+      return;
+    }
+    setNotionState((prev) => ({ ...prev, loading: true, feedback: '', error: '' }));
+    try {
+      const res = await window.alphaAPI.notionConnect(clean);
+      if (res.ok) {
+        setNotionTokenInput('');
+        setNotionState({
+          configured: true,
+          enabled: true,
+          workspaceName: res.workspaceName || 'Workspace de Notion',
+          botName: res.botName || 'Alpha Notion Bot',
+          tokenPreview: res.tokenPreview || '',
+          accessibleCount: res.accessibleCount ?? 0,
+          sampleItems: res.sampleItems || [],
+          loading: false,
+          feedback:
+            (res.accessibleCount ?? 0) > 0
+              ? `Conectado a "${res.workspaceName}" · ${res.accessibleCount} recurso(s) listo(s) para Alpha.`
+              : `Token verificado en "${res.workspaceName}". Ahora comparte al menos una página/base en Notion con tu integración.`,
+          error: ''
+        });
+      } else {
+        setNotionState((prev) => ({
+          ...prev,
+          loading: false,
+          error: res.error || 'Token inválido.'
+        }));
+      }
+    } catch (err: unknown) {
+      setNotionState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'No se pudo conectar con Notion.'
+      }));
+    }
+  };
+
+  const handleDisconnectNotion = async () => {
+    if (!window.alphaAPI?.notionDisconnect) return;
+    setNotionState((prev) => ({ ...prev, loading: true, error: '', feedback: '' }));
+    try {
+      await window.alphaAPI.notionDisconnect();
+      setNotionTokenInput('');
+      setNotionState({
+        configured: false,
+        enabled: false,
+        workspaceName: '',
+        botName: '',
+        tokenPreview: '',
+        accessibleCount: undefined,
+        sampleItems: [],
+        loading: false,
+        feedback: 'Notion Sync desconectado correctamente.',
+        error: ''
+      });
+    } catch (err: unknown) {
+      setNotionState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Error al desconectar Notion.'
+      }));
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'marketplace' || !notionState.configured || notionState.sampleItems !== undefined) {
+      return;
+    }
+    let cancelled = false;
+    window.alphaAPI?.notionStatus?.({ refresh: true })
+      .then((res) => {
+        if (cancelled || !res) return;
+        setNotionState((prev) => ({
+          ...prev,
+          configured: Boolean(res.configured),
+          enabled: Boolean(res.enabled),
+          workspaceName: res.workspaceName || prev.workspaceName,
+          botName: res.botName || prev.botName,
+          tokenPreview: res.tokenPreview || prev.tokenPreview,
+          accessibleCount: res.accessibleCount,
+          sampleItems: res.sampleItems || [],
+          loading: false,
+          error: res.ok ? '' : res.error || 'No se pudo comprobar la conexión.'
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, notionState.configured, notionState.sampleItems]);
+
+  const handleRefreshGoogle = async () => {
+    if (!window.alphaAPI?.googleStatus) return;
+    setGoogleState((prev) => ({ ...prev, loading: true, error: '' }));
+    try {
+      const res = await window.alphaAPI.googleStatus({ refresh: true, checkGateway: true });
+      setGoogleState((prev) => ({
+        ...prev,
+        gatewayOAuthReady: Boolean(res.gatewayOAuthReady),
+        authMode: res.authMode || prev.authMode,
+        oauthConfigured: Boolean(res.oauthConfigured),
+        clientId: res.clientId || prev.clientId,
+        clientSecretConfigured: Boolean(res.clientSecretConfigured),
+        clientSecretPreview: res.clientSecretPreview || prev.clientSecretPreview,
+        configured: Boolean(res.configured),
+        enabled: Boolean(res.enabled),
+        userEmail: res.userEmail || prev.userEmail,
+        upcomingCount: res.upcomingCount,
+        upcomingEvents: res.upcomingEvents || [],
+        loading: false,
+        feedback: res.ok
+          ? `Agenda sincronizada · ${res.upcomingCount ?? 0} evento(s) próximos en los siguientes 7 días.`
+          : '',
+        error: res.ok ? '' : res.error || 'No se pudo comprobar Google Calendar/Gmail.'
+      }));
+    } catch (err: unknown) {
+      setGoogleState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Error consultando Google.'
+      }));
+    }
+  };
+
+  const handleSaveGoogleOAuthApp = async () => {
+    const cleanId = googleClientIdInput.trim();
+    if (!cleanId || !window.alphaAPI?.googleSaveOAuthApp) {
+      setGoogleState((prev) => ({ ...prev, error: 'Introduce tu Google OAuth Client ID.' }));
+      return;
+    }
+    setGoogleState((prev) => ({ ...prev, loading: true, error: '', feedback: '' }));
+    try {
+      const res = await window.alphaAPI.googleSaveOAuthApp(cleanId, googleClientSecretInput.trim() || undefined);
+      if (res.ok) {
+        setGoogleClientSecretInput('');
+        setGoogleState((prev) => ({
+          ...prev,
+          oauthConfigured: true,
+          clientId: res.clientId || cleanId,
+          clientSecretConfigured: Boolean(res.clientSecretConfigured),
+          clientSecretPreview: res.clientSecretPreview || prev.clientSecretPreview,
+          loading: false,
+          feedback: 'Credenciales OAuth guardadas localmente. Pulsa "Conectar con Google" para iniciar sesión.'
+        }));
+      } else {
+        setGoogleState((prev) => ({ ...prev, loading: false, error: res.error || 'Error guardando OAuth.' }));
+      }
+    } catch (err: unknown) {
+      setGoogleState((prev) => ({ ...prev, loading: false, error: err instanceof Error ? err.message : 'Error guardando credenciales.' }));
+    }
+  };
+
+  const handleConnectGoogle = async (forceLocalApp = false) => {
+    const cleanId = (googleClientIdInput || googleState.clientId || '').trim();
+    if (!window.alphaAPI?.googleConnect) return;
+    if (forceLocalApp && !cleanId) {
+      setGoogleState((prev) => ({ ...prev, error: 'Introduce tu Client ID OAuth en Modo Avanzado.' }));
+      return;
+    }
+    setGoogleState((prev) => ({
+      ...prev,
+      loading: true,
+      error: '',
+      feedback: 'Se abrió tu navegador para iniciar sesión en Google y autorizar Calendar + Gmail...'
+    }));
+    try {
+      const res = await window.alphaAPI.googleConnect(
+        forceLocalApp
+          ? {
+              useLocalApp: true,
+              clientId: cleanId,
+              ...(googleClientSecretInput.trim() ? { clientSecret: googleClientSecretInput.trim() } : {})
+            }
+          : {
+              ...(cleanId ? { clientId: cleanId } : {}),
+              ...(googleClientSecretInput.trim() ? { clientSecret: googleClientSecretInput.trim() } : {})
+            }
+      );
+      if (res.ok) {
+        setGoogleClientSecretInput('');
+        setGoogleState((prev) => ({
+          ...prev,
+          gatewayOAuthReady: res.gatewayOAuthReady ?? prev.gatewayOAuthReady,
+          authMode: res.authMode || prev.authMode,
+          oauthConfigured: Boolean(cleanId) || prev.oauthConfigured,
+          clientId: cleanId || prev.clientId,
+          configured: true,
+          enabled: true,
+          userEmail: res.userEmail || prev.userEmail,
+          upcomingCount: res.upcomingCount ?? 0,
+          upcomingEvents: res.upcomingEvents || [],
+          loading: false,
+          feedback: `Google conectado${res.userEmail ? ` (${res.userEmail})` : ''} · ${res.upcomingCount ?? 0} próximos eventos detectados.`,
+          error: ''
+        }));
+      } else {
+        setGoogleState((prev) => ({
+          ...prev,
+          loading: false,
+          feedback: '',
+          error: res.error || 'No se pudo completar OAuth con Google.'
+        }));
+      }
+    } catch (err: unknown) {
+      setGoogleState((prev) => ({
+        ...prev,
+        loading: false,
+        feedback: '',
+        error: err instanceof Error ? err.message : 'Error conectando Google.'
+      }));
+    }
+  };
+
+  const handleDisconnectGoogle = async () => {
+    if (!window.alphaAPI?.googleDisconnect) return;
+    setGoogleState((prev) => ({ ...prev, loading: true, error: '', feedback: '' }));
+    try {
+      await window.alphaAPI.googleDisconnect();
+      setGoogleState((prev) => ({
+        ...prev,
+        configured: false,
+        enabled: false,
+        userEmail: '',
+        upcomingCount: undefined,
+        upcomingEvents: [],
+        loading: false,
+        feedback: 'Cuenta de Google desconectada correctamente.',
+        error: ''
+      }));
+    } catch (err: unknown) {
+      setGoogleState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Error desconectando Google.'
+      }));
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'marketplace') {
+      return;
+    }
+    if (googleState.configured && googleState.upcomingEvents !== undefined) {
+      return;
+    }
+    let cancelled = false;
+    window.alphaAPI?.googleStatus?.({ refresh: googleState.configured, checkGateway: true })
+      .then((res) => {
+        if (cancelled || !res) return;
+        setGoogleState((prev) => ({
+          ...prev,
+          gatewayOAuthReady: Boolean(res.gatewayOAuthReady),
+          authMode: res.authMode || prev.authMode,
+          oauthConfigured: Boolean(res.oauthConfigured),
+          clientId: res.clientId || prev.clientId,
+          clientSecretConfigured: Boolean(res.clientSecretConfigured),
+          clientSecretPreview: res.clientSecretPreview || prev.clientSecretPreview,
+          configured: Boolean(res.configured),
+          enabled: Boolean(res.enabled),
+          userEmail: res.userEmail || prev.userEmail,
+          upcomingCount: res.upcomingCount,
+          upcomingEvents: res.configured ? res.upcomingEvents || [] : prev.upcomingEvents,
+          loading: false,
+          error: res.ok ? '' : res.error || 'No se pudo comprobar Google.'
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, googleState.configured, googleState.upcomingEvents]);
 
   // Workspace CRUD Handlers
   const handleCreateWorkspace = async () => {
@@ -1762,11 +2240,22 @@ export default function AlphaStandalonePage() {
               >
                 <Icon className={`w-4.5 h-4.5 ${isActive ? 'text-purple-400' : 'text-gray-50'}`} />
                 <span className="flex-1 text-left">{item.label}</span>
-                {item.id === 'marketplace' && (
-                  <span className="text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/25 text-amber-300">
-                    Pronto
-                  </span>
-                )}
+                {item.id === 'marketplace' && (() => {
+                  const activeConnectorsCount =
+                    (notionState.configured && notionState.enabled ? 1 : 0) +
+                    (googleState.configured && googleState.enabled ? 1 : 0);
+                  return (
+                    <span
+                      className={`text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border ${
+                        activeConnectorsCount > 0
+                          ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                          : 'bg-purple-500/10 border-purple-500/25 text-purple-300'
+                      }`}
+                    >
+                      {activeConnectorsCount > 0 ? `${activeConnectorsCount} ON` : 'Conectores'}
+                    </span>
+                  );
+                })()}
               </button>
             );
           })}
@@ -2443,10 +2932,17 @@ export default function AlphaStandalonePage() {
                     <div className="w-8.5 h-8.5 rounded-full flex-shrink-0 flex items-center justify-center text-xs font-bold border bg-gradient-to-tr from-purple-600/10 to-blue-500/10 border-purple-500/30 text-purple-400 shadow-[0_0_6px_rgba(168,85,247,0.2)]">
                       A
                     </div>
-                    <div className="px-4 py-3 rounded-2xl bg-[#0b0c16]/80 border border-purple-500/10 flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-bounce" style={{ animationDelay: '0s' }} />
-                      <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-bounce" style={{ animationDelay: '0.15s' }} />
-                      <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-bounce" style={{ animationDelay: '0.3s' }} />
+                    <div className="px-4 py-3 rounded-2xl bg-[#0b0c16]/80 border border-purple-500/10 flex items-center gap-2">
+                      <div className="flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-bounce" style={{ animationDelay: '0s' }} />
+                        <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-bounce" style={{ animationDelay: '0.15s' }} />
+                        <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-bounce" style={{ animationDelay: '0.3s' }} />
+                      </div>
+                      {activeToolStatus && (
+                        <span className="text-[10px] font-mono text-purple-300/80 ml-1">
+                          {activeToolStatus}
+                        </span>
+                      )}
                     </div>
                   </div>
                 )}
@@ -3456,72 +3952,524 @@ export default function AlphaStandalonePage() {
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2">
                     <Globe className="w-4.5 h-4.5 text-blue-400" />
-                    Marketplace de Plugins
+                    Marketplace de Plugins y Conectores
                   </h3>
-                  <span className="text-[9px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 text-amber-300">
-                    Próximamente
+                  <span
+                    className={`text-[9px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${
+                      (notionState.configured && notionState.enabled) || (googleState.configured && googleState.enabled)
+                        ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                        : 'bg-purple-500/10 border-purple-500/25 text-purple-300'
+                    }`}
+                  >
+                    {notionState.configured && notionState.enabled && googleState.configured && googleState.enabled
+                      ? 'Notion + Google Activos'
+                      : notionState.configured && notionState.enabled
+                      ? 'Notion Sync Conectado'
+                      : googleState.configured && googleState.enabled
+                      ? 'Google Sync Conectado'
+                      : '2 Conectores Reales Disponibles'}
                   </span>
                 </div>
-                <p className="text-[11px] text-gray-500 mb-4 font-medium">
-                  Instale plugins certificados para ampliar el Capability Registry y habilitar nuevas habilidades lógicas para Alpha.
+                <p className="text-[11px] text-gray-500 mb-5 font-medium">
+                  Activa conectores certificados para ampliar el Capability Registry y dar nuevas habilidades reales a Alpha en chat y voz.
                 </p>
-                <div className="mb-6 p-3.5 rounded-xl bg-amber-500/[0.04] border border-amber-500/20 flex items-start gap-2.5">
-                  <Sparkles className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                  <p className="text-[10px] text-gray-300 leading-relaxed">
-                    <span className="font-bold text-amber-200">Vista previa de ecosistema:</span> la instalación dinámica de conectores externos (como <span className="font-mono text-white">Notion Sync</span> o servidores MCP) llegará en próximas versiones. Las capacidades marcadas como <span className="text-emerald-400 font-semibold">Activo de serie</span> ya funcionan hoy de forma nativa en Alpha.
-                  </p>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {[
-                    {
-                      name: 'Web Scraper API',
-                      author: 'OpenGenesis',
-                      desc: 'Lectura y extracción de contenido semántico de páginas web.',
-                      status: 'included' as const,
-                    },
-                    {
-                      name: 'File Controller',
-                      author: 'OpenGenesis',
-                      desc: 'Escritura y lectura segura de archivos locales en tu workspace.',
-                      status: 'included' as const,
-                    },
-                    {
-                      name: 'Notion Sync',
-                      author: 'Comunidad · v1.x',
-                      desc: 'Integre sus objetivos, notas y tableros directamente con Notion.',
-                      status: 'coming_soon' as const,
-                    },
-                  ].map((plug, i) => (
-                    <div
-                      key={i}
-                      className="p-4 rounded-xl bg-white/[0.01] border border-white/5 hover:bg-white/[0.02] transition-all flex flex-col justify-between min-h-[156px]"
-                    >
-                      <div>
-                        <div className="flex justify-between items-start gap-2">
-                          <h4 className="text-xs font-bold text-white font-mono leading-tight">{plug.name}</h4>
-                          {plug.status === 'coming_soon' && (
-                            <span className="text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-300 shrink-0">
-                              Pronto
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-[8px] font-mono text-gray-500">por {plug.author}</span>
-                        <p className="text-[9px] text-gray-400 mt-2 font-medium leading-normal">{plug.desc}</p>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {/* Card 1: Web Scraper */}
+                  <div className="p-4 rounded-xl bg-white/[0.01] border border-white/5 hover:bg-white/[0.02] transition-all flex flex-col justify-between min-h-[164px]">
+                    <div>
+                      <div className="flex justify-between items-start gap-2">
+                        <h4 className="text-xs font-bold text-white font-mono leading-tight">Web Scraper API</h4>
+                        <span className="text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 shrink-0">
+                          Nativo
+                        </span>
                       </div>
-                      <button
-                        type="button"
-                        disabled
-                        className={`w-full py-1.5 mt-3 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all cursor-not-allowed ${
-                          plug.status === 'included'
-                            ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400'
-                            : 'bg-amber-500/10 border border-amber-500/20 text-amber-300/90'
-                        }`}
-                      >
-                        {plug.status === 'included' ? 'Activo de serie' : 'Próximamente'}
-                      </button>
+                      <span className="text-[8px] font-mono text-gray-500">por OpenGenesis</span>
+                      <p className="text-[9px] text-gray-400 mt-2 font-medium leading-normal">
+                        Lectura y extracción de contenido semántico de páginas web públicas.
+                      </p>
                     </div>
-                  ))}
+                    <button
+                      type="button"
+                      disabled
+                      className="w-full py-1.5 mt-3 rounded-lg text-[9px] font-bold uppercase tracking-wider bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 cursor-default"
+                    >
+                      Activo de serie
+                    </button>
+                  </div>
+
+                  {/* Card 2: File Controller */}
+                  <div className="p-4 rounded-xl bg-white/[0.01] border border-white/5 hover:bg-white/[0.02] transition-all flex flex-col justify-between min-h-[164px]">
+                    <div>
+                      <div className="flex justify-between items-start gap-2">
+                        <h4 className="text-xs font-bold text-white font-mono leading-tight">File Controller</h4>
+                        <span className="text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 shrink-0">
+                          Nativo
+                        </span>
+                      </div>
+                      <span className="text-[8px] font-mono text-gray-500">por OpenGenesis</span>
+                      <p className="text-[9px] text-gray-400 mt-2 font-medium leading-normal">
+                        Escritura y lectura segura de archivos locales en tu workspace.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled
+                      className="w-full py-1.5 mt-3 rounded-lg text-[9px] font-bold uppercase tracking-wider bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 cursor-default"
+                    >
+                      Activo de serie
+                    </button>
+                  </div>
+
+                  {/* Card 3: Notion Sync REAL */}
+                  <div
+                    className={`p-4 rounded-xl border transition-all flex flex-col justify-between min-h-[164px] ${
+                      notionState.configured && notionState.enabled
+                        ? 'bg-emerald-500/[0.04] border-emerald-500/30'
+                        : 'bg-purple-500/[0.04] border-purple-500/25 hover:border-purple-400/40'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex justify-between items-start gap-2">
+                        <h4 className="text-xs font-bold text-white font-mono leading-tight">Notion Sync</h4>
+                        <span
+                          className={`text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border shrink-0 ${
+                            notionState.configured && notionState.enabled
+                              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                              : 'bg-purple-500/15 border-purple-500/30 text-purple-200'
+                          }`}
+                        >
+                          {notionState.configured && notionState.enabled ? 'Conectado' : 'Disponible'}
+                        </span>
+                      </div>
+                      <span className="text-[8px] font-mono text-gray-500">por OpenGenesis · API v1</span>
+                      <p className="text-[9px] text-gray-300 mt-2 font-medium leading-normal">
+                        Busca, lee y crea tareas, notas o reuniones en tus páginas y tableros de Notion.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowNotionConfig((v) => !v)}
+                      className={`w-full py-1.5 mt-3 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all ${
+                        notionState.configured && notionState.enabled
+                          ? 'bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/30 text-emerald-200'
+                          : 'bg-purple-600 hover:bg-purple-500 text-white shadow-[0_0_12px_rgba(147,51,234,0.3)]'
+                      }`}
+                    >
+                      {showNotionConfig
+                        ? 'Ocultar configuración'
+                        : notionState.configured && notionState.enabled
+                        ? 'Gestionar Notion'
+                        : 'Conectar Notion'}
+                    </button>
+                  </div>
+
+                  {/* Card 4: Google Workspace Sync REAL (Calendar + Gmail + Avisos) */}
+                  <div
+                    className={`p-4 rounded-xl border transition-all flex flex-col justify-between min-h-[164px] ${
+                      googleState.configured && googleState.enabled
+                        ? 'bg-emerald-500/[0.04] border-emerald-500/30'
+                        : 'bg-blue-500/[0.04] border-blue-500/25 hover:border-blue-400/40'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex justify-between items-start gap-2">
+                        <h4 className="text-xs font-bold text-white font-mono leading-tight">Google Calendar &amp; Gmail</h4>
+                        <span
+                          className={`text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border shrink-0 ${
+                            googleState.configured && googleState.enabled
+                              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                              : 'bg-blue-500/15 border-blue-500/30 text-blue-200'
+                          }`}
+                        >
+                          {googleState.configured && googleState.enabled ? 'Conectado' : 'Disponible'}
+                        </span>
+                      </div>
+                      <span className="text-[8px] font-mono text-gray-500">por OpenGenesis · OAuth 2.0</span>
+                      <p className="text-[9px] text-gray-300 mt-2 font-medium leading-normal">
+                        Agenda citas/reuniones con avisos en móvil y voz en Alpha, lee correos y envía con confirmación.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowGoogleConfig((v) => !v)}
+                      className={`w-full py-1.5 mt-3 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all ${
+                        googleState.configured && googleState.enabled
+                          ? 'bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/30 text-emerald-200'
+                          : 'bg-blue-600 hover:bg-blue-500 text-white shadow-[0_0_12px_rgba(37,99,235,0.3)]'
+                      }`}
+                    >
+                      {showGoogleConfig
+                        ? 'Ocultar configuración'
+                        : googleState.configured && googleState.enabled
+                        ? 'Gestionar Google'
+                        : 'Conectar Google'}
+                    </button>
+                  </div>
                 </div>
+
+                {/* Panel interactivo de configuración de Notion Sync */}
+                {(showNotionConfig || notionState.configured) && (
+                  <div className="mt-6 p-5 rounded-2xl bg-[#070811]/80 border border-purple-500/20 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/5 pb-3">
+                      <div className="flex items-center gap-2.5">
+                        <Database className="w-4 h-4 text-purple-400" />
+                        <div>
+                          <h4 className="text-xs font-bold text-white font-mono uppercase tracking-wider">
+                            Configuración de Notion Sync
+                          </h4>
+                          <p className="text-[10px] text-gray-400">
+                            {notionState.configured
+                              ? `Conectado a ${notionState.workspaceName || 'Notion'} (${notionState.botName || 'Integración'}) · Token ${notionState.tokenPreview}`
+                              : 'Conecta tu propia cuenta de Notion sin salir de Alpha Desktop.'}
+                          </p>
+                        </div>
+                      </div>
+                      {notionState.configured && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={notionState.loading}
+                            onClick={handleRefreshNotion}
+                            className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-mono text-gray-200 flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${notionState.loading ? 'animate-spin' : ''}`} />
+                            Probar / Refrescar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={notionState.loading}
+                            onClick={handleDisconnectNotion}
+                            className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-[10px] font-mono text-rose-300 flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Power className="w-3 h-3" />
+                            Desconectar
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {/* Guía rápida de 3 pasos */}
+                      <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/5 space-y-2 text-[10px] text-gray-300">
+                        <div className="font-mono font-bold text-[10px] uppercase tracking-wider text-purple-300 flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Cómo conseguir tu token en 1 minuto
+                        </div>
+                        <ol className="list-decimal list-inside space-y-1.5 text-gray-400 leading-relaxed">
+                          <li>
+                            Entra en <span className="font-mono text-cyan-300">app.notion.com/developers</span> (pestaña{' '}
+                            <span className="text-white">Tokens de acceso personal</span> o{' '}
+                            <span className="text-white">Conexiones de desarrollador → + Nueva conexión</span>) y copia el token (<span className="font-mono text-white">ntn_...</span>).
+                          </li>
+                          <li>
+                            Si usaste una Conexión interna, abre en Notion la página o tablero que quieras usar con Alpha y pulsa{' '}
+                            <span className="text-white">··· → Connections → añade tu integración</span>.
+                          </li>
+                          <li>Pega el token aquí abajo y pulsa <span className="text-white">Probar y Conectar</span>.</li>
+                        </ol>
+                      </div>
+
+                      {/* Formulario de conexión */}
+                      <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/5 flex flex-col justify-between space-y-3">
+                        <div>
+                          <label className="block text-[9px] font-mono uppercase tracking-wider text-gray-400 mb-1.5">
+                            {notionState.configured ? 'Reemplazar Integration Token de Notion' : 'Internal Integration Token de Notion'}
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              type="password"
+                              value={notionTokenInput}
+                              onChange={(e) => setNotionTokenInput(e.target.value)}
+                              placeholder="ntn_... o secret_..."
+                              className="flex-1 bg-black/50 border border-white/10 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-purple-500/50"
+                            />
+                            <button
+                              type="button"
+                              disabled={notionState.loading || !notionTokenInput.trim()}
+                              onClick={handleConnectNotion}
+                              className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-45 text-white text-[10px] font-bold uppercase tracking-wider font-mono transition-all whitespace-nowrap"
+                            >
+                              {notionState.loading ? 'Probando...' : 'Probar y Conectar'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {notionState.error && (
+                          <div className="text-[10px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2 font-mono">
+                            ⚠️ {notionState.error}
+                          </div>
+                        )}
+                        {notionState.feedback && !notionState.error && (
+                          <div className="text-[10px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-3 py-2 font-mono flex items-center gap-1.5">
+                            <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{notionState.feedback}</span>
+                          </div>
+                        )}
+
+                        {!notionState.feedback && !notionState.error && (
+                          <p className="text-[9px] text-gray-500 font-mono flex items-center gap-1.5">
+                            <Lock className="w-3 h-3 text-gray-400" />
+                            Se guarda cifrado en tu equipo local; las escrituras piden tu confirmación previa.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Lista de recursos accesibles en Notion */}
+                    {notionState.configured && notionState.sampleItems && (
+                      <div className="p-3.5 rounded-xl bg-white/[0.015] border border-white/5 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-gray-400">
+                            Páginas y Bases compartidas detectadas ({notionState.sampleItems.length})
+                          </span>
+                          <span className="text-[9px] text-purple-300 font-mono">
+                            Prueba en el chat/voz: &ldquo;Alpha, mira mis tareas en Notion&rdquo;
+                          </span>
+                        </div>
+                        {notionState.sampleItems.length === 0 ? (
+                          <p className="text-[10px] text-amber-300/90 leading-relaxed">
+                            El token funciona, pero Alpha aún no ve páginas. Abre en Notion el tablero o página que quieras y compártelo desde <span className="font-mono text-white">··· → Connections</span>.
+                          </p>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {notionState.sampleItems.map((it) => (
+                              <span
+                                key={it.id}
+                                className="px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/10 text-[10px] font-mono text-gray-200 flex items-center gap-1.5"
+                              >
+                                <span className="text-[8px] uppercase px-1 py-0.5 rounded bg-purple-500/15 text-purple-300">
+                                  {it.object === 'database' ? 'DB' : 'Pág'}
+                                </span>
+                                <span className="truncate max-w-[200px]">{it.title}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Panel interactivo de configuración de Google Calendar & Gmail */}
+                {(showGoogleConfig || googleState.configured) && (
+                  <div className="mt-6 p-5 rounded-2xl bg-[#070811]/80 border border-blue-500/20 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/5 pb-3">
+                      <div className="flex items-center gap-2.5">
+                        <Calendar className="w-4 h-4 text-blue-400" />
+                        <div>
+                          <h4 className="text-xs font-bold text-white font-mono uppercase tracking-wider">
+                            Configuración de Google Calendar &amp; Gmail
+                          </h4>
+                          <p className="text-[10px] text-gray-400">
+                            {googleState.configured
+                              ? `Conectado con ${googleState.userEmail || 'tu cuenta de Google'} · Vigilante de citas y avisos por voz activo`
+                              : 'Autoriza Google con OAuth 2.0 para que Alpha apunte citas (Calendar), avise por voz y gestione correos (Gmail).'}
+                          </p>
+                        </div>
+                      </div>
+                      {googleState.configured && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={googleState.loading}
+                            onClick={handleRefreshGoogle}
+                            className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-mono text-gray-200 flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${googleState.loading ? 'animate-spin' : ''}`} />
+                            Ver agenda / Probar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={googleState.loading}
+                            onClick={handleDisconnectGoogle}
+                            className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-[10px] font-mono text-rose-300 flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Power className="w-3 h-3" />
+                            Desconectar
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Vista principal 1-clic para cualquier usuario */}
+                    <div className="p-4 rounded-xl bg-white/[0.02] border border-white/5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-1 max-w-xl">
+                          <div className="text-[11px] font-bold text-white font-mono">
+                            {googleState.gatewayOAuthReady
+                              ? 'Conexión directa en 1 clic activa vía Alpha Cloud'
+                              : googleState.oauthConfigured
+                              ? 'Credenciales locales preparadas para conectar'
+                              : 'Pendiente de activar OAuth global en Cloudflare Gateway (o modo avanzado local)'}
+                          </div>
+                          <p className="text-[10px] text-gray-400 leading-relaxed">
+                            Inicia sesión en tu navegador con tu cuenta de Google. Tus permisos y eventos permanecen solo en tu equipo, y los envíos de correo o nuevas citas piden tu confirmación previa.
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={
+                            googleState.loading ||
+                            (!googleState.gatewayOAuthReady && !(googleClientIdInput.trim() || googleState.clientId))
+                          }
+                          onClick={() => handleConnectGoogle(false)}
+                          className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-45 text-white text-[10px] font-bold uppercase tracking-wider font-mono transition-all shadow-[0_0_16px_rgba(37,99,235,0.3)] whitespace-nowrap"
+                        >
+                          {googleState.loading
+                            ? 'Esperando navegador...'
+                            : googleState.configured
+                            ? 'Reconectar cuenta de Google'
+                            : 'Conectar con Google'}
+                        </button>
+                      </div>
+
+                      {googleState.error && (
+                        <div className="text-[10px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2 font-mono">
+                          ⚠️ {googleState.error}
+                        </div>
+                      )}
+                      {googleState.feedback && !googleState.error && (
+                        <div className="text-[10px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-3 py-2 font-mono flex items-center gap-1.5">
+                          <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{googleState.feedback}</span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/5">
+                        <span className="text-[9px] text-gray-500 font-mono flex items-center gap-1.5">
+                          <Lock className="w-3 h-3 text-gray-400" />
+                          Modo activo: {googleState.gatewayOAuthReady ? 'Alpha Cloud OAuth Broker (cero configuración)' : googleState.oauthConfigured ? 'Credenciales locales' : 'Requiere secretos en Gateway o Modo Avanzado'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowGoogleAdvanced((v) => !v)}
+                          className="text-[9px] font-mono text-gray-400 hover:text-blue-300 underline underline-offset-2 transition-colors"
+                        >
+                          {showGoogleAdvanced ? 'Ocultar configuración avanzada' : 'Configuración avanzada (Solo Creador / Dev)'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Desplegable oculto por defecto para desarrollo / app OAuth propia */}
+                    {showGoogleAdvanced && (
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+                        <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/5 space-y-2 text-[10px] text-gray-300">
+                          <div className="font-mono font-bold text-[10px] uppercase tracking-wider text-blue-300 flex items-center gap-1.5">
+                            <Sparkles className="w-3.5 h-3.5" />
+                            Configuración de OAuth propio / Cloudflare
+                          </div>
+                          <ol className="list-decimal list-inside space-y-1.5 text-gray-400 leading-relaxed">
+                            <li>
+                              Para que <strong>todos tus usuarios conecten en 1 clic</strong> sin ver esto, sube una vez{' '}
+                              <span className="font-mono text-cyan-300">GOOGLE_OAUTH_CLIENT_ID</span> y{' '}
+                              <span className="font-mono text-cyan-300">GOOGLE_OAUTH_CLIENT_SECRET</span> en Cloudflare Workers y haz{' '}
+                              <span className="font-mono text-white">npx wrangler deploy</span>.
+                            </li>
+                            <li>
+                              O para pruebas locales puntuales, pega abajo el <span className="text-white">Client ID</span> y{' '}
+                              <span className="text-white">Client Secret</span> (Desktop app) de{' '}
+                              <span className="font-mono text-cyan-300">console.cloud.google.com</span>.
+                            </li>
+                          </ol>
+                        </div>
+
+                        <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/5 space-y-2.5">
+                          <div>
+                            <label className="block text-[9px] font-mono uppercase tracking-wider text-gray-400 mb-1">
+                              Google OAuth Client ID (Desktop App · Local)
+                            </label>
+                            <input
+                              type="text"
+                              value={googleClientIdInput}
+                              onChange={(e) => setGoogleClientIdInput(e.target.value)}
+                              placeholder="1234567890-xxxx.apps.googleusercontent.com"
+                              className="w-full bg-black/50 border border-white/10 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-blue-500/50"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[9px] font-mono uppercase tracking-wider text-gray-400 mb-1">
+                              Google OAuth Client Secret{' '}
+                              {googleState.clientSecretConfigured && (
+                                <span className="text-emerald-300 normal-case">
+                                  (Guardado: {googleState.clientSecretPreview})
+                                </span>
+                              )}
+                            </label>
+                            <input
+                              type="password"
+                              value={googleClientSecretInput}
+                              onChange={(e) => setGoogleClientSecretInput(e.target.value)}
+                              placeholder={googleState.clientSecretConfigured ? 'Deja vacío para mantener el actual' : 'GOCSPX-...'}
+                              className="w-full bg-black/50 border border-white/10 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-blue-500/50"
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            <button
+                              type="button"
+                              disabled={googleState.loading || !googleClientIdInput.trim()}
+                              onClick={handleSaveGoogleOAuthApp}
+                              className="px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 disabled:opacity-45 text-gray-200 text-[10px] font-bold uppercase tracking-wider font-mono transition-all"
+                            >
+                              Guardar credenciales locales
+                            </button>
+                            <button
+                              type="button"
+                              disabled={googleState.loading || !(googleClientIdInput.trim() || googleState.clientId)}
+                              onClick={() => handleConnectGoogle(true)}
+                              className="px-3.5 py-2 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-400/30 disabled:opacity-45 text-blue-200 text-[10px] font-bold uppercase tracking-wider font-mono transition-all"
+                            >
+                              Probar con app local
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Próximos eventos de Google Calendar */}
+                    {googleState.configured && googleState.upcomingEvents && (
+                      <div className="p-3.5 rounded-xl bg-white/[0.015] border border-white/5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-gray-400">
+                            Próximas citas detectadas (7 días): {googleState.upcomingEvents.length}
+                          </span>
+                          <span className="text-[9px] text-blue-300 font-mono">
+                            Prueba por voz: &ldquo;Oye Alpha, apúntame mañana a las 17:00 dentista&rdquo;
+                          </span>
+                        </div>
+                        {googleState.upcomingEvents.length === 0 ? (
+                          <p className="text-[10px] text-gray-400">
+                            No tienes eventos próximos en los siguientes 7 días. ¡Pídele a Alpha que te apunte uno para probar!
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                            {googleState.upcomingEvents.map((ev) => (
+                              <div
+                                key={`${ev.id}_${ev.start}`}
+                                className="px-3 py-2 rounded-lg bg-white/[0.03] border border-white/10 text-[10px] font-mono flex items-center justify-between gap-2"
+                              >
+                                <span className="text-white font-semibold truncate">{ev.summary}</span>
+                                <span className="text-blue-300 shrink-0 text-[9px]">
+                                  {ev.start.includes('T')
+                                    ? new Date(ev.start).toLocaleString('es-ES', {
+                                        day: '2-digit',
+                                        month: 'short',
+                                        hour: '2-digit',
+                                        minute: '2-digit'
+                                      })
+                                    : ev.start}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -3940,6 +4888,161 @@ export default function AlphaStandalonePage() {
                       <div key={idx} className="truncate select-text">{log}</div>
                     ))}
                   </div>
+                </div>
+              </div>
+
+              {/* Alpha Cloud Voice Gateway / Síntesis de Voz Natural (TTS) */}
+              <div className="p-6 bg-[#0b0c16]/50 border border-white/5 rounded-2xl space-y-5">
+                <div className="flex items-center justify-between border-b border-white/5 pb-3">
+                  <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2">
+                    <Volume2 className="w-4 h-4 text-cyan-400" />
+                    Voz de Alpha (Motor Neural TTS)
+                  </h3>
+                  <span className={`px-2 py-0.5 rounded text-[9px] font-mono uppercase border ${
+                    ttsPrefs.mode === 'system'
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  }`}>
+                    {ttsLastEngineLabel}
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-gray-400 leading-relaxed">
+                  Alpha utiliza voces neurales naturales en streaming sin exigir descargas ni programas externos. Si tienes Voice Studio activo, lo usará automáticamente en modo Automático.
+                </p>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">
+                      Motor TTS
+                    </label>
+                    <AlphaSelect
+                      value={ttsPrefs.mode}
+                      onChange={async (val) => {
+                        const mode = val as 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
+                        setTtsPrefs((prev) => ({ ...prev, mode }));
+                        if (window.alphaAPI?.voiceTtsUpdatePreferences) {
+                          const saved = await window.alphaAPI.voiceTtsUpdatePreferences({ mode });
+                          if (saved) setTtsPrefs(saved);
+                        }
+                        addLog(`TTS: Motor cambiado a "${mode}".`);
+                      }}
+                      options={[
+                        { value: 'auto', label: 'Automático (Clonada → Neural → Sistema)' },
+                        { value: 'alpha-cloud', label: 'Alpha Cloud Neural (Natural Directo)' },
+                        { value: 'voicestudio-local', label: 'Solo Voice Studio Local' },
+                        { value: 'system', label: 'Voz Windows Local (Offline Básico)' }
+                      ]}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">
+                      Voz Principal de Alpha
+                    </label>
+                    <AlphaSelect
+                      value={ttsPrefs.voiceId}
+                      onChange={async (voiceId) => {
+                        setTtsPrefs((prev) => ({ ...prev, voiceId }));
+                        if (window.alphaAPI?.voiceTtsUpdatePreferences) {
+                          const saved = await window.alphaAPI.voiceTtsUpdatePreferences({ voiceId });
+                          if (saved) setTtsPrefs(saved);
+                        }
+                        addLog(`TTS: Voz seleccionada "${voiceId}".`);
+                      }}
+                      options={(ttsCatalog.length > 0
+                        ? ttsCatalog
+                        : [
+                            {
+                              id: 'es-ES-AlvaroNeural',
+                              name: 'Álvaro (España · Neural)',
+                              provider: 'edge-neural' as const,
+                              tier: 'free' as const,
+                              description: 'Voz masculina española natural por defecto.'
+                            }
+                          ]
+                      ).map((v) => ({
+                        value: v.id,
+                        label: `${v.name} · ${v.tier === 'pro' ? 'Studio HD' : 'Gratis'}`
+                      }))}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">
+                      Velocidad ({ttsPrefs.rate.toFixed(2)}x)
+                    </label>
+                    <AlphaSelect
+                      value={String(ttsPrefs.rate)}
+                      onChange={async (val) => {
+                        const rate = Number.parseFloat(val) || 1.05;
+                        setTtsPrefs((prev) => ({ ...prev, rate }));
+                        if (window.alphaAPI?.voiceTtsUpdatePreferences) {
+                          const saved = await window.alphaAPI.voiceTtsUpdatePreferences({ rate });
+                          if (saved) setTtsPrefs(saved);
+                        }
+                      }}
+                      options={[
+                        { value: '0.9', label: '0.90x Pausada' },
+                        { value: '1', label: '1.00x Estándar' },
+                        { value: '1.05', label: '1.05x Natural (Recomendada)' },
+                        { value: '1.15', label: '1.15x Dinámica' },
+                        { value: '1.3', label: '1.30x Rápida' }
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                {(() => {
+                  const selectedVoiceInfo = ttsCatalog.find((v) => v.id === ttsPrefs.voiceId);
+                  if (!selectedVoiceInfo) return null;
+                  return (
+                    <div className="p-3 rounded-xl bg-black/40 border border-white/5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+                      <span className="text-gray-300">{selectedVoiceInfo.description}</span>
+                      <span className={`px-2 py-0.5 rounded uppercase border ${
+                        selectedVoiceInfo.tier === 'pro'
+                          ? 'bg-purple-500/15 border-purple-500/30 text-purple-300'
+                          : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'
+                      }`}>
+                        {selectedVoiceInfo.provider === 'gemini-tts' ? 'Gemini Audio · Usa Cuota' : 'Neural Gratis · 0 Tokens'}
+                      </span>
+                    </div>
+                  );
+                })()}
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      voiceManager.setOptions({
+                        ttsMode: ttsPrefs.mode,
+                        ttsVoiceId: ttsPrefs.voiceId,
+                        rate: ttsPrefs.rate
+                      });
+                      const samplePhrase =
+                        language === 'en'
+                          ? `Hello ${username}, I am Alpha speaking with my new natural neural voice.`
+                          : `Hola ${username}, soy Alpha hablando con mi nuevo motor de voz neural natural. Todo está listo para ayudarte.`;
+                      void voiceManager.speak(samplePhrase, {
+                        voiceId: ttsPrefs.voiceId,
+                        mode: ttsPrefs.mode,
+                        rate: ttsPrefs.rate
+                      });
+                    }}
+                    className="px-4 py-2 bg-gradient-to-r from-cyan-600 to-blue-600 hover:opacity-90 rounded-xl text-[10px] font-mono uppercase font-bold text-white transition-all flex items-center gap-1.5"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    Probar Voz de Alpha
+                  </button>
+                  {isSpeaking && (
+                    <button
+                      type="button"
+                      onClick={() => voiceManager.stopSpeaking()}
+                      className="px-3.5 py-2 bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/30 rounded-xl text-[10px] font-mono uppercase font-bold text-rose-300 transition-all"
+                    >
+                      Detener Audio
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -4498,6 +5601,10 @@ export default function AlphaStandalonePage() {
                               if (listRes?.ok && Array.isArray(listRes.tokens)) {
                                 setIssuedTokens(listRes.tokens);
                               }
+                              const telRes = await window.alphaAPI.cloudAdminTelemetryList?.();
+                              if (telRes?.ok && Array.isArray(telRes.reports)) {
+                                setTelemetryReports(telRes.reports);
+                              }
                               const cr = await window.alphaAPI.creatorAuthorityStatus?.(workspaceDir);
                               setCreatorAuthority(cr || null);
                             } else {
@@ -4528,6 +5635,7 @@ export default function AlphaStandalonePage() {
                             await window.alphaAPI?.cloudAdminClear?.();
                             setCloudAdminVerified(false);
                             setIssuedTokens([]);
+                            setTelemetryReports([]);
                             setLastIssuedToken('');
                             setCloudAdminMsg('Modo Alpha Administrator bloqueado en este equipo.');
                             const cr = await window.alphaAPI?.creatorAuthorityStatus?.(workspaceDir);
@@ -4717,6 +5825,117 @@ export default function AlphaStandalonePage() {
                         </div>
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {cloudAdminVerified && (
+                  <div className="pt-4 border-t border-white/5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-[11px] font-bold text-white font-mono flex items-center gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                          Telemetría de Fallos Remotos (Caja Negra)
+                        </h4>
+                        <p className="text-[9px] text-gray-500 font-mono">
+                          Errores anónimos enviados automáticamente desde copias activas (tuyas o de tu amigo) vía Cloudflare KV.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={telemetryLoading}
+                          onClick={async () => {
+                            if (!window.alphaAPI?.cloudAdminTelemetryList) return;
+                            setTelemetryLoading(true);
+                            try {
+                              const res = await window.alphaAPI.cloudAdminTelemetryList();
+                              if (res?.ok && Array.isArray(res.reports)) {
+                                setTelemetryReports(res.reports);
+                              } else if (res?.error) {
+                                setCloudAdminMsg(`Error telemetría: ${res.error}`);
+                              }
+                            } finally {
+                              setTelemetryLoading(false);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-[9px] font-mono uppercase text-cyan-300 flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${telemetryLoading ? 'animate-spin' : ''}`} />
+                          {telemetryLoading ? 'Cargando...' : `Actualizar (${telemetryReports.length})`}
+                        </button>
+                        {telemetryReports.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await window.alphaAPI?.cloudAdminTelemetryClear?.();
+                              setTelemetryReports([]);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-[9px] font-mono uppercase text-rose-300"
+                          >
+                            Limpiar Todos
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {telemetryReports.length === 0 ? (
+                      <div className="p-3 rounded-lg bg-black/30 border border-white/5 text-[10px] font-mono text-gray-500">
+                        Sin reportes de fallos pendientes en Cloudflare KV.
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                        {telemetryReports.slice(0, 30).map((rep) => (
+                          <div
+                            key={rep.id}
+                            className="p-2.5 rounded-lg bg-black/45 border border-white/10 text-[10px] font-mono space-y-1"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[8px] uppercase font-bold ${
+                                    rep.severity === 'fatal'
+                                      ? 'bg-red-500/20 text-red-300'
+                                      : rep.severity === 'error'
+                                        ? 'bg-amber-500/20 text-amber-300'
+                                        : 'bg-blue-500/20 text-blue-300'
+                                  }`}
+                                >
+                                  {rep.severity}
+                                </span>
+                                <span className="text-purple-300">[{rep.source}]</span>
+                                <span className="text-gray-400">
+                                  v{rep.appVersion} · {rep.platform}/{rep.arch} · {rep.tokenPrefix}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-[9px] text-gray-500">
+                                  {new Date(rep.receivedAt || rep.timestamp).toLocaleString()}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await window.alphaAPI?.cloudAdminTelemetryClear?.(rep.id);
+                                    setTelemetryReports((prev) => prev.filter((item) => item.id !== rep.id));
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/15 text-[8px] uppercase text-emerald-300"
+                                >
+                                  Resolver
+                                </button>
+                              </div>
+                            </div>
+                            <div className="text-gray-200 break-words">{rep.message}</div>
+                            {rep.stack && (
+                              <details className="text-[9px] text-gray-400">
+                                <summary className="cursor-pointer hover:text-gray-200">Ver traza técnica</summary>
+                                <pre className="mt-1 p-2 rounded bg-black/60 overflow-x-auto whitespace-pre-wrap break-all text-[8px]">
+                                  {rep.stack}
+                                </pre>
+                              </details>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -5015,6 +6234,99 @@ export default function AlphaStandalonePage() {
                 <>
                   <div className="text-[10px] text-amber-300 uppercase">Abrir Enlace Externo en Navegador:</div>
                   <div className="text-cyan-300 break-all">{pendingApproval.arguments?.url}</div>
+                </>
+              ) : pendingApproval.toolName === 'notion_create_item' ? (
+                <>
+                  <div className="text-[10px] text-amber-300 uppercase">Crear Elemento en Notion:</div>
+                  <div className="text-cyan-300 font-bold">{pendingApproval.arguments?.title || 'Sin título'}</div>
+                  <div className="text-gray-400">
+                    Destino: {pendingApproval.arguments?.parentType || 'auto'} · {pendingApproval.arguments?.parentId}
+                  </div>
+                  {pendingApproval.arguments?.date && (
+                    <div className="text-purple-300">Fecha: {pendingApproval.arguments.date}</div>
+                  )}
+                  {pendingApproval.arguments?.status && (
+                    <div className="text-emerald-300">Estado: {pendingApproval.arguments.status}</div>
+                  )}
+                  {pendingApproval.arguments?.content && (
+                    <pre className="mt-2 pt-2 border-t border-white/10 text-[10px] text-gray-300 whitespace-pre-wrap break-all">
+                      {String(pendingApproval.arguments.content).slice(0, 350)}
+                      {String(pendingApproval.arguments.content).length > 350 ? '...' : ''}
+                    </pre>
+                  )}
+                </>
+              ) : pendingApproval.toolName === 'notion_update_page' ? (
+                <>
+                  <div className="text-[10px] text-amber-300 uppercase">Actualizar Página en Notion:</div>
+                  <div className="text-cyan-300 break-all">Página: {pendingApproval.arguments?.pageId}</div>
+                  {pendingApproval.arguments?.title && (
+                    <div className="text-purple-300">Nuevo título: {pendingApproval.arguments.title}</div>
+                  )}
+                  {pendingApproval.arguments?.status && (
+                    <div className="text-emerald-300">Estado: {pendingApproval.arguments.status}</div>
+                  )}
+                  {pendingApproval.arguments?.date && (
+                    <div className="text-purple-300">Fecha: {pendingApproval.arguments.date}</div>
+                  )}
+                  {typeof pendingApproval.arguments?.completed === 'boolean' && (
+                    <div className="text-emerald-300">
+                      Completado: {pendingApproval.arguments.completed ? 'Sí' : 'No'}
+                    </div>
+                  )}
+                  {pendingApproval.arguments?.appendContent && (
+                    <pre className="mt-2 pt-2 border-t border-white/10 text-[10px] text-gray-300 whitespace-pre-wrap break-all">
+                      {String(pendingApproval.arguments.appendContent).slice(0, 350)}
+                    </pre>
+                  )}
+                </>
+              ) : pendingApproval.toolName === 'google_calendar_create_event' ? (
+                <>
+                  <div className="text-[10px] text-blue-300 uppercase">Crear Evento en Google Calendar:</div>
+                  <div className="text-cyan-300 font-bold">{pendingApproval.arguments?.summary || 'Sin título'}</div>
+                  <div className="text-purple-300">
+                    Inicio: {pendingApproval.arguments?.start}
+                    {pendingApproval.arguments?.end ? ` · Fin: ${pendingApproval.arguments.end}` : ''}
+                  </div>
+                  {pendingApproval.arguments?.location && (
+                    <div className="text-gray-300">Lugar: {pendingApproval.arguments.location}</div>
+                  )}
+                  {pendingApproval.arguments?.description && (
+                    <pre className="mt-2 pt-2 border-t border-white/10 text-[10px] text-gray-300 whitespace-pre-wrap break-all">
+                      {String(pendingApproval.arguments.description).slice(0, 300)}
+                    </pre>
+                  )}
+                </>
+              ) : pendingApproval.toolName === 'google_calendar_update_event' ? (
+                <>
+                  <div className="text-[10px] text-blue-300 uppercase">Modificar Evento en Google Calendar:</div>
+                  <div className="text-gray-400 break-all">ID: {pendingApproval.arguments?.eventId}</div>
+                  {pendingApproval.arguments?.summary && (
+                    <div className="text-cyan-300 font-bold">{pendingApproval.arguments.summary}</div>
+                  )}
+                  {pendingApproval.arguments?.start && (
+                    <div className="text-purple-300">Nueva fecha/hora: {pendingApproval.arguments.start}</div>
+                  )}
+                  {pendingApproval.arguments?.location && (
+                    <div className="text-gray-300">Lugar: {pendingApproval.arguments.location}</div>
+                  )}
+                </>
+              ) : pendingApproval.toolName === 'google_calendar_delete_event' ? (
+                <>
+                  <div className="text-[10px] text-rose-300 uppercase">Eliminar Evento de Google Calendar:</div>
+                  <div className="text-gray-300 break-all">ID del evento: {pendingApproval.arguments?.eventId}</div>
+                </>
+              ) : pendingApproval.toolName === 'google_gmail_send' ? (
+                <>
+                  <div className="text-[10px] text-amber-300 uppercase">Enviar Correo Real por Gmail:</div>
+                  <div className="text-cyan-300 font-bold">Para: {pendingApproval.arguments?.to}</div>
+                  {pendingApproval.arguments?.cc && (
+                    <div className="text-gray-400">CC: {pendingApproval.arguments.cc}</div>
+                  )}
+                  <div className="text-purple-300">Asunto: {pendingApproval.arguments?.subject}</div>
+                  <pre className="mt-2 pt-2 border-t border-white/10 text-[10px] text-gray-200 whitespace-pre-wrap break-all">
+                    {String(pendingApproval.arguments?.body || '').slice(0, 500)}
+                    {String(pendingApproval.arguments?.body || '').length > 500 ? '...' : ''}
+                  </pre>
                 </>
               ) : (
                 <>

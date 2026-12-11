@@ -1,21 +1,36 @@
-import assert from 'assert';
-import { splitTextIntoSpeechChunks } from '../../../src/lib/voice-manager';
+import assert from 'node:assert/strict';
+import { splitTextIntoSpeechChunks, groupSpeechChunksForNeural } from '../../../src/lib/voice-manager';
 
-function runTests() {
+function runChunkingTests(): void {
   const sample =
-    'Veo tu pantalla actual: estás en la interfaz de Alpha Desktop OS con nuestra conversación de chat abierta. En el panel lateral izquierdo tienes las opciones de navegación (Chat, Workspaces, Planificador, Agentes, Configuración), y en el panel derecho se ve el explorador de archivos del workspace con .alpha-data, .env.example, etc. ¿Quieres que revisemos algún archivo en concreto de por ahí o sigues con las pruebas del Gateway de Cloudflare?';
+    'Ok. He revisado tu calendario de esta semana en Google Calendar. Tienes una reunión mañana a las 17:00 con el equipo técnico y otra el viernes por la mañana para validar la entrega de Alpha Cloud.';
 
   const sentences = splitTextIntoSpeechChunks(sample);
-  assert.strictEqual(sentences.length, 3);
-  assert.strictEqual(sentences.join(' '), sample);
+  assert.equal(sentences.length, 3);
 
-  // Frase muy larga sin puntos finales se conserva entera sin límite de caracteres
-  const longText = Array.from({ length: 60 }, (_, i) => `palabra${i}`).join(' ');
-  const single = splitTextIntoSpeechChunks(longText);
-  assert.strictEqual(single.length, 1);
-  assert.strictEqual(single[0], longText);
+  const grouped = groupSpeechChunksForNeural(sentences, 220);
+  // El primer fragmento combina "Ok." (corto) con la segunda oración para iniciar con naturalidad <150 chars
+  assert.equal(grouped.length, 2);
+  assert.equal(
+    grouped[0],
+    'Ok. He revisado tu calendario de esta semana en Google Calendar.'
+  );
+  assert.equal(
+    grouped[1],
+    'Tienes una reunión mañana a las 17:00 con el equipo técnico y otra el viernes por la mañana para validar la entrega de Alpha Cloud.'
+  );
+
+  // Verificar que nunca se pierden palabras
+  const joinedWords = grouped.join(' ').replace(/\s+/g, ' ').trim();
+  assert.equal(joinedWords, sample);
+
+  // Frase larga única no se trunca
+  const singleLong =
+    'Esta respuesta tiene una única oración muy extensa pensada para comprobar que no cortamos palabras ni imponemos límites artificiales de caracteres cuando el usuario escucha análisis detallados de arquitectura y código completo.';
+  const singleGrouped = groupSpeechChunksForNeural(splitTextIntoSpeechChunks(singleLong), 220);
+  assert.deepEqual(singleGrouped, [singleLong]);
 
   console.log('ALL TTS CHUNKING TESTS PASSED');
 }
 
-runTests();
+runChunkingTests();

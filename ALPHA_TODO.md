@@ -31,10 +31,9 @@
 - [x] Grabación guiada de muestra de **10 segundos** al inicio + almacenamiento local de la muestra para **Voice Studio**.
 - [x] **Calibración exacta de endpoints de Voice Studio (`v0.5.8`):**
   - Calibrado en `http://127.0.0.1:3900` con `POST /profiles` (`ref_audio` WAV PCM 24 kHz), `PUT /profiles/{id}/audio` y `POST /v1/audio/speech` (`model: omnivoice`), más botón **Probar Conexión**, selector de perfiles y **Probar Voz**.
-- [ ] **Alpha Cloud Voice Gateway (Producción sin instalaciones externas):**
-  - Crear un `TTSOrchestrator` modular (`system` / `voicestudio-local` / `alpha-cloud`) para que el usuario final **no tenga que instalar programas externos** (ni VoiceStudio, ni Python, ni Whisper).
-  - **Biblioteca de voces por plan:** servir catálogo de voces según suscripción (Free/Básico vs Pro/Empresa) desde el backend de Alpha.
-  - **Clonación en la nube sin descargas:** reutilizar la captura de 10s en Alpha enviando el audio al backend de Alpha (respaldado por API comercial o GPU propia con Docker/OmniVoice), aplicando límites por plan y verificación de consentimiento.
+- [x] **Alpha Cloud Voice Gateway (Producción sin instalaciones externas):**
+  - Implementado `TTSOrchestrator` modular (`core/voice/tts/tts-orchestrator.ts`) con modos `auto` / `alpha-cloud` / `voicestudio-local` / `system`, catálogo de voces neurales gratuitas (`es-ES-AlvaroNeural`, `es-ES-ElviraNeural`, `es-ES-XimenaNeural`, LatAm, EN) y voces HD Pro (`gemini-2.5-flash-preview-tts`), pre-carga por frases en `VoiceManager` y selector en Ajustes sin exigir programas externos al usuario.
+  - [ ] **Clonación en la nube sin descargas (fase GPU):** reutilizar la captura de 10s en Alpha enviando el audio a GPU propia en la nube (Docker/OmniVoice), aplicando límites por plan y verificación de consentimiento.
 
 ---
 
@@ -74,13 +73,43 @@
 
 ---
 
-## 🔌 Marketplace de Plugins y Conectores Externos (Futuro — v1.x)
+## 🔌 Marketplace de Plugins y Conectores Externos (En Curso — v1.x)
 
-- [ ] **Sistema modular de Plugins / Conectores MCP y Registry dinámico:**
-  - Sustituir la vista previa actual de `Marketplace de Plugins` (marcada como **Próximamente** en `src/app/alpha/page.tsx`) por un instalador real de extensiones con permisos granulares por conector en `ActionToolBridge`.
-- [ ] **Conector `Notion Sync` (API / OAuth de Notion):**
-  - Sincronización bidireccional de objetivos, notas y tableros (`notion_search`, `notion_read_page`, `notion_create_item`, `notion_update_status`), incluyendo crear tareas o eventos por voz dentro de bases de datos de Notion / Notion Calendar.
-- [ ] **Conector `Google Calendar Sync` (Calendario y Reuniones por Voz):**
-  - Autorización OAuth para consultar agenda y crear/modificar eventos directamente por voz o chat (`calendar_list_events`, `calendar_create_event`) al decirle a Alpha cosas como *"apúntame tal día a tal hora una reunión"*.
-- [ ] **Otros conectores de productividad (Futuro):**
-  - Integraciones opcionales bajo demanda (Gmail, Google Drive, GitHub avanzado, domótica, etc.) sin engordar el núcleo base.
+- [x] **Conector `Notion Sync` real + Marketplace interactivo (`NotionExecutor` + `ActionToolBridge`):**
+  - Implementado conector real contra la API oficial de Notion (`notion_search`, `notion_read_page`, `notion_query_database`, `notion_create_item`, `notion_update_page`) con mapeo inteligente de columnas, protección de escrituras vía `ApprovalGate` y configuración/validación directa en la pestaña Marketplace (`src/app/alpha/page.tsx`).
+- [x] **Conector `Google Calendar & Gmail Sync` + Vigilante Proactivo de Agenda (`v0.1.x`):**
+  - OAuth 2.0 loopback PKCE en Electron (`GoogleOAuthService`), ejecutor `GoogleWorkspaceExecutor` (`google_calendar_*`, `google_gmail_*`) con confirmación vía `ApprovalGate` para crear/modificar/eliminar citas y enviar correos, recordatorios locales persistentes por fecha/hora (`AgendaReminderService`) y avisos automáticos por notificación y voz antes de cada cita.
+- [x] **Suite Ofimática Real (`OfficeExecutor` — Excel, Word y PDF con plantillas):**
+  - Lectura (`office_read_document`) de `.xlsx`, `.xlsm`, `.csv`, `.docx` y `.pdf`, creación y rellenado de libros Excel con fórmulas reales (`office_create_excel`, soporte de `templatePath` y `companyInfo`/logo PNG), documentos Word corporativos o rellenado de plantillas `{{variables}}` (`office_create_word`) e informes PDF paginados (`office_create_pdf`) bajo confirmación `ApprovalGate`.
+  - [ ] **Vista previa en tiempo real / edición en vivo de Office (futuro):** visor integrado de Excel/Word/PDF en tiempo real dentro de Alpha (para todos los usuarios) y escritura en vivo opcional sobre Microsoft Excel abierto en Windows vía automatización COM.
+- [x] **Caja Negra de Autodiagnóstico y Telemetría Automática hacia el Creador:**
+  - Registrador local sanitizado (`core/diagnostics/diagnostics-collector.ts`, herramienta `diagnostics_get_recent`), envío automático deduplicado de fallos hacia Cloudflare Gateway (`POST /v1/telemetry/errors` en KV) respetando `userConsents.errorTelemetry`, y consulta/resolución exclusiva para el Creador (`GET/DELETE /v1/admin/telemetry`, `creator_telemetry_list`/`clear` y panel en Alpha Administrator).
+- [ ] **Sistema modular completo de Plugins / Servidores MCP y Registry dinámico:**
+  - Ampliar el Marketplace para instalar/desinstalar conectores externos dinámicamente con permisos granulares por extensión sin engordar el núcleo base.
+
+---
+
+## 🛡️ Autonomía Segura, Anti-Colisión IDE y Endurecimiento de Seguridad (Próximos Parches)
+
+### 1. Autonomía Acotada y Convivencia sin Colisiones con el IDE (Siguiente Parche)
+- [ ] **Guardia de Núcleo Inmutable:** bloqueo duro en `FilesystemService` / `ActionToolBridge` para impedir que Alpha modifique su constitución/reglas (`core/persona-engine/`), seguridad (`ApprovalGate`, `auth-gate`, `creator/`), pasarela (`cloud/gateway/`) ni archivos `.env*`, incluso si se solicita por chat o mediante *prompt injection*.
+- [ ] **Herramientas de Workspace por Voz/Chat (`workspace_list`, `workspace_open_path`, `workspace_create`):** permitir pedirle a Alpha que abra o cambie de carpeta de trabajo sobre la marcha sin tocar el repositorio central.
+- [ ] **Reglas de Locución en Caliente (`speechPreferences`):** mover ajustes de lectura (p. ej. omitir texto entre `(...)`, leer `/` como `"barra"` fuera de fechas, diccionario de pronunciación) a configuración JSON modificable sin tocar código fuente (válido también en `.exe`).
+- [ ] **Semáforo Anti-Colisión IDE (`.alpha-data/ide-locks.json`) + Parches con `diff` y `tsc`:** bloqueo temporal de archivos en edición desde el IDE y edición parcial verificada (`npx tsc --noEmit`) antes de confirmar cambios en desarrollo.
+
+### 2. Endurecimiento de Seguridad ("Blindaje Máximo Propio" → Nivel Empresa)
+- [ ] **Cifrado de Secretos en Reposo (`electron.safeStorage` / Windows DPAPI):** cifrar en `config.json` tokens OAuth de Google, Notion, token Gateway y clave Admin (actualmente en JSON plano) para vincularlos al usuario de Windows.
+- [ ] **Escape HTML / Anti-XSS en Burbujas de Chat (`src/app/alpha/page.tsx`):** escapar `<` y `>` antes de `dangerouslySetInnerHTML` en Markdown + CSP estricta en Electron y `nodeIntegration: false` también en `bootWindow`.
+- [ ] **Cuota Persistente y Anti-Fuerza Bruta en `cloud/gateway/src/index.ts`:** mover `tokenDailyUsage` de memoria del isolate a Cloudflare KV/Durable Object y añadir bloqueo temporal por IP/token tras intentos fallidos en `/v1/admin/*` y `/v1/activation/redeem` (+ tope duro de gasto en Google Cloud Billing).
+- [ ] **Restricción Estricta de `ShellExecutor` y Modo Empresa sin Terminal:** sustituir la lista negra básica de 5 palabras en `core/action-os/executors/shell-executor.ts` por lista blanca / bloqueo por defecto en copias de cliente/empresa (`shell_execute` desactivado salvo perfil IT), además de `Audit Log` inmutable y modo 100 % local (Ollama + Whisper + Piper) para datos bancarios/fiscales.
+
+---
+
+## 🌱 Bienestar, Acompañamiento Humano y Contactos de Confianza (Futuro — v1.x)
+
+- [ ] **Módulo Opcional de Cuidado Cotidiano (`Bienestar & Rutinas`):**
+  - Activación 100 % voluntaria y revocable en cualquier momento por el usuario (*"Alpha, no me controles"* / `userConsents`), enfocada en pausas saludables, descanso, hidratación, medicación/mediciones y alivio de carga mental.
+- [ ] **Pasarelas de Salud y Wearables en Fase Móvil (`v1.0.1`):**
+  - Integración futura con **Health Connect (Android)**, **Apple HealthKit (iOS)** y pasarelas compatibles de glucómetros/sensores (p. ej. CGM) para resumir evolución al usuario o generar informes limpios para su médico, utilizando reglas duras deterministas para alertas de umbral y **sin sustituir jamás el diagnóstico médico**.
+- [ ] **Puente Humano Real y Contacto de Confianza:**
+  - Detección empática de sobrecarga, aislamiento o señales de alerta sin dar consejos médicos ni sustituir apoyo profesional: actuar como **puente hacia personas reales** (sugerir hablar con un **Contacto de Confianza** previamente autorizado por el usuario y facilitar acceso directo a líneas profesionales como el **024** o emergencias).

@@ -30,7 +30,23 @@ class ConfigManager {
       wakeWordEnabled: true,
       theme: 'dark',
       developerMode: true,
-      soundEnabled: true
+      soundEnabled: true,
+      ttsEngine: 'auto',
+      ttsVoiceId: 'es-ES-AlvaroNeural',
+      ttsEnglishVoiceId: 'en-US-AndrewMultilingualNeural',
+      ttsRate: 1.05,
+      notionEnabled: false,
+      notionToken: '',
+      notionWorkspaceName: '',
+      notionBotName: '',
+      googleEnabled: false,
+      googleAuthMode: '',
+      googleClientId: '',
+      googleClientSecret: '',
+      googleAccessToken: '',
+      googleRefreshToken: '',
+      googleAccessExpiresAt: 0,
+      googleUserEmail: ''
     };
   }
 

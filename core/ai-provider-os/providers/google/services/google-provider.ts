@@ -119,6 +119,8 @@ export class GoogleAIProvider implements IAIProvider {
 
     this.logInfo(`Iniciando stream de inferencia. Modelo: "${model}" (${target.targetLabel})`);
 
+    const maxStreamRetries = Math.max(0, options?.maxRetries ?? 2);
+
     try {
       const debugEnabled = configManager?.get('developerMode') !== false;
 
@@ -127,18 +129,49 @@ export class GoogleAIProvider implements IAIProvider {
         console.log(`[DEBUG_PIPELINE] providerRequestStarted: ${providerRequestStarted}`);
       }
 
-      const response = await fetch(target.url, {
-        method: 'POST',
-        headers: target.headers,
-        body: JSON.stringify(mappedBody),
-        signal: options.signal
-      });
+      let response: Response | null = null;
+      let streamConnectErr: any = null;
 
-      if (!response.ok) {
-        const errText = await response.text();
-        let errJson: any = {};
-        try { errJson = JSON.parse(errText); } catch (e) {}
-        throw { status: response.status, message: errJson?.error?.message || errText };
+      for (let attempt = 0; attempt <= maxStreamRetries; attempt++) {
+        if (options?.signal?.aborted) {
+          throw GoogleErrorHandler.handleError({ message: 'AbortError: solicitud cancelada' });
+        }
+        try {
+          const candidateRes = await fetch(target.url, {
+            method: 'POST',
+            headers: target.headers,
+            body: JSON.stringify(mappedBody),
+            signal: options.signal
+          });
+
+          if (!candidateRes.ok) {
+            const errText = await candidateRes.text();
+            let errJson: any = {};
+            try { errJson = JSON.parse(errText); } catch (e) {}
+            throw { status: candidateRes.status, message: errJson?.error?.message || errText };
+          }
+
+          response = candidateRes;
+          break;
+        } catch (attemptErr: any) {
+          streamConnectErr = attemptErr;
+          const canRetry =
+            attempt < maxStreamRetries &&
+            GoogleErrorHandler.isTransientError(attemptErr) &&
+            !options?.signal?.aborted;
+          if (!canRetry) {
+            throw attemptErr;
+          }
+          const backoffMs = Math.round(600 * Math.pow(2, attempt) + Math.random() * 200);
+          this.logError(
+            `Error temporal en stream (${attemptErr?.status || attemptErr?.message}) con ${model}. Reintento ${attempt + 1}/${maxStreamRetries} en ${backoffMs}ms...`
+          );
+          await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        }
+      }
+
+      if (!response) {
+        throw streamConnectErr || new Error('No se recibió respuesta del stream de Google AI Studio.');
       }
 
       const reader = response.body?.getReader();

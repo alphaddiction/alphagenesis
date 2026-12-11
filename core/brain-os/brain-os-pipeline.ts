@@ -9,8 +9,11 @@ import { memoryOS } from '../memory-os';
 import { googleAIProvider } from '../ai-provider-os';
 import { personaService } from '../persona-engine';
 import { ActionToolBridge } from '../action-os/bridge/action-tool-bridge';
+import { NotionExecutor } from '../action-os/executors/notion-executor';
+import { GoogleOAuthService } from '../action-os/executors/google-oauth-service';
 import { CreatorAuthority } from '../action-os/creator/creator-authority';
 import { userModelManager } from '../user-model';
+import { diagnosticsCollector } from '../diagnostics';
 
 export interface IBrainContext {
   requestId: string;
@@ -163,11 +166,11 @@ export class BrainOS {
     const { intelligenceOrchestrator } = require('../genesis-core');
     const { category, complexity } = intelligenceOrchestrator.classifyPrompt(message);
     // Leer límite de reintentos de la configuración
-    let maxRetries = 3;
+    let maxRetries = 4;
     try {
       const configManager = serviceRegistry.get<any>('core:config-manager');
       if (configManager) {
-        maxRetries = configManager.get('maxFailoverRetries') ?? 3;
+        maxRetries = configManager.get('maxFailoverRetries') ?? 4;
       }
     } catch (e) {}
 
@@ -210,9 +213,56 @@ export class BrainOS {
             : '');
       }
 
+      const now = new Date();
+      let tz = 'Europe/Madrid';
+      try {
+        tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Madrid';
+      } catch {}
+      const localDateDesc = now.toLocaleString('es-ES', {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+      systemInstructions +=
+        `\n\n=== CONTEXTO TEMPORAL ACTUAL ===\n` +
+        `- Fecha y hora local del usuario: ${localDateDesc} (ISO UTC: ${now.toISOString()}, Zona horaria: ${tz}).\n` +
+        '- Calcula siempre fechas relativas ("mañana", "el próximo martes", "la semana que viene") respecto a esta fecha exacta.\n' +
+        '- Para recordatorios en fechas/horas concretas sin calendario externo usa `reminder_schedule_datetime` (y `reminder_list` / `reminder_cancel`).';
+
+      const isNotionEnabled = Boolean(NotionExecutor.resolveConfiguredToken());
+      if (isNotionEnabled) {
+        const notionWsName = String(consentConfigManager?.get?.('notionWorkspaceName') || '').trim();
+        systemInstructions +=
+          `\n\n=== CONECTOR NOTION SYNC ACTIVO${notionWsName ? ` (${notionWsName})` : ''} ===\n` +
+          '- El usuario tiene Notion conectado. Usa `notion_search` primero para localizar sus bases de datos o páginas reales (y sus columnas), y luego `notion_query_database` / `notion_read_page` / `notion_create_item` / `notion_update_page`.\n' +
+          '- Cuando el usuario te pida apuntar una reunión, tarea o nota en Notion, pasa `date` en formato ISO si la base tiene columna de fecha.';
+      }
+
+      const isGoogleEnabled = GoogleOAuthService.isConnected();
+      if (isGoogleEnabled) {
+        const googleEmail = String(consentConfigManager?.get?.('googleUserEmail') || '').trim();
+        systemInstructions +=
+          `\n\n=== CONECTOR GOOGLE CALENDAR Y GMAIL ACTIVO${googleEmail ? ` (${googleEmail})` : ''} ===\n` +
+          '- El usuario tiene su cuenta Google conectada.\n' +
+          '- Si te pide apuntar una cita, reunión o evento en un día y hora ("apúntame el martes dentista"), usa `google_calendar_create_event` con `start` en ISO para que le avise tanto el móvil como el vigilante de Alpha.\n' +
+          '- Si pregunta qué tiene en agenda, usa `google_calendar_list_events`.\n' +
+          '- En Gmail, usa `google_gmail_search` y `google_gmail_read` para consultar correos, `google_gmail_create_draft` para redactar borradores, y `google_gmail_send` únicamente si te pide enviarlo explícitamente (siempre pasará por confirmación previa).';
+      }
+
+      systemInstructions +=
+        '\n\n=== SUITE OFIMÁTICA REAL (EXCEL, WORD Y PDF) ===\n' +
+        '- Para leer o modificar Excel, CSV, Word y PDF usa SIEMPRE `office_read_document`, `office_create_excel`, `office_create_word` y `office_create_pdf` (nunca uses `shell_execute` para generar documentos o logos).\n' +
+        '- En `office_create_excel`, pasa valores numéricos limpios (no strings de moneda como "10 €" en celdas a calcular), usa `{ROW}` dentro de fórmulas de fila (ej: `"=B{ROW}*C{ROW}"`) para evitar `#VALUE!`, y usa `companyInfo` (`includeLogo: true`, `name`, `cif`, `phone`, `email`, `address`) para incluir logotipo y cabecera de empresa.\n' +
+        '- Tras ejecutar herramientas, informa SIEMPRE de forma breve al usuario qué cambio hiciste y en qué archivo.';
+
       const activeTools = ActionToolBridge.getToolDeclarations({
         canPublishGithub: creatorStatus.canPublishGithub,
-        canIssueCloudTokens: creatorStatus.canIssueCloudTokens
+        canIssueCloudTokens: creatorStatus.canIssueCloudTokens,
+        notionEnabled: isNotionEnabled,
+        googleEnabled: isGoogleEnabled
       });
       const currentMessages: any[] = [
         { role: 'system', content: systemInstructions },
@@ -227,14 +277,16 @@ export class BrainOS {
           const provService = serviceRegistry.get<any>(serviceId);
           
           let toolIterations = 0;
-          const maxToolIterations = 5;
+          const maxToolIterations = 8;
+          let endedOnToolCalls = false;
+          const executedToolsSummary: string[] = [];
 
           while (toolIterations < maxToolIterations) {
             toolIterations++;
 
             const resObj = await provService.generateStream(
               currentMessages,
-              { temperature: 0.7, tools: activeTools },
+              { model: modelName, temperature: 0.7, tools: activeTools },
               (chunk: string) => {
                 onChunk(chunk);
                 fullResponseText += chunk;
@@ -246,10 +298,13 @@ export class BrainOS {
 
             // Si no hay llamadas a herramientas, la respuesta conversacional es final
             if (!resObj.toolCalls || resObj.toolCalls.length === 0) {
+              endedOnToolCalls = false;
               break;
             }
 
-            // Reportar tool calls detectadas
+            endedOnToolCalls = true;
+
+            // Reportar tool calls detectadas (sin ensuciar el texto del chat)
             this.logInfo(requestId, `[Tool Calling] ${resObj.toolCalls.length} acciones requeridas: ${resObj.toolCalls.map((tc: any) => tc.name).join(', ')}`);
             this.publishEvent('action:tool-calls-requested', { requestId, toolCalls: resObj.toolCalls });
 
@@ -262,15 +317,27 @@ export class BrainOS {
 
             // Ejecutar cada herramienta mediante ActionOS
             for (const tc of resObj.toolCalls) {
-              const notice = `\n\n⚙️ *[ActionOS]: Ejecutando herramienta \`${tc.name}\`...*\n\n`;
-              onChunk(notice);
-              fullResponseText += notice;
+              this.publishEvent('action:tool-status', {
+                requestId,
+                toolName: tc.name,
+                phase: 'running'
+              });
 
               const executionResult = await ActionToolBridge.executeTool(
                 tc.name,
                 tc.arguments,
                 workspacePath,
                 requestId
+              );
+
+              this.publishEvent('action:tool-status', {
+                requestId,
+                toolName: tc.name,
+                phase: 'completed',
+                success: Boolean(executionResult?.success)
+              });
+              executedToolsSummary.push(
+                `${tc.name}${executionResult?.success === false ? ' (con error)' : ''}`
               );
 
               const { attachment, ...serializableResult } = executionResult || {};
@@ -285,6 +352,40 @@ export class BrainOS {
             }
 
             // Siguiente iteración: Gemini recibe los resultados de ActionOS y sintetiza la respuesta final
+          }
+
+          // Garantizar SIEMPRE respuesta final de confirmación si alcanzó el límite tras tool calls
+          // o si el modelo devolvió 0 texto tras ejecutar herramientas
+          if (endedOnToolCalls || (executedToolsSummary.length > 0 && !fullResponseText.trim())) {
+            const lastMsg = currentMessages[currentMessages.length - 1];
+            if (lastMsg && lastMsg.role !== 'assistant') {
+              currentMessages.push({
+                role: 'assistant',
+                content: 'He completado la ejecución de las herramientas solicitadas.'
+              });
+            }
+            currentMessages.push({
+              role: 'user',
+              content:
+                'Ahora informa brevemente en español al usuario exactamente qué archivo modificaste o creaste, qué contiene y si algún paso tuvo error.'
+            });
+            const summaryObj = await provService.generateStream(
+              currentMessages,
+              { model: modelName, temperature: 0.4 },
+              (chunk: string) => {
+                onChunk(chunk);
+                fullResponseText += chunk;
+                this.publishEvent('request:streaming', { requestId, chunk });
+              }
+            );
+            modelName = summaryObj.model;
+          }
+
+          if (!fullResponseText.trim() && executedToolsSummary.length > 0) {
+            const fallbackNotice = `He completado las operaciones solicitadas (${executedToolsSummary.join(', ')}). Revisa el resultado para confirmar que todo esté a tu gusto.`;
+            onChunk(fallbackNotice);
+            fullResponseText = fallbackNotice;
+            this.publishEvent('request:streaming', { requestId, chunk: fallbackNotice });
           }
 
           success = true;
@@ -325,6 +426,16 @@ export class BrainOS {
 
     if (!success) {
       this.publishEvent('request:failed', { requestId, error: lastErrorMsg });
+      diagnosticsCollector.record({
+        severity: 'error',
+        source: 'brain-os',
+        code: 'INFERENCE_FAILED',
+        message: `Todos los modelos configurados fallaron: ${lastErrorMsg}`,
+        context: {
+          provider: providerName,
+          model: modelName
+        }
+      });
       
       const brainResult: IBrainResult = {
         requestId,
