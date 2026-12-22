@@ -109,6 +109,7 @@ function buildHoloWrapperStub(options) {
       '/nologo',
       '/target:winexe',
       '/optimize+',
+      '/codepage:65001',
       `/out:${outExePath}`,
       `/r:${path.join(wpfDir, 'PresentationFramework.dll')}`,
       `/r:${path.join(wpfDir, 'PresentationCore.dll')}`,
@@ -123,7 +124,13 @@ function buildHoloWrapperStub(options) {
     }
     args.push(csSourcePath, versionMetaPath);
 
-    execFileSync(cscPath, args, { stdio: 'pipe' });
+    try {
+      execFileSync(cscPath, args, { stdio: 'pipe' });
+    } catch (err) {
+      const stdout = err && err.stdout ? String(err.stdout) : '';
+      const stderr = err && err.stderr ? String(err.stderr) : '';
+      throw new Error(`Error compilando AlphaHoloInstaller.cs con csc.exe: ${err.message}\n${stdout}\n${stderr}`.trim());
+    }
     return outExePath;
   } finally {
     fs.rmSync(tmpBuildDir, { recursive: true, force: true });
@@ -150,6 +157,19 @@ function appendFileChunked(sourcePath, destFd) {
   return bytesReadTotal;
 }
 
+function moveFileSyncSafe(srcPath, destPath) {
+  try {
+    fs.renameSync(srcPath, destPath);
+  } catch (err) {
+    if (err && err.code === 'EXDEV') {
+      fs.copyFileSync(srcPath, destPath);
+      fs.unlinkSync(srcPath);
+      return;
+    }
+    throw err;
+  }
+}
+
 function assembleSfxExecutable(stubExePath, payloadExePath, outputExePath) {
   const tmpOut = `${outputExePath}.sfx-tmp`;
   const dstFd = fs.openSync(tmpOut, 'w');
@@ -168,7 +188,7 @@ function assembleSfxExecutable(stubExePath, payloadExePath, outputExePath) {
     throw err;
   }
   fs.closeSync(dstFd);
-  fs.renameSync(tmpOut, outputExePath);
+  moveFileSyncSafe(tmpOut, outputExePath);
 }
 
 function readSfxFooter(exePath) {
@@ -252,7 +272,9 @@ async function artifactBuildCompleted(event) {
     (event.packager && event.packager.appInfo && event.packager.appInfo.version) ||
     (fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version : '0.1.2');
 
-  const workTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'alpha-holo-sfx-'));
+  // Mantener workTmp en el mismo volumen que distDir evita errores EXDEV cuando
+  // os.tmpdir() está en C:\ y el workspace de CI en otro disco (ej. D:\ en GitHub Actions).
+  const workTmp = fs.mkdtempSync(path.join(distDir, '.alpha-holo-sfx-'));
   const payloadBackupPath = path.join(workTmp, 'nsis-payload.exe');
   const stubExePath = path.join(workTmp, 'AlphaHoloStub.exe');
 
@@ -265,7 +287,7 @@ async function artifactBuildCompleted(event) {
       iconPath: path.join(distDir, '.icon-ico', 'icon.ico')
     });
 
-    fs.renameSync(filePath, payloadBackupPath);
+    moveFileSyncSafe(filePath, payloadBackupPath);
     assembleSfxExecutable(stubExePath, payloadBackupPath, filePath);
 
     const updated = await rebuildBlockMapAndUpdateInfo(filePath, event.updateInfo);

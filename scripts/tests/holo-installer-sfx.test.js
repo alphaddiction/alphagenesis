@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const {
+  artifactBuildCompleted,
   buildHoloWrapperStub,
   assembleSfxExecutable,
   readSfxFooter,
@@ -77,6 +78,22 @@ async function runTests() {
     assert.equal(capturedExitCode, 42, 'Debe propagar el código de salida del payload NSIS');
     assert.ok(fs.existsSync(markerFile), 'El payload embebido debe haberse extraído y ejecutado');
     assert.equal(fs.readFileSync(markerFile, 'utf8').trim(), '--updated /S --force-run');
+
+    // 6. Probar el hook completo artifactBuildCompleted simulando salida NSIS (sin EXDEV)
+    const hookDistDir = path.join(tmpDir, 'dist-hook');
+    fs.mkdirSync(hookDistDir, { recursive: true });
+    const hookExePath = path.join(hookDistDir, 'Alpha-Setup-0.1.3-hook.exe');
+    fs.copyFileSync(payloadExe, hookExePath);
+    const hookUpdateInfo = {};
+    await artifactBuildCompleted({
+      file: hookExePath,
+      target: { name: 'nsis' },
+      packager: { appInfo: { version: '0.1.3' } },
+      updateInfo: hookUpdateInfo
+    });
+    assert.ok(readSfxFooter(hookExePath), 'artifactBuildCompleted debe envolver el .exe NSIS con pie ALPHASFX');
+    assert.ok(fs.existsSync(`${hookExePath}.blockmap`), 'artifactBuildCompleted debe generar .blockmap');
+    assert.ok(hookUpdateInfo.sha512 && hookUpdateInfo.size > fs.statSync(payloadExe).size, 'Debe actualizar updateInfo');
 
     console.log('ALL HOLO-HUD SFX INSTALLER TESTS PASSED');
   } finally {
