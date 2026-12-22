@@ -207,7 +207,7 @@ async function runOfficeTests(): Promise<void> {
     assert.match(readPdf.data.text, /Balance Mensual Alpha/);
     assert.match(readPdf.data.text, /4\.300,50/);
 
-    // 7. Bloqueos de seguridad: ruta crítica sistema, .env y ApprovalGate denegado
+    // 7. Bloqueos de seguridad: ruta crítica sistema, escape '../', creación autónoma nueva vs confirmación al sobrescribir
     const exec = new OfficeExecutor();
     await assert.rejects(
       exec.execute({
@@ -227,17 +227,28 @@ async function runOfficeTests(): Promise<void> {
 
     ActionToolBridge.resetSessionApprovals();
     ActionToolBridge.setApprovalHandler(async () => 'deny');
-    const deniedExcel = await ActionToolBridge.executeTool(
+    // Crear archivo nuevo dentro de carpeta autorizada no debe requerir confirmación
+    const newAllowedExcel = await ActionToolBridge.executeTool(
       'office_create_excel',
       {
-        outputPath: 'bloqueado.xlsx',
+        outputPath: 'nuevo_sin_confirmar.xlsx',
         sheets: [{ name: 'Test', rows: [['1']] }]
       },
       tmpDir
     );
-    assert.equal(deniedExcel.success, false);
-    assert.equal(deniedExcel.deniedByUser, true);
-    assert.equal(fs.existsSync(path.join(tmpDir, 'bloqueado.xlsx')), false);
+    assert.equal(newAllowedExcel.success, true, newAllowedExcel.error);
+
+    // Sobrescribir un archivo existente SÍ debe exigir confirmación (y respetar 'deny')
+    const deniedOverwrite = await ActionToolBridge.executeTool(
+      'office_create_excel',
+      {
+        outputPath: 'cuentas_diciembre.xlsx',
+        sheets: [{ name: 'Test', rows: [['999']] }]
+      },
+      tmpDir
+    );
+    assert.equal(deniedOverwrite.success, false);
+    assert.equal(deniedOverwrite.deniedByUser, true);
     ActionToolBridge.setApprovalHandler(null);
 
     // 8. Parseo español de importes, fórmulas con {ROW} + ';' español y cabecera corporativa + logo PNG en Excel/Word/PDF

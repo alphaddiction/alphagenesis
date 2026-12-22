@@ -1,13 +1,30 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { Fragment, useState, useEffect, useRef, type ReactNode } from 'react';
 import { voiceManager, formatKeyboardEventToAccelerator, matchStopWord } from '@/lib/voice-manager';
 import { matchInstantVoiceCommand, InstantVoiceCommand } from '@/lib/voice-commands';
 import { copyTextSafely } from '@/lib/clipboard';
 import { AlphaSelect } from '@/components/alpha/AlphaSelect';
 import { AuthGateScreen } from '@/components/alpha/AuthGateScreen';
-import { HelpConsentsModal, UserConsents } from '@/components/alpha/HelpConsentsModal';
+import {
+  HelpConsentsModal,
+  resolveUiPlanSummary,
+  UserConsents
+} from '@/components/alpha/HelpConsentsModal';
 import { AlphaLogo } from '@/components/alpha/AlphaLogo';
+import {
+  IEmergencyModeStatus,
+  IAuthorizedAttachmentInfo,
+  IMemoryEntryItem,
+  ICloudPlanStatus,
+  IGeneratedMediaAttachment,
+  ICreatedFileAttachment
+} from '@/types/electron';
+import {
+  DEFAULT_SPEECH_PREFERENCES,
+  ISpeechPreferences,
+  normalizeSpeechPreferences
+} from '../../../shared/utils/speech-sanitizer';
 import {
   Brain,
   MessageSquare,
@@ -47,6 +64,11 @@ import {
   PanelRightOpen,
   Radio,
   Shield,
+  ShieldAlert,
+  Pause,
+  Square,
+  Crown,
+  Image as ImageIcon,
   X
 } from 'lucide-react';
 
@@ -54,6 +76,30 @@ interface Message {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
+  mediaAttachments?: IGeneratedMediaAttachment[];
+  attachedDocs?: IAuthorizedAttachmentInfo[];
+  createdFiles?: ICreatedFileAttachment[];
+}
+
+function renderSafeInlineMarkdown(text: string): ReactNode {
+  if (!text) return null;
+  const segments = text.split(/(\*\*[^*\n]+?\*\*|`[^`\n]+?`)/g);
+  return segments.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx} className="font-semibold text-white">{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="px-1.5 py-0.5 mx-0.5 rounded bg-white/10 text-purple-200 font-mono text-[11px]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <Fragment key={idx}>{part}</Fragment>;
+  });
 }
 
 interface SystemStats {
@@ -71,12 +117,26 @@ interface SystemStats {
 export default function AlphaStandalonePage() {
   // Config & Onboarding states
   const [isOnboarding, setIsOnboarding] = useState<boolean>(true);
-  const [username, setUsername] = useState<string>('Alberto');
+  const [username, setUsername] = useState<string>('');
+  const [showOnboardingAdvanced, setShowOnboardingAdvanced] = useState<boolean>(false);
+  const [onboardingError, setOnboardingError] = useState<string>('');
   const [language, setLanguage] = useState<string>('es');
   const [aiProvider, setAiProvider] = useState<string>('alpha-cloud');
   const [apiKey, setApiKey] = useState<string>('');
+  const [apiKeyConfigured, setApiKeyConfigured] = useState<boolean>(false);
+  const [apiKeyPreview, setApiKeyPreview] = useState<string>('');
   const [cloudGatewayUrl, setCloudGatewayUrl] = useState<string>('https://alpha-cloud-gateway.alphagenesis.workers.dev');
   const [cloudGatewayToken, setCloudGatewayToken] = useState<string>('');
+  const [cloudGatewayTokenConfigured, setCloudGatewayTokenConfigured] = useState<boolean>(false);
+  const [cloudGatewayTokenPreview, setCloudGatewayTokenPreview] = useState<string>('');
+  const [vaultStatus, setVaultStatus] = useState<{
+    available: boolean;
+    mode: string;
+    encryptedAtRest: boolean;
+    migratedKeys?: string[];
+    decryptionErrors?: string[];
+    warning?: string;
+  } | null>(null);
   const [cloudGatewayStatus, setCloudGatewayStatus] = useState<string>('');
   const [isTestingCloudGateway, setIsTestingCloudGateway] = useState<boolean>(false);
   const [workspaceDir, setWorkspaceDir] = useState<string>('');
@@ -85,7 +145,7 @@ export default function AlphaStandalonePage() {
   const [operatingMode, setOperatingMode] = useState<'local' | 'cloud'>('cloud');
 
   // Interface States
-  const [activeTab, setActiveTab] = useState<'chat' | 'workspaces' | 'objectives' | 'planner' | 'agents' | 'marketplace' | 'settings'>('chat');
+  const [activeTab, setActiveTab] = useState<'chat' | 'workspaces' | 'objectives' | 'planner' | 'agents' | 'marketplace' | 'privacy' | 'settings'>('chat');
   const [alphaState, setAlphaState] = useState<'normal' | 'thinking' | 'learning' | 'updating' | 'listening' | 'speaking' | 'error' | 'security' | 'inactive'>('normal');
   const [isDeveloperMode, setIsDeveloperMode] = useState<boolean>(true);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
@@ -157,6 +217,10 @@ export default function AlphaStandalonePage() {
     allowGeminiFallback: true
   });
   const [ttsLastEngineLabel, setTtsLastEngineLabel] = useState<string>('Alpha Cloud Neural');
+  const [speechPrefs, setSpeechPrefs] = useState<ISpeechPreferences>({ ...DEFAULT_SPEECH_PREFERENCES });
+  const [newSpeechFrom, setNewSpeechFrom] = useState<string>('');
+  const [newSpeechTo, setNewSpeechTo] = useState<string>('');
+  const [openFileFeedback, setOpenFileFeedback] = useState<string>('');
   const [handsFreeVoice, setHandsFreeVoice] = useState<boolean>(true);
   const [continuousVoiceLoop, setContinuousVoiceLoop] = useState<boolean>(false);
   const [speechDetectedNow, setSpeechDetectedNow] = useState<boolean>(false);
@@ -206,13 +270,14 @@ export default function AlphaStandalonePage() {
   const [issuedTokens, setIssuedTokens] = useState<any[]>([]);
   const [telemetryReports, setTelemetryReports] = useState<any[]>([]);
   const [telemetryLoading, setTelemetryLoading] = useState<boolean>(false);
-  const [newTokenPlan, setNewTokenPlan] = useState<'free' | 'pro' | 'enterprise'>('pro');
+  const [newTokenPlan, setNewTokenPlan] = useState<'free' | 'pro' | 'enterprise' | 'owner'>('pro');
   const [lastIssuedToken, setLastIssuedToken] = useState<string>('');
   const [cloudAdminInput, setCloudAdminInput] = useState<string>('');
   const [cloudAdminVerified, setCloudAdminVerified] = useState<boolean>(false);
   const [cloudAdminKvConfigured, setCloudAdminKvConfigured] = useState<boolean>(false);
   const [cloudAdminMsg, setCloudAdminMsg] = useState<string>('');
   const [cloudAdminLoading, setCloudAdminLoading] = useState<boolean>(false);
+  const [showLocalAdminUnlock, setShowLocalAdminUnlock] = useState<boolean>(false);
   const [customTokenInput, setCustomTokenInput] = useState<string>('');
   const [newTokenNote, setNewTokenNote] = useState<string>('');
   const [newTokenSingleUse, setNewTokenSingleUse] = useState<boolean>(true);
@@ -246,6 +311,8 @@ export default function AlphaStandalonePage() {
   const [showGoogleAdvanced, setShowGoogleAdvanced] = useState<boolean>(false);
   const [googleState, setGoogleState] = useState<{
     gatewayOAuthReady: boolean;
+    gatewaySupportsOAuth?: boolean;
+    hasGatewayToken?: boolean;
     authMode: string;
     oauthConfigured: boolean;
     clientId: string;
@@ -276,21 +343,44 @@ export default function AlphaStandalonePage() {
   const [minimizeToTray, setMinimizeToTray] = useState<boolean>(false);
   const [backgroundListening, setBackgroundListening] = useState<boolean>(true);
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
+  const [helpInitialTopic, setHelpInitialTopic] = useState<string>('what-alpha-does');
   const [userConsents, setUserConsents] = useState<UserConsents>({
     voiceCapture: true,
+    continuousListening: false,
     ambientListening: false,
+    audioCloudTransmission: true,
+    audioSampleStorage: true,
     persistentMemory: true,
     adaptiveUserModel: true,
     cloudFallback: true,
     screenCapture: true,
     errorTelemetry: true
   });
+  const [emergencyState, setEmergencyState] = useState<IEmergencyModeStatus | null>(null);
+  const [showEmergencyModal, setShowEmergencyModal] = useState<boolean>(false);
+  const [isFreezingEmergency, setIsFreezingEmergency] = useState<boolean>(false);
+  const [cloudPlanStatus, setCloudPlanStatus] = useState<ICloudPlanStatus | null>(null);
+  const [attachedDocuments, setAttachedDocuments] = useState<IAuthorizedAttachmentInfo[]>([]);
+  const [chatDragOver, setChatDragOver] = useState<boolean>(false);
+  const [attachmentFeedback, setAttachmentFeedback] = useState<string>('');
+  const [memoryItems, setMemoryItems] = useState<IMemoryEntryItem[]>([]);
+  const [memorySearchQuery, setMemorySearchQuery] = useState<string>('');
+  const [memoryLoading, setMemoryLoading] = useState<boolean>(false);
+  const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
+  const [editingMemoryTitle, setEditingMemoryTitle] = useState<string>('');
+  const [editingMemoryContent, setEditingMemoryContent] = useState<string>('');
+  const [userModelProfile, setUserModelProfile] = useState<any>(null);
+  const [profileAvatarDataUrl, setProfileAvatarDataUrl] = useState<string>('');
+  const [profileSavedNotice, setProfileSavedNotice] = useState<string>('');
   const [pendingApproval, setPendingApproval] = useState<{
     approvalId: string;
     toolName: string;
     arguments: any;
     workspacePath: string;
     requestId?: string;
+    allowSession?: boolean;
+    riskReason?: string;
+    taintedTurn?: boolean;
   } | null>(null);
   const [failoversCount, setFailoversCount] = useState<number>(0);
   const [lastModelError, setLastModelError] = useState<string>('');
@@ -304,11 +394,29 @@ export default function AlphaStandalonePage() {
     language?: string;
     aiProvider?: string;
     apiKey?: string;
+    apiKeyConfigured?: boolean;
+    apiKeyPreview?: string;
     cloudGatewayUrl?: string;
     cloudGatewayToken?: string;
+    cloudGatewayTokenConfigured?: boolean;
+    cloudGatewayTokenPreview?: string;
     cloudAdminConfigured?: boolean;
+    vaultStatus?: {
+      available: boolean;
+      mode: string;
+      encryptedAtRest: boolean;
+      migratedKeys?: string[];
+      decryptionErrors?: string[];
+      recoveryActions?: string[];
+      sessionOnlyKeys?: string[];
+      warning?: string;
+    };
     updateFeedUrl?: string;
     workspaceDir?: string;
+    homeDirectoryPath?: string;
+    defaultWorkspaceDir?: string;
+    homeWorkspaceAuthorized?: boolean;
+    homeWorkspaceRestrictedWarning?: boolean;
     localModelName?: string;
     localAiEndpoint?: string;
     developerMode?: boolean;
@@ -427,12 +535,18 @@ export default function AlphaStandalonePage() {
           setBackgroundListening(cfg.backgroundListening !== undefined ? !!cfg.backgroundListening : true);
           setIsDeveloperMode(!!cfg.developerMode);
           setSoundEnabled(!!cfg.soundEnabled);
-          setUsername(cfg.username || 'Alberto');
+          setUsername(cfg.username || '');
+          setProfileAvatarDataUrl(cfg.profileAvatarDataUrl || '');
           setLanguage(cfg.language || 'es');
           setAiProvider(cfg.aiProvider || 'alpha-cloud');
-          setApiKey(cfg.apiKey || '');
+          setApiKey('');
+          setApiKeyConfigured(Boolean(cfg.apiKeyConfigured));
+          setApiKeyPreview(cfg.apiKeyPreview || '');
           setCloudGatewayUrl(cfg.cloudGatewayUrl || 'https://alpha-cloud-gateway.alphagenesis.workers.dev');
-          setCloudGatewayToken(cfg.cloudGatewayToken || '');
+          setCloudGatewayToken('');
+          setCloudGatewayTokenConfigured(Boolean(cfg.cloudGatewayTokenConfigured));
+          setCloudGatewayTokenPreview(cfg.cloudGatewayTokenPreview || '');
+          setVaultStatus(cfg.vaultStatus || null);
           setUpdateFeedUrl(cfg.updateFeedUrl || 'https://github.com/alphaddiction/alphagenesis/releases/latest/download');
           setWorkspaceDir(cfg.workspaceDir || '');
           setLocalModelName(cfg.localModelName || 'llama3');
@@ -476,6 +590,10 @@ export default function AlphaStandalonePage() {
             }).catch(() => {});
           }
           window.alphaAPI?.creatorAuthorityStatus?.(cfg.workspaceDir).then(setCreatorAuthority).catch(() => {});
+          window.alphaAPI?.securityEmergencyStatus?.().then(setEmergencyState).catch(() => {});
+          window.alphaAPI?.cloudPlanStatus?.().then((planRes) => {
+            if (planRes?.ok) setCloudPlanStatus(planRes);
+          }).catch(() => {});
           if (cfg.notionConfigured) {
             setNotionState((prev) => ({
               ...prev,
@@ -493,7 +611,7 @@ export default function AlphaStandalonePage() {
             if (!cfg.helpSeen) {
               setShowHelpModal(true);
             }
-            const resolvedName = cfg.username || 'Alberto';
+            const resolvedName = cfg.username || '';
             window.alphaAPI?.voiceIdentityStatus?.(resolvedName).then((status) => {
               setVoiceIdentity(status);
               if (status?.profile) {
@@ -521,6 +639,10 @@ export default function AlphaStandalonePage() {
       });
       window.alphaAPI.authGateStatus?.().then((authSt) => {
         setAuthGateStatus(authSt);
+        const authUsername = authSt?.account?.username;
+        if (authUsername) {
+          setUsername((prev) => prev || authUsername);
+        }
         setAuthGateChecked(true);
       }).catch(() => setAuthGateChecked(true));
       window.alphaAPI.voiceSttStatus?.().then(setSttStatus).catch(console.error);
@@ -529,8 +651,24 @@ export default function AlphaStandalonePage() {
           setPendingApproval(req);
         }
       });
+      window.alphaAPI.onEvent?.('emergency-mode-changed', (nextEmergency: IEmergencyModeStatus) => {
+        setEmergencyState(nextEmergency);
+        if (nextEmergency?.frozen) {
+          setContinuousVoiceLoop(false);
+          shouldRearmMicRef.current = false;
+          voiceManager.stopSpeaking();
+          voiceManager.stopListening();
+          voiceManager.stopWakeWordMonitor();
+          setIsTyping(false);
+          isSendingRef.current = false;
+          setAlphaState('security');
+          setShowEmergencyModal(true);
+        } else {
+          setAlphaState('normal');
+        }
+      });
       window.alphaAPI.onEvent?.('navigate-to-tab', (tabName: string) => {
-        if (tabName === 'chat' || tabName === 'workspaces' || tabName === 'objectives' || tabName === 'planner' || tabName === 'agents' || tabName === 'marketplace' || tabName === 'settings') {
+        if (tabName === 'chat' || tabName === 'workspaces' || tabName === 'objectives' || tabName === 'planner' || tabName === 'agents' || tabName === 'marketplace' || tabName === 'privacy' || tabName === 'settings') {
           setActiveTab(tabName);
         }
       });
@@ -558,6 +696,9 @@ export default function AlphaStandalonePage() {
       }).catch(console.error);
       window.alphaAPI.voiceTtsGetPreferences?.().then((prefs) => {
         if (prefs) setTtsPrefs(prefs);
+      }).catch(console.error);
+      window.alphaAPI.voiceSpeechGetPreferences?.().then((sp) => {
+        if (sp) setSpeechPrefs(normalizeSpeechPreferences(sp));
       }).catch(console.error);
 
       // Cargar documentos
@@ -588,7 +729,7 @@ export default function AlphaStandalonePage() {
   useEffect(() => {
     if (typeof window === 'undefined' || !window.alphaAPI) return;
 
-    const unsubscribe = window.alphaAPI.onEvent('chat-stream-chunk', (data: { requestId: string; text: string; done: boolean; toolStatus?: string; provider?: string; model?: string; latencyMs?: number }) => {
+    const unsubscribe = window.alphaAPI.onEvent('chat-stream-chunk', (data: { requestId: string; text: string; done: boolean; toolStatus?: string; mediaItem?: IGeneratedMediaAttachment; createdFileItem?: ICreatedFileAttachment; provider?: string; model?: string; latencyMs?: number }) => {
       if (data.requestId !== activeRequestIdRef.current) return;
 
       if (data.toolStatus !== undefined) {
@@ -596,6 +737,44 @@ export default function AlphaStandalonePage() {
         if (data.toolStatus) {
           addLog(`ActionOS: ${data.toolStatus}`);
         }
+      }
+
+      if (data.createdFileItem && data.createdFileItem.filePath) {
+        setMessages((prev) => {
+          if (prev.length === 0) return prev;
+          const lastIndex = prev.length - 1;
+          const last = prev[lastIndex];
+          if (last.role !== 'assistant') return prev;
+          const existing = Array.isArray(last.createdFiles) ? last.createdFiles : [];
+          if (existing.some((item) => item.filePath === data.createdFileItem!.filePath && item.kind === data.createdFileItem!.kind)) {
+            return prev;
+          }
+          const updated = [...prev];
+          updated[lastIndex] = {
+            ...last,
+            createdFiles: [...existing, data.createdFileItem!]
+          };
+          return updated;
+        });
+      }
+
+      if (data.mediaItem && data.mediaItem.base64) {
+        setMessages((prev) => {
+          if (prev.length === 0) return prev;
+          const lastIndex = prev.length - 1;
+          const last = prev[lastIndex];
+          if (last.role !== 'assistant') return prev;
+          const updated = [...prev];
+          const existing = Array.isArray(last.mediaAttachments) ? last.mediaAttachments : [];
+          updated[lastIndex] = {
+            ...last,
+            mediaAttachments: [...existing, data.mediaItem!]
+          };
+          return updated;
+        });
+        window.alphaAPI?.cloudPlanStatus?.().then((planRes) => {
+          if (planRes?.ok) setCloudPlanStatus(planRes);
+        }).catch(() => {});
       }
 
       if (data.text) {
@@ -695,7 +874,8 @@ export default function AlphaStandalonePage() {
       handsFreeMode: handsFreeVoice,
       silenceDelayMs: 1650,
       ttsMode: ttsPrefs.mode,
-      ttsVoiceId: ttsPrefs.voiceId
+      ttsVoiceId: ttsPrefs.voiceId,
+      speechPreferences: speechPrefs
     });
 
     voiceManager.setCallbacks({
@@ -804,9 +984,10 @@ export default function AlphaStandalonePage() {
     voiceManager.setOptions({
       ttsMode: ttsPrefs.mode,
       ttsVoiceId: ttsPrefs.voiceId,
-      rate: ttsPrefs.rate
+      rate: ttsPrefs.rate,
+      speechPreferences: speechPrefs
     });
-  }, [ttsPrefs.mode, ttsPrefs.voiceId, ttsPrefs.rate]);
+  }, [ttsPrefs.mode, ttsPrefs.voiceId, ttsPrefs.rate, speechPrefs]);
 
   // Escuchar atajo global de micrófono desde Electron y respaldo de teclado en ventana
   useEffect(() => {
@@ -863,9 +1044,10 @@ export default function AlphaStandalonePage() {
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isCapturingVoiceShortcut, voiceShortcutInput]);
 
-  // Monitor de palabra clave (Wake Word) cuando está activado
+  // Monitor de palabra clave (Wake Word) cuando está activado y autorizado de forma persistente
   useEffect(() => {
-    if (isOnboarding || !wakeWordEnabled || !wakeWord.trim()) {
+    const persistentAllowed = userConsents.voiceCapture !== false && Boolean(userConsents.continuousListening);
+    if (isOnboarding || !wakeWordEnabled || !persistentAllowed || emergencyState?.frozen || !wakeWord.trim()) {
       voiceManager.stopWakeWordMonitor();
       return;
     }
@@ -888,7 +1070,7 @@ export default function AlphaStandalonePage() {
     return () => {
       voiceManager.stopWakeWordMonitor();
     };
-  }, [isOnboarding, wakeWordEnabled, wakeWord]);
+  }, [isOnboarding, wakeWordEnabled, wakeWord, userConsents.continuousListening, userConsents.voiceCapture, emergencyState?.frozen]);
 
   // Polling de estadísticas y cola de Action OS
   useEffect(() => {
@@ -1040,17 +1222,26 @@ export default function AlphaStandalonePage() {
 
   // Finalizar Onboarding
   const handleFinishOnboarding = async () => {
-    if (!username.trim()) return;
+    if (!username.trim()) {
+      setOnboardingError('Escribe cómo quieres que te llame Alpha para continuar.');
+      return;
+    }
+    const cleanWs = workspaceDir.trim() || config.defaultWorkspaceDir || '';
+    setOnboardingError('');
 
+    const cleanApiKey = apiKey.trim();
+    const cleanGatewayToken = cloudGatewayToken.trim();
     const newConfig = {
       onboardingCompleted: true,
-      username,
+      username: username.trim(),
       language,
       aiProvider,
-      apiKey,
+      ...(cleanApiKey && !cleanApiKey.includes('••••') ? { apiKey: cleanApiKey } : {}),
       cloudGatewayUrl: cloudGatewayUrl.trim().replace(/\/+$/, ''),
-      cloudGatewayToken: cloudGatewayToken.trim(),
-      workspaceDir,
+      ...(cleanGatewayToken && !cleanGatewayToken.includes('••••')
+        ? { cloudGatewayToken: cleanGatewayToken }
+        : {}),
+      workspaceDir: cleanWs,
       localModelName,
       localAiEndpoint,
       developerMode: isDeveloperMode,
@@ -1058,7 +1249,23 @@ export default function AlphaStandalonePage() {
     };
 
     if (window.alphaAPI) {
-      await window.alphaAPI.saveConfig(newConfig);
+      try {
+        const savedCfg = await window.alphaAPI.saveConfig(newConfig);
+        if (savedCfg) {
+          setConfig(savedCfg);
+          if (savedCfg.workspaceDir) setWorkspaceDir(savedCfg.workspaceDir);
+          setApiKeyConfigured(Boolean(savedCfg.apiKeyConfigured));
+          setApiKeyPreview(savedCfg.apiKeyPreview || '');
+          setCloudGatewayTokenConfigured(Boolean(savedCfg.cloudGatewayTokenConfigured));
+          setCloudGatewayTokenPreview(savedCfg.cloudGatewayTokenPreview || '');
+          if (savedCfg.vaultStatus) setVaultStatus(savedCfg.vaultStatus);
+          setApiKey('');
+          setCloudGatewayToken('');
+        }
+      } catch (err: any) {
+        setOnboardingError(err?.message || 'La carpeta de workspace elegida no está permitida.');
+        return;
+      }
       addLog(`Identity: Onboarding completed for owner ${username}.`);
       try {
         const status = await window.alphaAPI.voiceIdentityStatus?.(username);
@@ -1174,16 +1381,236 @@ export default function AlphaStandalonePage() {
   };
 
   // Enviar mensaje (soporta texto manual o envío automático por voz)
+  const updateConsentsNormalized = (nextInput: UserConsents) => {
+    setUserConsents(nextInput);
+    window.alphaAPI?.saveConfig?.({ userConsents: nextInput }).catch(() => {});
+  };
+
+  const toggleUserConsentKey = async (key: keyof UserConsents, explicitVal?: boolean) => {
+    const current =
+      key === 'screenCapture' ||
+      key === 'errorTelemetry' ||
+      key === 'audioCloudTransmission' ||
+      key === 'audioSampleStorage'
+        ? userConsents[key] !== false
+        : Boolean(userConsents[key]);
+    const targetVal = explicitVal !== undefined ? explicitVal : !current;
+    const next: UserConsents = {
+      ...userConsents,
+      [key]: targetVal
+    };
+    if (key === 'audioCloudTransmission') {
+      next.cloudFallback = targetVal;
+      setSttPrefs((prev) => ({ ...prev, allowCloudFallback: targetVal }));
+      await window.alphaAPI?.voiceSttUpdatePreferences?.({ allowCloudFallback: targetVal }).catch(() => {});
+    } else if (key === 'cloudFallback') {
+      next.audioCloudTransmission = targetVal;
+      setSttPrefs((prev) => ({ ...prev, allowCloudFallback: targetVal }));
+      await window.alphaAPI?.voiceSttUpdatePreferences?.({ allowCloudFallback: targetVal }).catch(() => {});
+    }
+    if (key === 'continuousListening') {
+      next.ambientListening = targetVal;
+      if (!targetVal) {
+        setContinuousVoiceLoop(false);
+        shouldRearmMicRef.current = false;
+        voiceManager.stopListening();
+        voiceManager.stopWakeWordMonitor();
+      }
+    } else if (key === 'ambientListening') {
+      next.continuousListening = targetVal;
+    }
+    if (key === 'voiceCapture' && !targetVal) {
+      setContinuousVoiceLoop(false);
+      shouldRearmMicRef.current = false;
+      voiceManager.stopListening();
+      voiceManager.stopWakeWordMonitor();
+    }
+    updateConsentsNormalized(next);
+  };
+
+  const toggleContinuousVoiceSafe = (forceState?: boolean) => {
+    if (emergencyState?.frozen) {
+      setShowEmergencyModal(true);
+      return;
+    }
+    if (userConsents.voiceCapture === false) {
+      setVoiceError('Activa primero "Captura de Micrófono" en Privacidad para usar la escucha continua.');
+      return;
+    }
+    const next = forceState !== undefined ? forceState : !continuousVoiceLoop;
+    setContinuousVoiceLoop(next);
+    if (next) {
+      if (!userConsents.continuousListening) {
+        updateConsentsNormalized({
+          ...userConsents,
+          continuousListening: true,
+          ambientListening: true
+        });
+      }
+    } else {
+      shouldRearmMicRef.current = false;
+    }
+  };
+
+  const stopAllContinuousListening = (revokePersistent: boolean) => {
+    setContinuousVoiceLoop(false);
+    shouldRearmMicRef.current = false;
+    voiceManager.stopListening();
+    voiceManager.stopSpeaking();
+    voiceManager.stopWakeWordMonitor();
+    if (revokePersistent) {
+      updateConsentsNormalized({
+        ...userConsents,
+        continuousListening: false,
+        ambientListening: false
+      });
+    }
+    addLog(revokePersistent ? 'Privacidad: Escucha continua detenida y consentimiento desactivado.' : 'Voz: Escucha continua pausada.');
+  };
+
+  const mergeAuthorizedAttachments = (
+    res: { files?: IAuthorizedAttachmentInfo[]; rejected?: Array<{ path: string; reason: string }> } | undefined
+  ) => {
+    if (!res) return;
+    if (Array.isArray(res.files) && res.files.length > 0) {
+      setAttachedDocuments((prev) => {
+        const next = [...prev];
+        for (const f of res.files || []) {
+          if (!next.some((x) => x.canonicalPath === f.canonicalPath)) {
+            next.push(f);
+          }
+        }
+        return next;
+      });
+      setAttachmentFeedback('');
+      addLog(`Documentos: ${res.files.length} archivo(s) adjuntado(s) y autorizado(s) para lectura puntual.`);
+    }
+    if (Array.isArray(res.rejected) && res.rejected.length > 0) {
+      setAttachmentFeedback(res.rejected.map((r) => r.reason).join(' · '));
+      addLog(`Seguridad Documentos: Archivo rechazado (${res.rejected[0]?.reason})`);
+    }
+  };
+
+  const handleAttachFilesViaDialog = async () => {
+    if (!window.alphaAPI?.selectFile) return;
+    const res = await window.alphaAPI.selectFile({ multiple: true });
+    mergeAuthorizedAttachments(res);
+  };
+
+  const handleDropFilesOnChat = async (fileList: FileList | null | undefined) => {
+    if (!fileList || fileList.length === 0 || !window.alphaAPI?.authorizeDroppedFiles) return;
+    const rawPaths: string[] = [];
+    for (let i = 0; i < fileList.length; i++) {
+      const f = fileList.item(i);
+      if (!f) continue;
+      const p = window.alphaAPI?.getDroppedFilePath?.(f) || (f as any).path || '';
+      if (typeof p === 'string' && p.trim()) {
+        rawPaths.push(p.trim());
+      }
+    }
+    if (rawPaths.length === 0) {
+      setAttachmentFeedback('No se pudo obtener la ruta local del archivo soltado. Usa el botón de clip para seleccionarlo.');
+      return;
+    }
+    const res = await window.alphaAPI.authorizeDroppedFiles(rawPaths);
+    mergeAuthorizedAttachments(res);
+  };
+
+  const loadPrivacyAndMemories = async (searchText?: string) => {
+    setMemoryLoading(true);
+    try {
+      const [mems, um, st] = await Promise.all([
+        window.alphaAPI?.memoryList?.({ workspaceId: workspaceDir, query: searchText !== undefined ? searchText : memorySearchQuery }) || Promise.resolve([]),
+        window.alphaAPI?.userModelGet?.() || Promise.resolve(null),
+        window.alphaAPI?.securityEmergencyStatus?.() || Promise.resolve(null)
+      ]);
+      if (Array.isArray(mems)) setMemoryItems(mems);
+      if (um) setUserModelProfile(um);
+      if (st) setEmergencyState(st);
+    } finally {
+      setMemoryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'privacy' && typeof window !== 'undefined' && window.alphaAPI) {
+      void loadPrivacyAndMemories();
+    }
+  }, [activeTab]);
+
+  const handleActivateEmergencyFreeze = async () => {
+    if (!window.alphaAPI?.securityEmergencyFreeze || isFreezingEmergency) return;
+    setIsFreezingEmergency(true);
+    try {
+      const st = await window.alphaAPI.securityEmergencyFreeze({
+        reason: 'Modo de Emergencia activado manualmente por el usuario.'
+      });
+      setEmergencyState(st);
+      setContinuousVoiceLoop(false);
+      shouldRearmMicRef.current = false;
+      voiceManager.stopSpeaking();
+      voiceManager.stopListening();
+      voiceManager.stopWakeWordMonitor();
+      setIsTyping(false);
+      isSendingRef.current = false;
+      setAlphaState('security');
+      setShowEmergencyModal(true);
+      addLog('Seguridad: MODO DE EMERGENCIA ACTIVADO (herramientas y procesos detenidos).');
+    } finally {
+      setIsFreezingEmergency(false);
+    }
+  };
+
+  const handleUnfreezeEmergency = async () => {
+    if (!window.alphaAPI?.securityEmergencyUnfreeze) return;
+    const st = await window.alphaAPI.securityEmergencyUnfreeze();
+    setEmergencyState(st);
+    setAlphaState('normal');
+    addLog('Seguridad: Bloqueo de emergencia desactivado por el usuario.');
+  };
+
+  const handlePickProfileAvatar = async () => {
+    if (!window.alphaAPI?.selectProfileAvatar) return;
+    const res = await window.alphaAPI.selectProfileAvatar();
+    if (!res?.canceled && res?.dataUrl) {
+      setProfileAvatarDataUrl(res.dataUrl);
+      setProfileSavedNotice('Foto de perfil guardada.');
+      setTimeout(() => setProfileSavedNotice(''), 2500);
+    } else if (res?.error) {
+      setProfileSavedNotice(res.error);
+    }
+  };
+
+  const handleRemoveProfileAvatar = async () => {
+    setProfileAvatarDataUrl('');
+    await window.alphaAPI?.saveConfig?.({ profileAvatarDataUrl: '' }).catch(() => {});
+    setProfileSavedNotice('Foto de perfil eliminada.');
+    setTimeout(() => setProfileSavedNotice(''), 2500);
+  };
+
   const handleSendMessage = async (overrideText?: string) => {
+    if (emergencyState?.frozen) {
+      setShowEmergencyModal(true);
+      return;
+    }
     const textToSend = (overrideText !== undefined ? overrideText : inputMessage).trim();
-    if (!textToSend || isSendingRef.current) return;
+    if ((!textToSend && attachedDocuments.length === 0) || isSendingRef.current) return;
+
+    const docsSnapshot = [...attachedDocuments];
+    const effectivePrompt =
+      docsSnapshot.length > 0
+        ? `[Documentos adjuntados por el usuario para esta consulta:\n${docsSnapshot
+            .map((d) => `- ${d.name} -> ${d.canonicalPath}`)
+            .join('\n')}\n]\n\n${textToSend || 'Analiza los documentos adjuntados.'}`
+        : textToSend;
 
     isSendingRef.current = true;
     streamingTextRef.current = '';
     const userMsg: Message = {
       role: 'user',
-      content: textToSend,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      content: textToSend || `Documentos adjuntados (${docsSnapshot.length})`,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      ...(docsSnapshot.length > 0 ? { attachedDocs: docsSnapshot } : {})
     };
 
     const currentHistory = messagesRef.current.map(m => ({
@@ -1199,6 +1626,9 @@ export default function AlphaStandalonePage() {
     if (overrideText === undefined) {
       setInputMessage('');
     }
+    if (docsSnapshot.length > 0) {
+      setAttachedDocuments([]);
+    }
     setIsTyping(true);
     setAlphaState('thinking');
     addLog(`Cognitive: Processing user prompt (E2E stream)...`);
@@ -1207,7 +1637,7 @@ export default function AlphaStandalonePage() {
       if (window.alphaAPI) {
         const requestId = `req_${Date.now()}`;
         activeRequestIdRef.current = requestId;
-        window.alphaAPI.alphaCoreChatStream(requestId, userMsg.content, currentHistory, workspaceDir);
+        window.alphaAPI.alphaCoreChatStream(requestId, effectivePrompt, currentHistory, workspaceDir);
       } else {
         // Fallback simulación navegador
         setTimeout(() => {
@@ -1265,35 +1695,74 @@ export default function AlphaStandalonePage() {
 
   // Guardar cambios en configuración
   const handleSaveSettings = async (updatedFields: Partial<AppConfig>) => {
-    const nextConfig = { ...config, ...updatedFields };
+    const cleanPatch: Partial<AppConfig> = { ...updatedFields };
+    if (cleanPatch.apiKey !== undefined) {
+      const trimmed = String(cleanPatch.apiKey || '').trim();
+      if (!trimmed || trimmed.includes('••••')) {
+        delete cleanPatch.apiKey;
+      } else {
+        cleanPatch.apiKey = trimmed;
+      }
+    }
+    if (cleanPatch.cloudGatewayToken !== undefined) {
+      const trimmed = String(cleanPatch.cloudGatewayToken || '').trim();
+      if (!trimmed || trimmed.includes('••••')) {
+        delete cleanPatch.cloudGatewayToken;
+      } else {
+        cleanPatch.cloudGatewayToken = trimmed;
+      }
+    }
+
+    const nextConfig = { ...config, ...cleanPatch };
     setConfig(nextConfig);
 
     if (window.alphaAPI) {
-      await window.alphaAPI.saveConfig({
-        ...updatedFields,
-        developerMode: isDeveloperMode,
-        soundEnabled
-      });
+      try {
+        const savedCfg = await window.alphaAPI.saveConfig({
+          ...cleanPatch,
+          developerMode: isDeveloperMode,
+          soundEnabled
+        });
+        if (savedCfg) {
+          setConfig(savedCfg);
+          if (savedCfg.workspaceDir) setWorkspaceDir(savedCfg.workspaceDir);
+          setApiKeyConfigured(Boolean(savedCfg.apiKeyConfigured));
+          setApiKeyPreview(savedCfg.apiKeyPreview || '');
+          setCloudGatewayTokenConfigured(Boolean(savedCfg.cloudGatewayTokenConfigured));
+          setCloudGatewayTokenPreview(savedCfg.cloudGatewayTokenPreview || '');
+          if (savedCfg.vaultStatus) setVaultStatus(savedCfg.vaultStatus);
+          if (cleanPatch.apiKey) setApiKey('');
+          if (cleanPatch.cloudGatewayToken) setCloudGatewayToken('');
+        }
+      } catch (err: any) {
+        addLog(`Seguridad: No se pudo guardar la configuración — ${err?.message || 'error'}`);
+        window.alert(err?.message || 'No se pudo guardar el ajuste solicitado.');
+        setWorkspaceDir(config.workspaceDir || '');
+      }
     }
   };
 
   const handleTestCloudGateway = async (persistFirst = false) => {
     const cleanUrl = cloudGatewayUrl.trim().replace(/\/+$/, '');
     const cleanToken = cloudGatewayToken.trim();
+    const hasNewToken = Boolean(cleanToken && !cleanToken.includes('••••'));
     if (persistFirst) {
       await handleSaveSettings({
         aiProvider: 'alpha-cloud',
         cloudGatewayUrl: cleanUrl,
-        cloudGatewayToken: cleanToken
+        ...(hasNewToken ? { cloudGatewayToken: cleanToken } : {})
       });
     }
     if (!window.alphaAPI?.cloudGatewayTest) return;
     setIsTestingCloudGateway(true);
     setCloudGatewayStatus('');
     try {
-      const res = await window.alphaAPI.cloudGatewayTest(cleanUrl, cleanToken);
+      const res = await window.alphaAPI.cloudGatewayTest(cleanUrl, hasNewToken ? cleanToken : '');
       if (res.ok && res.valid) {
-        setCloudGatewayStatus(`✅ Conectado · Cuota hoy restante: ${res.remainingToday ?? '?'} / ${res.dailyLimit ?? '?'}`);
+        setCloudPlanStatus(res);
+        setCloudGatewayStatus(
+          `✅ ${res.planName || 'Conectado'} · Consultas hoy: ${res.unlimited ? 'Ilimitadas' : `${res.remainingToday ?? '?'}/${res.dailyLimit ?? '?'}`}`
+        );
       } else {
         setCloudGatewayStatus(`⚠️ ${res.error || 'No se pudo validar el token.'}`);
       }
@@ -1437,6 +1906,8 @@ export default function AlphaStandalonePage() {
       setGoogleState((prev) => ({
         ...prev,
         gatewayOAuthReady: Boolean(res.gatewayOAuthReady),
+        gatewaySupportsOAuth: Boolean(res.gatewaySupportsOAuth),
+        hasGatewayToken: Boolean(res.hasGatewayToken),
         authMode: res.authMode || prev.authMode,
         oauthConfigured: Boolean(res.oauthConfigured),
         clientId: res.clientId || prev.clientId,
@@ -1590,6 +2061,8 @@ export default function AlphaStandalonePage() {
         setGoogleState((prev) => ({
           ...prev,
           gatewayOAuthReady: Boolean(res.gatewayOAuthReady),
+          gatewaySupportsOAuth: Boolean(res.gatewaySupportsOAuth),
+          hasGatewayToken: Boolean(res.hasGatewayToken),
           authMode: res.authMode || prev.authMode,
           oauthConfigured: Boolean(res.oauthConfigured),
           clientId: res.clientId || prev.clientId,
@@ -1992,7 +2465,15 @@ export default function AlphaStandalonePage() {
           setAuthGateStatus((prev: any) => ({ ...(prev || {}), initialized: true, isAuthenticated: true, account }));
           if (account?.username) setUsername(account.username);
           window.alphaAPI?.getConfig?.().then((freshCfg) => {
-            if (freshCfg?.cloudGatewayToken) setCloudGatewayToken(freshCfg.cloudGatewayToken);
+            if (freshCfg) {
+              setCloudGatewayToken('');
+              setCloudGatewayTokenConfigured(Boolean(freshCfg.cloudGatewayTokenConfigured));
+              setCloudGatewayTokenPreview(freshCfg.cloudGatewayTokenPreview || '');
+              setApiKey('');
+              setApiKeyConfigured(Boolean(freshCfg.apiKeyConfigured));
+              setApiKeyPreview(freshCfg.apiKeyPreview || '');
+              if (freshCfg.vaultStatus) setVaultStatus(freshCfg.vaultStatus);
+            }
             if (freshCfg?.aiProvider) setAiProvider(freshCfg.aiProvider);
           }).catch(() => {});
         }}
@@ -2008,32 +2489,44 @@ export default function AlphaStandalonePage() {
         <div className="absolute top-[20%] left-[25%] w-[400px] h-[400px] bg-blue-700/10 rounded-full blur-[100px] pointer-events-none" />
         <div className="absolute bottom-[20%] right-[25%] w-[400px] h-[400px] bg-purple-700/10 rounded-full blur-[100px] pointer-events-none" />
 
-        <div className="w-[550px] bg-[#090911]/85 backdrop-blur-xl border border-white/5 rounded-2xl p-8 shadow-2xl relative z-10">
-          <div className="flex flex-col items-center mb-6">
+        <div className="w-[540px] max-w-[94vw] max-h-[92vh] overflow-y-auto bg-[#090911]/88 backdrop-blur-xl border border-white/10 rounded-2xl p-7 shadow-2xl relative z-10">
+          <div className="flex flex-col items-center mb-6 text-center">
             <AlphaLogo
               sizeClass="w-20 h-20"
-              className="mb-4 shadow-[0_0_26px_rgba(96,165,250,0.3)] ring-1 ring-purple-500/35"
+              className="mb-3.5 shadow-[0_0_26px_rgba(96,165,250,0.3)] ring-1 ring-purple-500/35"
             />
-            <h1 className="text-lg font-bold uppercase tracking-[0.25em] text-white">Asistente de Configuración</h1>
-            <p className="text-xs text-gray-500 tracking-wide mt-1">Configure los parámetros base del Runtime de Alpha</p>
+            <h1 className="text-lg font-bold uppercase tracking-[0.22em] text-white">Bienvenido a Alpha</h1>
+            <p className="text-xs text-gray-400 tracking-wide mt-1">
+              Ajusta lo básico en unos segundos para empezar a trabajar juntos
+            </p>
           </div>
 
           <div className="space-y-4">
-            {/* Nombre del Propietario */}
+            {/* Nombre del usuario */}
             <div>
-              <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Nombre de Usuario (Propietario)</label>
-              <input 
-                type="text" 
+              <label className="block text-[11px] font-medium text-gray-300 mb-1.5">
+                ¿Cómo quieres que te llame Alpha?
+              </label>
+              <input
+                type="text"
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-500/50 transition-colors"
-                placeholder="ej. Alberto"
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  if (onboardingError) setOnboardingError('');
+                }}
+                className="w-full bg-white/5 border border-white/10 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-purple-500/60 transition-colors"
+                placeholder="Tu nombre o apodo (ej. Alberto)"
               />
+              {authGateStatus?.account?.username && (
+                <p className="text-[10px] text-gray-400 mt-1">
+                  Detectado de tu cuenta activa (<span className="text-purple-300">{authGateStatus.account.username}</span>) · Puedes cambiarlo si prefieres otro nombre.
+                </p>
+              )}
             </div>
 
             {/* Idioma */}
             <div>
-              <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Idioma del Sistema</label>
+              <label className="block text-[11px] font-medium text-gray-300 mb-1.5">Idioma principal</label>
               <AlphaSelect
                 value={language}
                 onChange={(val) => setLanguage(val)}
@@ -2044,150 +2537,243 @@ export default function AlphaStandalonePage() {
               />
             </div>
 
-            {/* Selector de modo Local vs Cloud */}
+            {/* Carpeta principal de trabajo */}
             <div>
-              <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Modo de Inferencia IA</label>
-              <div className="grid grid-cols-2 gap-2 mt-1">
-                <button
-                  onClick={() => { setOperatingMode('cloud'); if (aiProvider === 'local') setAiProvider('alpha-cloud'); }}
-                  className={`flex items-center justify-center gap-2 p-2 rounded-lg border text-xs font-medium tracking-wide transition-colors ${operatingMode === 'cloud' ? 'bg-purple-600/20 border-purple-500 text-purple-200' : 'bg-white/5 border-white/10 text-gray-400 hover:bg-white/10'}`}
-                >
-                  <Globe className="w-3.5 h-3.5" />
-                  Cloud (Alpha / Remoto)
-                </button>
-                <button
-                  onClick={() => { setOperatingMode('local'); setAiProvider('local'); }}
-                  className={`flex items-center justify-center gap-2 p-2 rounded-lg border text-xs font-medium tracking-wide transition-colors ${operatingMode === 'local' ? 'bg-purple-600/20 border-purple-500 text-purple-200' : 'bg-white/5 border-white/10 text-gray-400 hover:bg-white/10'}`}
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  Local (Ollama / offline)
-                </button>
-              </div>
-            </div>
-
-            {operatingMode === 'cloud' ? (
-              <>
-                {/* Proveedor de IA Cloud */}
-                <div>
-                  <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Proveedor</label>
-                  <AlphaSelect
-                    value={aiProvider}
-                    onChange={(val) => setAiProvider(val)}
-                    options={[
-                      { value: 'alpha-cloud', label: 'Alpha Cloud Gateway (Sin API Key propia)' },
-                      { value: 'gemini', label: 'Google Gemini (API Key propia)' },
-                      { value: 'openai', label: 'OpenAI (GPT Models)' },
-                      { value: 'claude', label: 'Anthropic Claude' }
-                    ]}
-                  />
-                </div>
-
-                {aiProvider === 'alpha-cloud' ? (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">URL del Gateway Alpha Cloud</label>
-                      <input
-                        type="text"
-                        value={cloudGatewayUrl}
-                        onChange={(e) => setCloudGatewayUrl(e.target.value)}
-                        className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-purple-500/50 transition-colors font-mono"
-                        placeholder="https://alpha-cloud-gateway.tu-subdominio.workers.dev"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Token de Acceso Alpha</label>
-                      <div className="flex gap-2">
-                        <input
-                          type="password"
-                          value={cloudGatewayToken}
-                          onChange={(e) => setCloudGatewayToken(e.target.value)}
-                          className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-purple-500/50 transition-colors font-mono"
-                          placeholder="ALPHA-AMIGO-01"
-                        />
-                        <button
-                          type="button"
-                          disabled={isTestingCloudGateway}
-                          onClick={() => handleTestCloudGateway(false)}
-                          className="px-3 py-2 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-500/40 text-[10px] font-mono font-bold uppercase text-purple-200 disabled:opacity-50"
-                        >
-                          {isTestingCloudGateway ? 'Probando...' : 'Probar'}
-                        </button>
-                      </div>
-                      {cloudGatewayToken && (
-                        <p className="text-[10px] font-mono text-emerald-300 mt-1">
-                          Token Alpha Cloud ya vinculado tras activar tu cuenta. Pulsa Probar si quieres comprobarlo.
-                        </p>
-                      )}
-                      {cloudGatewayStatus && (
-                        <p className="text-[10px] font-mono text-gray-300 mt-1.5">{cloudGatewayStatus}</p>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div>
-                    <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">API Key</label>
-                    <input 
-                      type="password" 
-                      value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
-                      className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-500/50 transition-colors font-mono"
-                      placeholder="Introduzca su API Key secreta"
-                    />
-                  </div>
-                )}
-              </>
-            ) : (
-              <>
-                {/* Endpoint Ollama */}
-                <div>
-                  <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Endpoint de la API Local</label>
-                  <input 
-                    type="text" 
-                    value={localAiEndpoint}
-                    onChange={(e) => setLocalAiEndpoint(e.target.value)}
-                    className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-500/50 transition-colors"
-                  />
-                </div>
-
-                {/* Nombre de modelo Ollama */}
-                <div>
-                  <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Nombre del Modelo</label>
-                  <input 
-                    type="text" 
-                    value={localModelName}
-                    onChange={(e) => setLocalModelName(e.target.value)}
-                    className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-500/50 transition-colors"
-                    placeholder="ej. llama3 o mistral"
-                  />
-                </div>
-              </>
-            )}
-
-            {/* Workspace Directorio */}
-            <div>
-              <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Directorio Principal del Proyecto</label>
+              <label className="block text-[11px] font-medium text-gray-300 mb-1.5">
+                Tu carpeta de trabajo principal
+              </label>
               <div className="flex gap-2">
-                <input 
-                  type="text" 
+                <input
+                  type="text"
                   value={workspaceDir}
                   onChange={(e) => setWorkspaceDir(e.target.value)}
-                  className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-500/50 transition-colors"
+                  className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3.5 py-2 text-xs text-white focus:outline-none focus:border-purple-500/60 transition-colors font-mono"
+                  placeholder="Carpeta donde Alpha leerá y guardará tus archivos"
                 />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const picked = await window.alphaAPI?.selectDirectory?.({
+                      defaultPath: workspaceDir,
+                      title: 'Elige tu carpeta de trabajo para Alpha'
+                    });
+                    if (picked) setWorkspaceDir(picked);
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-blue-400" />
+                  Elegir carpeta...
+                </button>
               </div>
+              <p className="text-[10px] text-gray-500 mt-1">
+                Es el espacio donde Alpha podrá abrir o guardar documentos (Word, Excel, PDF y archivos).
+              </p>
             </div>
+
+            {/* Estado simple de conexión IA */}
+            {aiProvider === 'alpha-cloud' && (cloudGatewayTokenConfigured || (cloudGatewayToken.trim() && !cloudGatewayToken.includes('••••'))) ? (
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
+                <div className="flex items-center gap-2.5">
+                  <CheckCircle className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+                  <div>
+                    <p className="text-xs font-semibold text-emerald-200">Conexión Alpha Cloud lista</p>
+                    <p className="text-[10px] text-emerald-300/75">
+                      Token vinculado{cloudGatewayTokenPreview ? ` (${cloudGatewayTokenPreview})` : ''}. No necesitas configurar claves extra.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : aiProvider === 'alpha-cloud' ? (
+              <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10 space-y-2">
+                <label className="block text-[11px] font-medium text-gray-300">
+                  Clave o token de acceso Alpha
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={cloudGatewayToken}
+                    onChange={(e) => setCloudGatewayToken(e.target.value)}
+                    className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-purple-500/50 transition-colors font-mono"
+                    placeholder="Pega aquí tu token ALPHA-..."
+                  />
+                  <button
+                    type="button"
+                    disabled={isTestingCloudGateway}
+                    onClick={() => handleTestCloudGateway(false)}
+                    className="px-3 py-2 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-500/40 text-xs font-medium text-purple-200 disabled:opacity-50"
+                  >
+                    {isTestingCloudGateway ? 'Probando...' : 'Probar'}
+                  </button>
+                </div>
+                {cloudGatewayStatus && (
+                  <p className="text-[10px] font-mono text-gray-300">{cloudGatewayStatus}</p>
+                )}
+              </div>
+            ) : null}
+
+            {/* Desplegable discreto para usuarios técnicos / desarrolladores */}
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowOnboardingAdvanced((prev) => !prev)}
+                className="text-[11px] text-gray-400 hover:text-gray-200 flex items-center gap-1.5 transition-colors"
+              >
+                <Settings className="w-3.5 h-3.5 text-purple-400" />
+                {showOnboardingAdvanced
+                  ? 'Ocultar configuración avanzada (IA local / API Key propia)'
+                  : 'Configuración avanzada (IA local con Ollama, otra API Key o servidor)'}
+              </button>
+
+              {showOnboardingAdvanced && (
+                <div className="mt-3 p-3.5 rounded-xl bg-black/35 border border-white/10 space-y-3">
+                  <div>
+                    <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Modo de IA</label>
+                    <div className="grid grid-cols-2 gap-2 mt-1">
+                      <button
+                        type="button"
+                        onClick={() => { setOperatingMode('cloud'); if (aiProvider === 'local') setAiProvider('alpha-cloud'); }}
+                        className={`flex items-center justify-center gap-2 p-2 rounded-lg border text-xs font-medium transition-colors ${operatingMode === 'cloud' ? 'bg-purple-600/20 border-purple-500 text-purple-200' : 'bg-white/5 border-white/10 text-gray-400 hover:bg-white/10'}`}
+                      >
+                        <Globe className="w-3.5 h-3.5" />
+                        Cloud (Alpha / Remoto)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setOperatingMode('local'); setAiProvider('local'); }}
+                        className={`flex items-center justify-center gap-2 p-2 rounded-lg border text-xs font-medium transition-colors ${operatingMode === 'local' ? 'bg-purple-600/20 border-purple-500 text-purple-200' : 'bg-white/5 border-white/10 text-gray-400 hover:bg-white/10'}`}
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        Local (Ollama / offline)
+                      </button>
+                    </div>
+                  </div>
+
+                  {operatingMode === 'cloud' ? (
+                    <>
+                      <div>
+                        <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Proveedor</label>
+                        <AlphaSelect
+                          value={aiProvider}
+                          onChange={(val) => setAiProvider(val)}
+                          options={[
+                            { value: 'alpha-cloud', label: 'Alpha Cloud Gateway (Recomendado)' },
+                            { value: 'gemini', label: 'Google Gemini (API Key propia)' },
+                            { value: 'openai', label: 'OpenAI (GPT Models)' },
+                            { value: 'claude', label: 'Anthropic Claude' }
+                          ]}
+                        />
+                      </div>
+
+                      {aiProvider === 'alpha-cloud' ? (
+                        <div className="space-y-2.5">
+                          <div>
+                            <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">URL del Servidor Alpha Cloud</label>
+                            <input
+                              type="text"
+                              value={cloudGatewayUrl}
+                              onChange={(e) => setCloudGatewayUrl(e.target.value)}
+                              className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-purple-500/50 transition-colors font-mono"
+                              placeholder="https://alpha-cloud-gateway.tu-subdominio.workers.dev"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Token de Acceso</label>
+                            <div className="flex gap-2">
+                              <input
+                                type="password"
+                                value={cloudGatewayToken}
+                                onChange={(e) => setCloudGatewayToken(e.target.value)}
+                                className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-purple-500/50 transition-colors font-mono"
+                                placeholder={
+                                  cloudGatewayTokenConfigured
+                                    ? `Configurado (${cloudGatewayTokenPreview || '••••'}) — vacío para mantener`
+                                    : 'ALPHA-...'
+                                }
+                              />
+                              <button
+                                type="button"
+                                disabled={isTestingCloudGateway}
+                                onClick={() => handleTestCloudGateway(false)}
+                                className="px-3 py-2 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-500/40 text-[10px] font-mono font-bold uppercase text-purple-200 disabled:opacity-50"
+                              >
+                                {isTestingCloudGateway ? 'Probando...' : 'Probar'}
+                              </button>
+                            </div>
+                            {cloudGatewayStatus && (
+                              <p className="text-[10px] font-mono text-gray-300 mt-1">{cloudGatewayStatus}</p>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div>
+                          <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">API Key propia</label>
+                          <input
+                            type="password"
+                            value={apiKey}
+                            onChange={(e) => setApiKey(e.target.value)}
+                            className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-purple-500/50 transition-colors font-mono"
+                            placeholder={
+                              apiKeyConfigured
+                                ? `Configurada (${apiKeyPreview || '••••'}) — deja vacío para mantenerla`
+                                : 'Introduzca su API Key secreta'
+                            }
+                          />
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Endpoint Local</label>
+                        <input
+                          type="text"
+                          value={localAiEndpoint}
+                          onChange={(e) => setLocalAiEndpoint(e.target.value)}
+                          className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-purple-500/50 transition-colors font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-mono tracking-wider uppercase text-gray-400 mb-1">Nombre del Modelo</label>
+                        <input
+                          type="text"
+                          value={localModelName}
+                          onChange={(e) => setLocalModelName(e.target.value)}
+                          className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-purple-500/50 transition-colors"
+                          placeholder="ej. llama3 o mistral"
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {onboardingError && (
+              <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+                {onboardingError}
+              </p>
+            )}
           </div>
 
           <button
             onClick={handleFinishOnboarding}
             className="w-full mt-6 bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 active:scale-[0.98] text-white py-2.5 rounded-lg text-xs font-semibold tracking-widest uppercase transition-all flex items-center justify-center gap-2 shadow-lg shadow-purple-500/10"
           >
-            Finalizar e Iniciar Alpha
+            Empezar a usar Alpha
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
       </div>
     );
   }
+
+  const uiPlan = resolveUiPlanSummary({
+    cloudPlanStatus,
+    authGateStatus,
+    creatorAuthority,
+    cloudAdminVerified,
+    aiProvider
+  });
 
   return (
     <div id="alpha-desktop-root" className="flex w-full h-screen bg-[#05050a] text-[#f5f5f0] font-sans antialiased overflow-hidden relative">
@@ -2221,6 +2807,7 @@ export default function AlphaStandalonePage() {
               { id: 'planner', label: 'Planificador', icon: Layers },
               { id: 'agents', label: 'Agentes', icon: Brain },
               { id: 'marketplace', label: 'Marketplace', icon: Globe },
+              { id: 'privacy', label: 'Privacidad', icon: Lock },
               { id: 'settings', label: 'Configuración', icon: Settings },
             ] as const
           ).map((item) => {
@@ -2262,15 +2849,55 @@ export default function AlphaStandalonePage() {
         </nav>
 
         {/* User profile & Background status */}
-        <div className="p-4 border-t border-white/5 space-y-4">
-          <div className="flex items-center gap-3 p-2.5 rounded-xl bg-white/[0.02] border border-white/5">
-            <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-purple-600 to-blue-500 flex items-center justify-center border border-purple-400/40 text-xs font-bold text-white shadow-[0_0_8px_rgba(168,85,247,0.3)]">
-              {username.substring(0, 2).toUpperCase()}
+        <div className="p-4 border-t border-white/5 space-y-3">
+          <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/5 space-y-2">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => void handlePickProfileAvatar()}
+                title="Pulsa para elegir o cambiar tu foto de perfil"
+                className="relative w-10 h-10 rounded-full bg-gradient-to-tr from-purple-600 to-blue-500 flex items-center justify-center border border-purple-400/40 text-xs font-bold text-white shadow-[0_0_8px_rgba(168,85,247,0.3)] shrink-0 overflow-hidden group cursor-pointer"
+              >
+                {profileAvatarDataUrl ? (
+                  <img src={profileAvatarDataUrl} alt={username || 'Avatar'} className="w-full h-full object-cover" />
+                ) : (
+                  <span>{(username || 'AL').substring(0, 2).toUpperCase()}</span>
+                )}
+                <span className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                  <Edit2 className="w-3.5 h-3.5 text-white" />
+                </span>
+              </button>
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-bold text-white truncate font-mono">{username || 'Usuario'}</p>
+                <p className={`text-[9px] font-semibold uppercase tracking-widest mt-0.5 ${uiPlan.isOwnerCore ? 'text-amber-300' : 'text-purple-400'}`}>
+                  {uiPlan.roleLabel}
+                </p>
+              </div>
             </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-xs font-bold text-white truncate font-mono">{username}</p>
-              <p className="text-[9px] font-semibold text-purple-400 uppercase tracking-widest mt-0.5">Propietario</p>
-            </div>
+
+            {/* Tu plan directamente debajo de tu nombre de usuario */}
+            <button
+              type="button"
+              onClick={() => {
+                setHelpInitialTopic(uiPlan.topicId);
+                setShowHelpModal(true);
+              }}
+              title="Pulsa para ver qué incluye tu plan y sus límites"
+              className={`w-full px-2.5 py-1.5 rounded-lg border text-left transition-all flex items-center justify-between gap-2 ${
+                uiPlan.isOwnerCore
+                  ? 'bg-amber-500/10 border-amber-400/35 text-amber-200 hover:bg-amber-500/20'
+                  : 'bg-purple-500/10 border-purple-500/25 text-purple-200 hover:bg-purple-500/20'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-[10px] font-bold flex items-center gap-1.5 truncate">
+                  {uiPlan.isOwnerCore ? <Crown className="w-3 h-3 text-amber-300 shrink-0" /> : <Layers className="w-3 h-3 text-purple-300 shrink-0" />}
+                  <span className="truncate">Plan: {uiPlan.planName}</span>
+                </div>
+                <div className="text-[9px] opacity-80 truncate mt-0.5">{uiPlan.quotaLine}</div>
+              </div>
+              <HelpCircle className="w-3 h-3 opacity-70 shrink-0" />
+            </button>
           </div>
 
           <div className="p-3 rounded-xl bg-gradient-to-b from-[#080812] to-[#040408] border border-white/5">
@@ -2536,11 +3163,61 @@ export default function AlphaStandalonePage() {
               {activeTab === 'planner' && 'Planificador de Tareas'}
               {activeTab === 'agents' && 'Gestor de Agentes'}
               {activeTab === 'marketplace' && 'Marketplace de Plugins'}
+              {activeTab === 'privacy' && 'Privacidad, Memoria y Emergencia'}
               {activeTab === 'settings' && 'Configuración del Sistema'}
             </h1>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap justify-end">
+            {(isListening || continuousVoiceLoop || (wakeWordEnabled && userConsents.continuousListening && !isOnboarding && !emergencyState?.frozen)) && (
+              <div className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 flex items-center gap-2 text-[10px] font-mono">
+                <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping" />
+                <span className="font-bold uppercase tracking-wider">
+                  {continuousVoiceLoop ? 'Escucha Continua' : isListening ? 'Micrófono Activo' : `Oye Alpha`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => stopAllContinuousListening(false)}
+                  title="Pausar escucha"
+                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white text-[9px] flex items-center gap-1"
+                >
+                  <Pause className="w-2.5 h-2.5" /> Pausar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stopAllContinuousListening(true)}
+                  title="Parar escucha continua y desactivar permiso persistente"
+                  className="px-1.5 py-0.5 rounded bg-rose-500/30 hover:bg-rose-500/50 text-white text-[9px] flex items-center gap-1"
+                >
+                  <Square className="w-2.5 h-2.5" /> Parar
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (emergencyState?.frozen) {
+                  setShowEmergencyModal(true);
+                } else {
+                  void handleActivateEmergencyFreeze();
+                }
+              }}
+              disabled={isFreezingEmergency}
+              title={
+                emergencyState?.frozen
+                  ? 'Modo de Emergencia activo (pulsa para revisar estado o desbloquear)'
+                  : 'Modo de Emergencia: congela herramientas, detiene subprocesos e intenta revocar el token de esta instalación'
+              }
+              className={`px-3 py-1.5 rounded-xl border text-[10px] font-mono font-bold uppercase tracking-wider transition-all flex items-center gap-1.5 ${
+                emergencyState?.frozen
+                  ? 'bg-rose-600/35 border-rose-400 text-white animate-pulse shadow-[0_0_16px_rgba(244,63,94,0.45)]'
+                  : 'bg-rose-500/10 border-rose-500/30 text-rose-300 hover:bg-rose-500/25 hover:text-white'
+              }`}
+            >
+              <ShieldAlert className="w-3.5 h-3.5" />
+              <span>{emergencyState?.frozen ? 'Bloqueo Activo' : isFreezingEmergency ? 'Bloqueando...' : 'Emergencia'}</span>
+            </button>
             {activeTab === 'chat' && (
               <>
                 <button
@@ -2762,11 +3439,7 @@ export default function AlphaStandalonePage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    const next = !continuousVoiceLoop;
-                    setContinuousVoiceLoop(next);
-                    if (!next) shouldRearmMicRef.current = false;
-                  }}
+                  onClick={() => toggleContinuousVoiceSafe()}
                   className={`px-3 py-2 rounded-xl text-[10px] font-mono uppercase font-bold border transition-all ${
                     continuousVoiceLoop
                       ? 'bg-purple-500/20 border-purple-500/40 text-purple-300'
@@ -2780,10 +3453,13 @@ export default function AlphaStandalonePage() {
                   onClick={() => {
                     const next = !wakeWordEnabled;
                     setWakeWordEnabled(next);
+                    if (next && !userConsents.continuousListening) {
+                      updateConsentsNormalized({ ...userConsents, continuousListening: true, ambientListening: true });
+                    }
                     handleSaveSettings({ wakeWordEnabled: next, wakeWord: wakeWordInput.trim() || 'oye alpha' });
                   }}
                   className={`px-3 py-2 rounded-xl text-[10px] font-mono uppercase font-bold border transition-all ${
-                    wakeWordEnabled
+                    wakeWordEnabled && userConsents.continuousListening
                       ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300'
                       : 'bg-white/[0.03] border-white/10 text-gray-500'
                   }`}
@@ -2796,13 +3472,29 @@ export default function AlphaStandalonePage() {
 
           {activeTab === 'chat' && !isJarvisMode && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 flex-grow h-full overflow-hidden">
-              {/* Chat Column */}
-              <div className={`${showWorkspacePanel ? 'lg:col-span-8' : 'lg:col-span-12'} flex flex-col justify-between h-full min-h-0 space-y-4`}>
+              {/* Chat Column (con zona Drag & Drop segura para documentos humanos) */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (!chatDragOver) setChatDragOver(true);
+                }}
+                onDragLeave={(e) => {
+                  if (e.currentTarget === e.target) setChatDragOver(false);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setChatDragOver(false);
+                  void handleDropFilesOnChat(e.dataTransfer?.files);
+                }}
+                className={`${showWorkspacePanel ? 'lg:col-span-8' : 'lg:col-span-12'} flex flex-col justify-between h-full min-h-0 space-y-4 rounded-2xl transition-all ${
+                  chatDragOver ? 'ring-2 ring-purple-500/60 bg-purple-500/[0.04] p-2' : ''
+                }`}
+              >
               {/* Greetings & Voice Orb Center (if chat is empty or short) */}
               {messages.length <= 2 && (
                 <div className="py-4 flex flex-col items-center text-center">
                   <h3 className="text-xl font-bold tracking-tight text-white">
-                    Hola, <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-purple-400 to-pink-500 font-mono">{username}</span>
+                    Hola, <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-purple-400 to-pink-500 font-mono">{username || 'amigo'}</span>
                   </h3>
                   <p className="text-xs text-gray-400 mt-1 font-medium">Estoy aquí para ayudarte a construir algo extraordinario.</p>
                   
@@ -2840,6 +3532,27 @@ export default function AlphaStandalonePage() {
                       <div className="w-full h-4 bg-[url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22100%22 height=%2220%22><path d=%22M0 10 Q25 20 50 10 T100 10%22 fill=%22none%22 stroke=%22%23a855f7%22 stroke-width=%221%22/></svg>')] opacity-40 animate-pulse" />
                     </div>
                   </div>
+
+                  {/* Quick Starter Prompts (B1) */}
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2 max-w-2xl">
+                    {[
+                      { label: 'Excel de gastos mensual', prompt: 'Créame un Excel mensual de gastos e ingresos organizado con totales reales.' },
+                      { label: 'Nueva carpeta de proyecto', prompt: 'Crea una carpeta nueva de proyecto en mi workspace y confirma su ruta.' },
+                      { label: 'Buscar documento en mi PC', prompt: 'Busca un documento en mis carpetas personales y muéstrame los resultados.' },
+                      { label: 'Apuntar reunión mañana', prompt: 'Apúntame una reunión mañana a las 17:00 en mi agenda.' }
+                    ].map((starter) => (
+                      <button
+                        key={starter.label}
+                        type="button"
+                        disabled={isTyping || Boolean(emergencyState?.frozen)}
+                        onClick={() => void handleSendMessage(starter.prompt)}
+                        className="px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-purple-500/15 border border-white/10 hover:border-purple-400/40 text-[11px] font-medium text-gray-300 hover:text-white transition-all flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Sparkles className="w-3 h-3 text-purple-400" />
+                        <span>{starter.label}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -2853,18 +3566,24 @@ export default function AlphaStandalonePage() {
                       className={`flex gap-3.5 max-w-[85%] ${isAlpha ? 'mr-auto' : 'ml-auto flex-row-reverse'}`}
                     >
                       {/* Avatar */}
-                      <div className={`w-8.5 h-8.5 rounded-full flex-shrink-0 flex items-center justify-center text-xs font-bold border ${
+                      <div className={`w-8.5 h-8.5 rounded-full flex-shrink-0 flex items-center justify-center text-xs font-bold border overflow-hidden ${
                         isAlpha
                           ? 'bg-gradient-to-tr from-purple-600/10 to-blue-500/10 border-purple-500/30 text-purple-400 shadow-[0_0_6px_rgba(168,85,247,0.2)]'
-                          : 'bg-[#0f0f1c] border-white/5 text-white'
+                          : 'bg-[#0f0f1c] border-white/10 text-white'
                       }`}>
-                        {isAlpha ? 'A' : username.substring(0, 2).toUpperCase()}
+                        {isAlpha ? (
+                          'A'
+                        ) : profileAvatarDataUrl ? (
+                          <img src={profileAvatarDataUrl} alt={username || 'Usuario'} className="w-full h-full object-cover" />
+                        ) : (
+                          (username || 'US').substring(0, 2).toUpperCase()
+                        )}
                       </div>
 
                       {/* Bubble content */}
                       <div className="space-y-1">
                         <div className={`text-[9px] font-bold tracking-wider uppercase font-mono px-1 flex items-center justify-between gap-2 ${isAlpha ? 'text-purple-400' : 'text-gray-400'}`}>
-                          <span>{isAlpha ? 'Alpha' : username} · {msg.timestamp}</span>
+                          <span>{isAlpha ? 'Alpha' : (username || 'Usuario')} · {msg.timestamp}</span>
                           {isAlpha && msg.content && (
                             <button
                               onClick={() => {
@@ -2888,6 +3607,21 @@ export default function AlphaStandalonePage() {
                             : 'bg-gradient-to-br from-purple-700/20 to-blue-700/20 border-purple-500/20 text-white font-medium'
                         }`}>
                           
+                          {!isAlpha && msg.attachedDocs && msg.attachedDocs.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 mb-2">
+                              {msg.attachedDocs.map((doc) => (
+                                <span
+                                  key={doc.canonicalPath}
+                                  className="px-2 py-0.5 rounded-lg bg-purple-500/20 border border-purple-400/30 text-[10px] font-mono text-purple-100 flex items-center gap-1"
+                                  title={doc.canonicalPath}
+                                >
+                                  <FileText className="w-3 h-3 text-purple-300" />
+                                  {doc.name}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
                           {/* Code Chunk Markdown simplificado */}
                           <div className="select-text selection:bg-purple-500/30">
                             {msg.content.split('```').map((chunk, chunkIdx) => {
@@ -2914,11 +3648,114 @@ export default function AlphaStandalonePage() {
                                 );
                               }
                               
-                              return <span key={chunkIdx} dangerouslySetInnerHTML={{
-                                __html: chunk.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-                              }} />;
+                              return <span key={chunkIdx}>{renderSafeInlineMarkdown(chunk)}</span>;
                             })}
                           </div>
+
+                          {isAlpha && msg.createdFiles && msg.createdFiles.length > 0 && (
+                            <div className="mt-3 space-y-2">
+                              {msg.createdFiles.map((fileItem, fIdx) => {
+                                const isFolder = fileItem.kind === 'folder';
+                                return (
+                                  <div
+                                    key={`${fileItem.filePath}_${fIdx}`}
+                                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/35 border border-white/10 text-[11px]"
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      {isFolder ? (
+                                        <FolderOpen className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                      ) : (
+                                        <FileText className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                                      )}
+                                      <span className="font-mono text-gray-200 truncate" title={fileItem.filePath}>
+                                        {fileItem.fileName}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-[9px] font-mono uppercase text-gray-400">
+                                        {fileItem.kind}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                      {!isFolder && (
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            const res = await window.alphaAPI?.openAuthorizedPath?.({
+                                              targetPath: fileItem.filePath,
+                                              revealFolder: false
+                                            });
+                                            if (res && !res.ok && res.error) {
+                                              setOpenFileFeedback(res.error);
+                                              addLog(`Archivo: ${res.error}`);
+                                            } else {
+                                              setOpenFileFeedback('');
+                                            }
+                                          }}
+                                          className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-[10px] font-mono text-cyan-200 transition-all"
+                                        >
+                                          Abrir archivo
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const res = await window.alphaAPI?.openAuthorizedPath?.({
+                                            targetPath: fileItem.filePath,
+                                            revealFolder: true
+                                          });
+                                          if (res && !res.ok && res.error) {
+                                            setOpenFileFeedback(res.error);
+                                            addLog(`Carpeta: ${res.error}`);
+                                          } else {
+                                            setOpenFileFeedback('');
+                                          }
+                                        }}
+                                        className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-[10px] font-mono text-gray-200 transition-all"
+                                      >
+                                        Abrir carpeta
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                              {openFileFeedback && (
+                                <p className="text-[10px] font-mono text-rose-300">{openFileFeedback}</p>
+                              )}
+                            </div>
+                          )}
+
+                          {isAlpha && msg.mediaAttachments && msg.mediaAttachments.length > 0 && (
+                            <div className="mt-3 space-y-2.5">
+                              {msg.mediaAttachments.map((media, mIdx) => (
+                                <div
+                                  key={`${media.outputPath || 'img'}_${mIdx}`}
+                                  className="rounded-xl overflow-hidden border border-purple-500/30 bg-[#05050a]"
+                                >
+                                  <img
+                                    src={`data:${media.mimeType || 'image/png'};base64,${media.base64}`}
+                                    alt={media.caption || 'Imagen generada por Alpha'}
+                                    className="w-full max-h-[360px] object-contain bg-black/50"
+                                  />
+                                  <div className="px-3 py-2 flex items-center justify-between gap-2 text-[10px] font-mono text-gray-400 border-t border-white/10">
+                                    <span className="truncate">{media.outputPath || 'Imagen generada'}</span>
+                                    <div className="flex items-center gap-2 flex-shrink-0">
+                                      {media.remainingWeeklyImages !== null && media.remainingWeeklyImages !== undefined && (
+                                        <span className="text-purple-300">
+                                          Cupo restante esta semana: {media.remainingWeeklyImages}
+                                        </span>
+                                      )}
+                                      <a
+                                        href={`data:${media.mimeType || 'image/png'};base64,${media.base64}`}
+                                        download={(media.outputPath || 'alpha-imagen.png').split(/[\\/]/).pop() || 'alpha-imagen.png'}
+                                        className="px-2 py-0.5 rounded bg-purple-600/25 hover:bg-purple-600/40 text-purple-100 border border-purple-500/40"
+                                      >
+                                        Descargar
+                                      </a>
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
 
                         </div>
                       </div>
@@ -3038,9 +3875,58 @@ export default function AlphaStandalonePage() {
                 </div>
               )}
 
+              {(attachedDocuments.length > 0 || attachmentFeedback) && (
+                <div className="px-3 py-2 rounded-xl bg-[#0b0c16]/90 border border-purple-500/25 space-y-1.5">
+                  {attachedDocuments.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 items-center">
+                      <span className="text-[9px] font-mono uppercase text-purple-300 mr-1">Adjuntos autorizados:</span>
+                      {attachedDocuments.map((doc) => (
+                        <span
+                          key={doc.canonicalPath}
+                          title={doc.canonicalPath}
+                          className="px-2 py-0.5 rounded-lg bg-purple-600/20 border border-purple-500/35 text-[10px] font-mono text-white flex items-center gap-1.5"
+                        >
+                          <FileText className="w-3 h-3 text-purple-300" />
+                          <span className="max-w-[180px] truncate">{doc.name}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAttachedDocuments((prev) =>
+                                prev.filter((item) => item.canonicalPath !== doc.canonicalPath)
+                              )
+                            }
+                            className="text-gray-400 hover:text-white"
+                            title="Quitar adjunto"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {attachmentFeedback && (
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-amber-300">
+                      <span>⚠️ {attachmentFeedback}</span>
+                      <button
+                        type="button"
+                        onClick={() => setAttachmentFeedback('')}
+                        className="text-amber-200 hover:text-white"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Chat Interactive Input Bar */}
               <div className="relative flex items-center bg-[#0b0c16]/90 backdrop-blur border border-white/5 p-2 rounded-2xl shadow-xl gap-1">
-                <button type="button" className="p-2.5 rounded-xl text-gray-400 hover:text-white hover:bg-white/5 transition-all">
+                <button
+                  type="button"
+                  onClick={() => void handleAttachFilesViaDialog()}
+                  title="Adjuntar documento o imagen humana (PDF, Word, Excel, CSV, TXT, PNG) para lectura puntual sin escribir rutas"
+                  className="p-2.5 rounded-xl text-gray-400 hover:text-white hover:bg-white/5 transition-all"
+                >
                   <Paperclip className="w-4.5 h-4.5" />
                 </button>
                 <button
@@ -3078,11 +3964,7 @@ export default function AlphaStandalonePage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    const next = !continuousVoiceLoop;
-                    setContinuousVoiceLoop(next);
-                    if (!next) shouldRearmMicRef.current = false;
-                  }}
+                  onClick={() => toggleContinuousVoiceSafe()}
                   className={`px-2 py-1.5 rounded-lg text-[9px] font-mono uppercase font-bold border transition-all flex-shrink-0 ${
                     continuousVoiceLoop
                       ? 'bg-purple-500/20 border-purple-500/40 text-purple-300'
@@ -3097,14 +3979,17 @@ export default function AlphaStandalonePage() {
                   onClick={() => {
                     const next = !wakeWordEnabled;
                     setWakeWordEnabled(next);
+                    if (next && !userConsents.continuousListening) {
+                      updateConsentsNormalized({ ...userConsents, continuousListening: true, ambientListening: true });
+                    }
                     handleSaveSettings({ wakeWordEnabled: next, wakeWord: wakeWordInput.trim() || 'oye alpha' });
                   }}
                   className={`px-2 py-1.5 rounded-lg text-[9px] font-mono uppercase font-bold border transition-all flex-shrink-0 ${
-                    wakeWordEnabled
+                    wakeWordEnabled && userConsents.continuousListening
                       ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300'
                       : 'bg-white/[0.03] border-white/10 text-gray-500 hover:text-gray-300'
                   }`}
-                  title={`Activación por voz con palabra clave "${wakeWord}" (pulsa para activar/desactivar)`}
+                  title={`Activación por voz con palabra clave "${wakeWord}" (requiere Escucha Continua autorizada)`}
                 >
                   {wakeWord}
                 </button>
@@ -3124,7 +4009,9 @@ export default function AlphaStandalonePage() {
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
-                    addLog("Sistema: Archivo arrastrado e ingesta iniciada.");
+                    e.stopPropagation();
+                    setChatDragOver(false);
+                    void handleDropFilesOnChat(e.dataTransfer?.files);
                   }}
                   className="flex-grow bg-transparent border-0 outline-none text-xs text-white placeholder-gray-500 px-2 py-2 resize-none max-h-24 font-sans"
                 />
@@ -4299,12 +5186,16 @@ export default function AlphaStandalonePage() {
                           <div className="text-[11px] font-bold text-white font-mono">
                             {googleState.gatewayOAuthReady
                               ? 'Conexión directa en 1 clic activa vía Alpha Cloud'
+                              : googleState.gatewaySupportsOAuth && !googleState.hasGatewayToken
+                              ? 'Alpha Cloud OAuth está activo, pero falta tu Token de Acceso Alpha'
                               : googleState.oauthConfigured
                               ? 'Credenciales locales preparadas para conectar'
                               : 'Pendiente de activar OAuth global en Cloudflare Gateway (o modo avanzado local)'}
                           </div>
                           <p className="text-[10px] text-gray-400 leading-relaxed">
-                            Inicia sesión en tu navegador con tu cuenta de Google. Tus permisos y eventos permanecen solo en tu equipo, y los envíos de correo o nuevas citas piden tu confirmación previa.
+                            {googleState.gatewaySupportsOAuth && !googleState.hasGatewayToken && !googleState.gatewayOAuthReady
+                              ? 'El servidor Cloudflare Gateway ya tiene Google OAuth activo. Solo pega tu Token de Acceso Alpha en Configuración → Conexión IA y vuelve aquí para conectar en 1 clic.'
+                              : 'Inicia sesión en tu navegador con tu cuenta de Google. Tus permisos y eventos permanecen solo en tu equipo, y los envíos de correo o nuevas citas piden tu confirmación previa.'}
                           </p>
                         </div>
 
@@ -4340,7 +5231,13 @@ export default function AlphaStandalonePage() {
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/5">
                         <span className="text-[9px] text-gray-500 font-mono flex items-center gap-1.5">
                           <Lock className="w-3 h-3 text-gray-400" />
-                          Modo activo: {googleState.gatewayOAuthReady ? 'Alpha Cloud OAuth Broker (cero configuración)' : googleState.oauthConfigured ? 'Credenciales locales' : 'Requiere secretos en Gateway o Modo Avanzado'}
+                          Modo activo: {googleState.gatewayOAuthReady
+                            ? 'Alpha Cloud OAuth Broker (cero configuración)'
+                            : googleState.gatewaySupportsOAuth && !googleState.hasGatewayToken
+                            ? 'Esperando Token de Acceso Alpha en Configuración'
+                            : googleState.oauthConfigured
+                            ? 'Credenciales locales'
+                            : 'Requiere secretos en Gateway o Modo Avanzado'}
                         </span>
                         <button
                           type="button"
@@ -4474,9 +5371,452 @@ export default function AlphaStandalonePage() {
             </div>
           )}
 
+          {/* P. PRIVACIDAD, MEMORIA Y MODO DE EMERGENCIA (Fase 2) */}
+          {activeTab === 'privacy' && (
+            <div className="space-y-6 max-w-4xl">
+              {/* Tarjeta Modo de Emergencia */}
+              <div className={`p-6 rounded-2xl border space-y-4 ${emergencyState?.frozen ? 'bg-rose-950/25 border-rose-500/45' : 'bg-[#0b0c16]/60 border-rose-500/20'}`}>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/5 pb-3">
+                  <div>
+                    <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2">
+                      <ShieldAlert className="w-4 h-4 text-rose-400" />
+                      Modo de Emergencia y Congelado Rápido
+                    </h3>
+                    <p className="text-[11px] text-gray-400 mt-1">
+                      Congela al instante las herramientas de Alpha, detiene los subprocesos iniciados por Alpha e intenta revocar el token de esta instalación en el Gateway.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {emergencyState?.frozen ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleUnfreezeEmergency()}
+                        className="px-4 py-2 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 text-[10px] font-mono font-bold uppercase"
+                      >
+                        Desbloquear Alpha
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleActivateEmergencyFreeze()}
+                        disabled={isFreezingEmergency}
+                        className="px-4 py-2 rounded-xl bg-rose-600/30 hover:bg-rose-600/50 border border-rose-500/50 text-white text-[10px] font-mono font-bold uppercase"
+                      >
+                        {isFreezingEmergency ? 'Congelando...' : 'Activar Bloqueo de Emergencia'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {emergencyState && (
+                  <div className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 text-[11px] space-y-1.5 font-mono">
+                    <div className="flex items-center justify-between">
+                      <span className="text-gray-400">Estado actual:</span>
+                      <span className={emergencyState.frozen ? 'text-rose-300 font-bold' : 'text-emerald-300 font-bold'}>
+                        {emergencyState.frozen ? 'CONGELADO (Herramientas bloqueadas)' : 'Operativo'}
+                      </span>
+                    </div>
+                    {emergencyState.gatewayRevocation && (
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="text-gray-400">Revocación remota en Gateway:</span>
+                        <span className={emergencyState.gatewayRevocation.revoked ? 'text-emerald-300' : 'text-amber-300'}>
+                          {emergencyState.gatewayRevocation.revoked
+                            ? `Revocado (${emergencyState.gatewayRevocation.tokenType})`
+                            : emergencyState.gatewayRevocation.reason || emergencyState.gatewayRevocation.tokenType}
+                        </span>
+                      </div>
+                    )}
+                    <p className="text-[10px] text-gray-400 font-sans pt-1 border-t border-white/5">
+                      {emergencyState.externalHostsNote}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Consentimientos Persistentes Separados (Audio vs Procesamiento vs Almacenamiento) */}
+              <div className="p-6 bg-[#0b0c16]/60 border border-white/5 rounded-2xl space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-3">
+                  <div>
+                    <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2">
+                      <Mic className="w-4 h-4 text-purple-400" />
+                      Privacidad de Voz y Procesamiento
+                    </h3>
+                    <p className="text-[10px] text-gray-400 mt-0.5">
+                      Procesamiento local real solo cuando Whisper.cpp se ejecuta sin transmisión en la nube.
+                    </p>
+                  </div>
+                  <span className={`px-2.5 py-1 rounded-lg text-[9px] font-mono uppercase border ${
+                    userConsents.audioCloudTransmission === false || !sttPrefs.allowCloudFallback
+                      ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                      : 'bg-cyan-500/10 border-cyan-500/35 text-cyan-300'
+                  }`}>
+                    {userConsents.audioCloudTransmission === false || !sttPrefs.allowCloudFallback
+                      ? 'Transcripción en Dispositivo (Whisper Local)'
+                      : 'Local + Transmisión Cloud (Google AI Studio)'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {[
+                    {
+                      key: 'voiceCapture' as const,
+                      title: 'Permitir micrófono puntual',
+                      desc: 'Habilita la entrada por micrófono cuando pulsas Hablar o el atajo.'
+                    },
+                    {
+                      key: 'continuousListening' as const,
+                      title: 'Escucha continua y palabra clave',
+                      desc: 'Autoriza escucha persistente con indicador visible y parada rápida.'
+                    },
+                    {
+                      key: 'audioCloudTransmission' as const,
+                      title: 'Transmitir audio a la nube (Google)',
+                      desc: 'Desactívalo para impedir que el habla salga a Google AI Studio STT.'
+                    },
+                    {
+                      key: 'audioSampleStorage' as const,
+                      title: 'Guardar muestra vocal en disco (10s)',
+                      desc: 'Guarda el archivo local para Voice Studio. Si se desactiva no escribe muestras.'
+                    }
+                  ].map((item) => {
+                    const active =
+                      item.key === 'audioCloudTransmission' || item.key === 'audioSampleStorage'
+                        ? userConsents[item.key] !== false
+                        : Boolean(userConsents[item.key]);
+                    return (
+                      <div key={item.key} className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 flex items-center justify-between gap-3">
+                        <div>
+                          <div className="text-xs font-bold text-white font-mono">{item.title}</div>
+                          <div className="text-[10px] text-gray-400 mt-0.5">{item.desc}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void toggleUserConsentKey(item.key)}
+                          className={`w-11 h-6 rounded-full transition-all relative border shrink-0 ${
+                            active ? 'bg-purple-600 border-purple-500' : 'bg-white/5 border-white/10'
+                          }`}
+                        >
+                          <span className={`absolute top-0.5 w-4.5 h-4.5 rounded-full bg-white transition-all ${active ? 'left-5.5' : 'left-0.5'}`} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Control de Memoria y Hábitos del Usuario */}
+              <div className="p-6 bg-[#0b0c16]/60 border border-white/5 rounded-2xl space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/5 pb-3">
+                  <div>
+                    <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2">
+                      <Database className="w-4 h-4 text-emerald-400" />
+                      Memoria Persistente y Hábitos Aprendidos
+                    </h3>
+                    <p className="text-[10px] text-gray-400 mt-0.5">
+                      Consulta, corrige, pausa o borra en cualquier momento lo que Alpha recuerda sobre tu trabajo.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void loadPrivacyAndMemories()}
+                      className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-mono text-gray-200 flex items-center gap-1.5"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${memoryLoading ? 'animate-spin' : ''}`} />
+                      Actualizar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!window.alphaAPI?.memoryClearAll) return;
+                        await window.alphaAPI.memoryClearAll({ workspaceId: workspaceDir });
+                        setMemoryItems([]);
+                        addLog('Privacidad: Memoria persistente del workspace vaciada.');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/35 text-[10px] font-mono font-bold text-rose-200 flex items-center gap-1.5"
+                    >
+                      <Trash className="w-3 h-3" />
+                      Borrar toda la memoria
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-white font-mono">Recordar memoria entre sesiones</div>
+                      <div className="text-[10px] text-gray-400">
+                        {userConsents.persistentMemory !== false ? 'Activo: guarda y consulta contexto útil.' : 'Pausado: no guarda nuevos recuerdos.'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void toggleUserConsentKey('persistentMemory')}
+                      className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border ${
+                        userConsents.persistentMemory !== false
+                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                          : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                      }`}
+                    >
+                      {userConsents.persistentMemory !== false ? 'Pausar' : 'Reanudar'}
+                    </button>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-white font-mono">Aprendizaje de hábitos y estilo</div>
+                      <div className="text-[10px] text-gray-400">
+                        {userModelProfile ? `Interacciones observadas: ${userModelProfile.totalInteractions || 0}` : 'Ajusta tono y brevedad.'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void toggleUserConsentKey('adaptiveUserModel')}
+                        className={`px-2.5 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border ${
+                          userConsents.adaptiveUserModel !== false
+                            ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                            : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                        }`}
+                      >
+                        {userConsents.adaptiveUserModel !== false ? 'Pausar' : 'Reanudar'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const reset = await window.alphaAPI?.userModelReset?.();
+                          setUserModelProfile(reset || null);
+                          addLog('Privacidad: Perfil de hábitos restablecido.');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-mono text-gray-300"
+                      >
+                        Reiniciar
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={memorySearchQuery}
+                    onChange={(e) => setMemorySearchQuery(e.target.value)}
+                    placeholder="Buscar en recuerdos guardados por título, texto o categoría..."
+                    className="flex-1 bg-[#05050a] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white font-mono outline-none focus:border-purple-500/50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void loadPrivacyAndMemories(memorySearchQuery)}
+                    className="px-4 py-2 rounded-xl bg-purple-600/25 hover:bg-purple-600/40 border border-purple-500/40 text-xs font-mono text-white flex items-center gap-1.5"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    Buscar
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                  {memoryItems.length === 0 ? (
+                    <div className="p-6 text-center rounded-xl bg-[#05050a] border border-white/5 text-xs text-gray-500 font-mono">
+                      {memoryLoading ? 'Cargando recuerdos...' : 'No hay recuerdos almacenados que coincidan con la búsqueda (pulsa Actualizar para cargar).'}
+                    </div>
+                  ) : (
+                    memoryItems.map((mem) => (
+                      <div key={mem.id} className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 space-y-2">
+                        {editingMemoryId === mem.id ? (
+                          <div className="space-y-2">
+                            <input
+                              type="text"
+                              value={editingMemoryTitle}
+                              onChange={(e) => setEditingMemoryTitle(e.target.value)}
+                              className="w-full bg-[#090911] border border-purple-500/40 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono"
+                            />
+                            <textarea
+                              rows={3}
+                              value={editingMemoryContent}
+                              onChange={(e) => setEditingMemoryContent(e.target.value)}
+                              className="w-full bg-[#090911] border border-purple-500/40 rounded-lg px-2.5 py-1.5 text-xs text-gray-200 font-sans"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingMemoryId(null)}
+                                className="px-3 py-1 rounded-lg bg-white/5 text-[10px] font-mono text-gray-300"
+                              >
+                                Cancelar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const updated = await window.alphaAPI?.memoryUpdate?.({
+                                    id: mem.id,
+                                    title: editingMemoryTitle,
+                                    content: editingMemoryContent
+                                  });
+                                  if (updated) {
+                                    setMemoryItems((prev) => prev.map((x) => (x.id === mem.id ? updated : x)));
+                                  }
+                                  setEditingMemoryId(null);
+                                }}
+                                className="px-3 py-1 rounded-lg bg-emerald-600/30 border border-emerald-500/40 text-[10px] font-mono text-emerald-200"
+                              >
+                                Guardar corrección
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/25 mr-2">
+                                  {mem.category}
+                                </span>
+                                <span className="text-xs font-bold text-white">{mem.title || 'Recuerdo'}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 flex-shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingMemoryId(mem.id);
+                                    setEditingMemoryTitle(mem.title || '');
+                                    setEditingMemoryContent(mem.content || '');
+                                  }}
+                                  className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-[10px] font-mono text-gray-300 flex items-center gap-1"
+                                >
+                                  <Edit2 className="w-3 h-3" /> Editar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const ok = await window.alphaAPI?.memoryDelete?.(mem.id);
+                                    if (ok) {
+                                      setMemoryItems((prev) => prev.filter((x) => x.id !== mem.id));
+                                    }
+                                  }}
+                                  className="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-[10px] font-mono text-rose-200 flex items-center gap-1"
+                                >
+                                  <Trash className="w-3 h-3" /> Borrar
+                                </button>
+                              </div>
+                            </div>
+                            <p className="text-[11px] text-gray-300 leading-relaxed whitespace-pre-wrap">{mem.content}</p>
+                          </>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* F. SYSTEM CONFIG SETTINGS */}
           {activeTab === 'settings' && (
             <div className="space-y-6 max-w-xl">
+              {/* Perfil, Foto y Tu Plan Actual */}
+              <div className={`p-5 rounded-2xl border space-y-4 ${uiPlan.isOwnerCore ? 'bg-amber-950/15 border-amber-500/35' : 'bg-[#0b0c16]/60 border-purple-500/25'}`}>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/5 pb-3">
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void handlePickProfileAvatar()}
+                      title="Elegir foto de perfil"
+                      className="relative w-12 h-12 rounded-full bg-gradient-to-tr from-purple-600 to-blue-500 border border-purple-400/50 flex items-center justify-center text-sm font-bold text-white overflow-hidden group cursor-pointer shrink-0"
+                    >
+                      {profileAvatarDataUrl ? (
+                        <img src={profileAvatarDataUrl} alt={username || 'Avatar'} className="w-full h-full object-cover" />
+                      ) : (
+                        <span>{(username || 'AL').substring(0, 2).toUpperCase()}</span>
+                      )}
+                    </button>
+                    <div>
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-gray-400">Tu Perfil y Plan</div>
+                      <div className="text-sm font-bold text-white flex items-center gap-1.5">
+                        {uiPlan.isOwnerCore ? <Crown className="w-4 h-4 text-amber-300" /> : <Layers className="w-4 h-4 text-purple-300" />}
+                        <span>{uiPlan.planName}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handlePickProfileAvatar()}
+                      className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-mono text-white"
+                    >
+                      Cambiar foto
+                    </button>
+                    {profileAvatarDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveProfileAvatar()}
+                        className="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-[10px] font-mono text-rose-200"
+                      >
+                        Quitar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHelpInitialTopic(uiPlan.topicId);
+                        setShowHelpModal(true);
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-purple-600/25 hover:bg-purple-600/40 border border-purple-500/40 text-[10px] font-mono font-bold text-white"
+                    >
+                      Ver funciones de mi plan
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex gap-2 items-end">
+                  <div className="flex-1">
+                    <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">
+                      Cómo quieres que Alpha te llame
+                    </label>
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="Tu nombre"
+                      className="w-full bg-[#05050a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white font-mono outline-none focus:border-purple-500/50"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await handleSaveSettings({ username: username.trim() });
+                      setProfileSavedNotice('Nombre guardado.');
+                      setTimeout(() => setProfileSavedNotice(''), 2500);
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-[10px] font-mono font-bold uppercase text-white"
+                  >
+                    Guardar nombre
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const st = await window.alphaAPI?.cloudPlanStatus?.();
+                      if (st?.ok) setCloudPlanStatus(st);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-mono text-gray-200 flex items-center gap-1"
+                    title="Actualizar estado de tu plan"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                  </button>
+                </div>
+
+                {profileSavedNotice && (
+                  <p className="text-[10px] font-mono text-emerald-300">{profileSavedNotice}</p>
+                )}
+
+                <p className="text-[11px] text-gray-300">{uiPlan.planDesc}</p>
+                <div className={`text-[11px] font-mono rounded-xl px-3 py-2 border ${
+                  uiPlan.isOwnerCore
+                    ? 'text-amber-200 bg-[#05050a] border-amber-500/20'
+                    : 'text-purple-200 bg-[#05050a] border-white/10'
+                }`}>
+                  {uiPlan.quotaLine}
+                </div>
+              </div>
+
               <div className="p-6 bg-[#0b0c16]/50 border border-white/5 rounded-2xl space-y-6">
                 <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2 border-b border-white/5 pb-3">
                   <Settings className="w-4 h-4 text-purple-400" />
@@ -4520,26 +5860,53 @@ export default function AlphaStandalonePage() {
                   </div>
                 </div>
 
+                {vaultStatus && (!vaultStatus.available || vaultStatus.warning) && (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 flex items-start gap-2.5">
+                    <Shield className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-bold uppercase tracking-wider text-[10px] text-amber-300">
+                        {vaultStatus.available ? 'Aviso de bóveda de secretos (safeStorage)' : 'Almacenamiento seguro no disponible (solo sesión en memoria)'}
+                      </div>
+                      <p className="text-amber-200/85 leading-relaxed">
+                        {vaultStatus.warning || 'safeStorage no está disponible en este entorno. Los secretos no se escriben en texto plano en disco.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 {aiProvider === 'alpha-cloud' ? (
                   <div className="p-4 rounded-xl bg-[#05050a]/80 border border-purple-500/20 space-y-3">
+                    {uiPlan.isOwnerCore && (
+                      <div>
+                        <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">URL del Gateway Alpha Cloud</label>
+                        <input
+                          type="text"
+                          value={cloudGatewayUrl}
+                          onChange={(e) => setCloudGatewayUrl(e.target.value)}
+                          placeholder="https://alpha-cloud-gateway.tu-subdominio.workers.dev"
+                          className="w-full bg-[#090911] border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-purple-500/50"
+                        />
+                      </div>
+                    )}
                     <div>
-                      <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">URL del Gateway Alpha Cloud</label>
-                      <input
-                        type="text"
-                        value={cloudGatewayUrl}
-                        onChange={(e) => setCloudGatewayUrl(e.target.value)}
-                        placeholder="https://alpha-cloud-gateway.tu-subdominio.workers.dev"
-                        className="w-full bg-[#090911] border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-purple-500/50"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">Token de Acceso Alpha</label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400">Token de Acceso Alpha</label>
+                        {cloudGatewayTokenConfigured && (
+                          <span className="text-[9px] font-mono text-emerald-400">
+                            Configurado ({cloudGatewayTokenPreview || '••••'})
+                          </span>
+                        )}
+                      </div>
                       <div className="flex gap-2">
                         <input
                           type="password"
                           value={cloudGatewayToken}
                           onChange={(e) => setCloudGatewayToken(e.target.value)}
-                          placeholder="ALPHA-AMIGO-01"
+                          placeholder={
+                            cloudGatewayTokenConfigured
+                              ? `Token cifrado (${cloudGatewayTokenPreview || '••••'}) · escribe solo para reemplazar`
+                              : 'ALPHA-AMIGO-01'
+                          }
                           className="flex-grow bg-[#090911] border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-purple-500/50"
                         />
                         <button
@@ -4558,13 +5925,24 @@ export default function AlphaStandalonePage() {
                   </div>
                 ) : aiProvider !== 'local' ? (
                   <div>
-                    <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1.5">API Key Propia</label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400">API Key Propia</label>
+                      {apiKeyConfigured && (
+                        <span className="text-[9px] font-mono text-emerald-400">
+                          Configurada ({apiKeyPreview || '••••'})
+                        </span>
+                      )}
+                    </div>
                     <div className="flex gap-2">
                       <input
                         type="password"
                         value={apiKey}
                         onChange={(e) => setApiKey(e.target.value)}
-                        placeholder="Introduce tu API Key"
+                        placeholder={
+                          apiKeyConfigured
+                            ? `Clave cifrada (${apiKeyPreview || '••••'}) · escribe solo para reemplazar`
+                            : 'Introduce tu API Key'
+                        }
                         className="flex-grow bg-[#05050a] border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none"
                       />
                       <button
@@ -4579,16 +5957,36 @@ export default function AlphaStandalonePage() {
                 ) : null}
 
                 {/* Directorio de Workspace */}
-                <div>
-                  <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1.5">Directorio de Workspace</label>
+                <div className="space-y-2">
+                  <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400">Directorio de Workspace</label>
+                  {config.homeWorkspaceRestrictedWarning && (
+                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-200 leading-relaxed">
+                      Por seguridad, Alpha acotó el workspace automático anterior (carpeta personal completa) a{' '}
+                      <code className="text-amber-300">{config.workspaceDir}</code>. Elige una carpeta específica o confirma explícitamente si quieres autorizar tu carpeta personal completa.
+                    </div>
+                  )}
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={workspaceDir}
                       onChange={(e) => setWorkspaceDir(e.target.value)}
-                      className="flex-grow bg-[#05050a] border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                      className="flex-grow bg-[#05050a] border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none"
                     />
                     <button
+                      type="button"
+                      onClick={async () => {
+                        const picked = await window.alphaAPI?.selectDirectory?.({
+                          defaultPath: workspaceDir || config.defaultWorkspaceDir,
+                          title: 'Elegir carpeta autorizada de trabajo para Alpha'
+                        });
+                        if (picked) setWorkspaceDir(picked);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-[10px] uppercase font-bold tracking-wider text-white whitespace-nowrap"
+                    >
+                      Elegir
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleSaveSettings({ workspaceDir })}
                       className="px-4 py-2 bg-gradient-to-r from-blue-600 to-purple-600 rounded-xl text-[10px] uppercase font-bold tracking-wider hover:opacity-90"
                     >
@@ -4819,7 +6217,9 @@ export default function AlphaStandalonePage() {
                   </div>
                 </div>
 
-                {/* Developer view toggle */}
+                {uiPlan.isOwnerCore && (
+                  <>
+                {/* Developer view toggle (Solo Propietario / Core) */}
                 <div className="flex justify-between items-center">
                   <div>
                     <h4 className="text-xs font-bold text-white font-mono">Modo Desarrollador Integrado</h4>
@@ -4883,12 +6283,14 @@ export default function AlphaStandalonePage() {
                 {/* Consola de logs e historial */}
                 <div className="space-y-3 pt-2">
                   <h4 className="text-[10px] font-bold text-gray-400 uppercase tracking-widest font-mono">Consola de Eventos y Logs</h4>
-                  <div className="p-4 bg-black/60 border border-white/5 rounded-xl h-32 overflow-y-auto font-mono text-[9px] text-gray-400 space-y-1">
-                    {systemLogs.map((log, idx) => (
-                      <div key={idx} className="truncate select-text">{log}</div>
-                    ))}
-                  </div>
-                </div>
+                    <div className="p-4 bg-black/60 border border-white/5 rounded-xl h-32 overflow-y-auto font-mono text-[9px] text-gray-400 space-y-1">
+                      {systemLogs.map((log, idx) => (
+                        <div key={idx} className="truncate select-text">{log}</div>
+                      ))}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* Alpha Cloud Voice Gateway / Síntesis de Voz Natural (TTS) */}
@@ -5017,7 +6419,8 @@ export default function AlphaStandalonePage() {
                       voiceManager.setOptions({
                         ttsMode: ttsPrefs.mode,
                         ttsVoiceId: ttsPrefs.voiceId,
-                        rate: ttsPrefs.rate
+                        rate: ttsPrefs.rate,
+                        speechPreferences: speechPrefs
                       });
                       const samplePhrase =
                         language === 'en'
@@ -5044,9 +6447,153 @@ export default function AlphaStandalonePage() {
                     </button>
                   )}
                 </div>
+
+                {/* Filtros de Voz y Pronunciación en Tiempo Real (B4) */}
+                <div className="pt-4 border-t border-white/5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-gray-300 font-bold">
+                      Pronunciación y Filtrado al Hablar (Sin Recompilar)
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-black/35 border border-white/5 cursor-pointer text-[11px] text-gray-300">
+                      <span>Omitir paréntesis <code className="text-[10px] text-gray-400">(...)</code></span>
+                      <input
+                        type="checkbox"
+                        checked={speechPrefs.omitParentheses}
+                        onChange={async (e) => {
+                          const next = normalizeSpeechPreferences({
+                            ...speechPrefs,
+                            omitParentheses: e.target.checked
+                          });
+                          setSpeechPrefs(next);
+                          const saved = await window.alphaAPI?.voiceSpeechUpdatePreferences?.(next);
+                          if (saved) setSpeechPrefs(normalizeSpeechPreferences(saved));
+                        }}
+                        className="accent-cyan-500"
+                      />
+                    </label>
+
+                    <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-black/35 border border-white/5 cursor-pointer text-[11px] text-gray-300">
+                      <span>Limpiar símbolos Markdown</span>
+                      <input
+                        type="checkbox"
+                        checked={speechPrefs.stripMarkdownSymbols}
+                        onChange={async (e) => {
+                          const next = normalizeSpeechPreferences({
+                            ...speechPrefs,
+                            stripMarkdownSymbols: e.target.checked
+                          });
+                          setSpeechPrefs(next);
+                          const saved = await window.alphaAPI?.voiceSpeechUpdatePreferences?.(next);
+                          if (saved) setSpeechPrefs(normalizeSpeechPreferences(saved));
+                        }}
+                        className="accent-cyan-500"
+                      />
+                    </label>
+
+                    <div>
+                      <AlphaSelect
+                        value={speechPrefs.slashMode}
+                        onChange={async (val) => {
+                          const slashMode = val === 'omit' || val === 'raw' ? val : 'barra';
+                          const next = normalizeSpeechPreferences({ ...speechPrefs, slashMode });
+                          setSpeechPrefs(next);
+                          const saved = await window.alphaAPI?.voiceSpeechUpdatePreferences?.(next);
+                          if (saved) setSpeechPrefs(normalizeSpeechPreferences(saved));
+                        }}
+                        options={[
+                          { value: 'barra', label: 'Leer "/" como "barra"' },
+                          { value: 'omit', label: 'Omitir "/"' },
+                          { value: 'raw', label: 'Dejar "/" tal cual' }
+                        ]}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-2 items-center">
+                      <input
+                        type="text"
+                        value={newSpeechFrom}
+                        onChange={(e) => setNewSpeechFrom(e.target.value)}
+                        placeholder="Texto escrito (ej. Alfa o km/h)"
+                        className="flex-1 min-w-[140px] px-3 py-1.5 rounded-lg bg-black/40 border border-white/10 text-[11px] text-white placeholder-gray-500 focus:outline-none focus:border-cyan-500/40"
+                      />
+                      <input
+                        type="text"
+                        value={newSpeechTo}
+                        onChange={(e) => setNewSpeechTo(e.target.value)}
+                        placeholder="Cómo leerlo (ej. Alpha o kilómetros por hora)"
+                        className="flex-1 min-w-[160px] px-3 py-1.5 rounded-lg bg-black/40 border border-white/10 text-[11px] text-white placeholder-gray-500 focus:outline-none focus:border-cyan-500/40"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const from = newSpeechFrom.trim();
+                          if (!from) return;
+                          const nextRules = [
+                            ...speechPrefs.customReplacements.filter(
+                              (r) => r.from.toLowerCase() !== from.toLowerCase()
+                            ),
+                            { from, to: newSpeechTo.trim() }
+                          ];
+                          const next = normalizeSpeechPreferences({
+                            ...speechPrefs,
+                            customReplacements: nextRules
+                          });
+                          setSpeechPrefs(next);
+                          setNewSpeechFrom('');
+                          setNewSpeechTo('');
+                          const saved = await window.alphaAPI?.voiceSpeechUpdatePreferences?.(next);
+                          if (saved) setSpeechPrefs(normalizeSpeechPreferences(saved));
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-[10px] font-mono uppercase text-cyan-200 flex items-center gap-1"
+                      >
+                        <Plus className="w-3 h-3" />
+                        Añadir regla
+                      </button>
+                    </div>
+
+                    {speechPrefs.customReplacements.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {speechPrefs.customReplacements.map((rule) => (
+                          <span
+                            key={rule.from}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/10 text-[10px] font-mono text-gray-300"
+                          >
+                            <span>
+                              &quot;{rule.from}&quot; → &quot;{rule.to || '(omitir)'}&quot;
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Eliminar regla ${rule.from}`}
+                              onClick={async () => {
+                                const next = normalizeSpeechPreferences({
+                                  ...speechPrefs,
+                                  customReplacements: speechPrefs.customReplacements.filter(
+                                    (r) => r.from !== rule.from
+                                  )
+                                });
+                                setSpeechPrefs(next);
+                                const saved = await window.alphaAPI?.voiceSpeechUpdatePreferences?.(next);
+                                if (saved) setSpeechPrefs(normalizeSpeechPreferences(saved));
+                              }}
+                              className="text-gray-400 hover:text-rose-300"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
 
-              {/* Identidad Vocal, Memoria de Dispositivo y Voice Studio */}
+              {/* Identidad Vocal, Memoria de Dispositivo y Voice Studio (Solo Propietario / Core) */}
+              {uiPlan.isOwnerCore && (
               <div className="p-6 bg-[#0b0c16]/50 border border-white/5 rounded-2xl space-y-5">
                 <div className="flex items-center justify-between border-b border-white/5 pb-3">
                   <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2">
@@ -5235,7 +6782,7 @@ export default function AlphaStandalonePage() {
                   {voiceStudioVoiceId && (
                     <button
                       type="button"
-                      onClick={() => voiceManager.speak('Hola Alberto, esta es mi voz conectada con Voice Studio.')}
+                      onClick={() => voiceManager.speak('Hola, esta es mi voz conectada con Voice Studio.')}
                       className="px-3.5 py-2 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 rounded-xl text-[10px] font-mono uppercase font-bold text-emerald-300 transition-all"
                     >
                       Probar Voz
@@ -5243,23 +6790,25 @@ export default function AlphaStandalonePage() {
                   )}
                 </div>
               </div>
+              )}
 
-              {/* Transcripción Local (STT Whisper.cpp) y Privacidad */}
+              {/* Reconocimiento de Voz (STT Local y Respaldo) */}
               <div className="p-6 bg-[#0b0c16]/50 border border-white/5 rounded-2xl space-y-4">
                 <div className="flex items-center justify-between border-b border-white/5 pb-3">
                   <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2">
                     <Mic className="w-4 h-4 text-emerald-400" />
-                    Reconocimiento de Voz (STT Local Whisper)
+                    {uiPlan.isOwnerCore ? 'Reconocimiento de Voz (STT Local Whisper)' : 'Reconocimiento de Voz'}
                   </h3>
                   <span className={`px-2 py-0.5 rounded text-[9px] font-mono uppercase border ${
                     sttStatus?.installed
                       ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
                       : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
                   }`}>
-                    {sttStatus?.installed ? 'Whisper Listo (Offline)' : 'Faltan Componentes'}
+                    {sttStatus?.installed ? 'Listo sin conexión' : uiPlan.isOwnerCore ? 'Faltan Componentes' : 'Opcional sin conexión'}
                   </span>
                 </div>
 
+                {uiPlan.isOwnerCore && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">Proveedor Principal STT</label>
@@ -5298,6 +6847,7 @@ export default function AlphaStandalonePage() {
                     />
                   </div>
                 </div>
+                )}
 
                 <div className="flex justify-between items-center">
                   <div>
@@ -5306,26 +6856,20 @@ export default function AlphaStandalonePage() {
                   </div>
                   <button
                     type="button"
-                    onClick={async () => {
-                      const nextVal = !sttPrefs.allowCloudFallback;
-                      setSttPrefs({ ...sttPrefs, allowCloudFallback: nextVal });
-                      if (window.alphaAPI?.voiceSttUpdatePreferences) {
-                        await window.alphaAPI.voiceSttUpdatePreferences({ allowCloudFallback: nextVal });
-                      }
-                    }}
+                    onClick={() => void toggleUserConsentKey('audioCloudTransmission', !sttPrefs.allowCloudFallback)}
                     className={`w-11 h-6 rounded-full transition-all duration-300 relative border ${
-                      sttPrefs.allowCloudFallback
+                      sttPrefs.allowCloudFallback && userConsents.audioCloudTransmission !== false
                         ? 'bg-purple-600 border-purple-500 shadow-[0_0_8px_rgba(168,85,247,0.3)]'
                         : 'bg-white/5 border-white/10'
                     }`}
                   >
                     <span className={`absolute top-0.5 w-4.5 h-4.5 rounded-full bg-white transition-all duration-300 ${
-                      sttPrefs.allowCloudFallback ? 'left-5.5' : 'left-0.5'
+                      sttPrefs.allowCloudFallback && userConsents.audioCloudTransmission !== false ? 'left-5.5' : 'left-0.5'
                     }`} />
                   </button>
                 </div>
 
-                {sttStatus && !sttStatus.installed && (
+                {uiPlan.isOwnerCore && sttStatus && !sttStatus.installed && (
                   <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[10px] font-mono text-amber-200 space-y-1">
                     <span className="font-bold block">Componentes faltantes:</span>
                     <span>{sttStatus.missingComponents?.join(' · ')}</span>
@@ -5408,6 +6952,7 @@ export default function AlphaStandalonePage() {
                   </div>
                 </div>
 
+                {uiPlan.isOwnerCore && (
                 <div>
                   <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1.5">
                     URL del Canal de Actualizaciones (GitHub Releases o R2)
@@ -5429,6 +6974,7 @@ export default function AlphaStandalonePage() {
                     </button>
                   </div>
                 </div>
+                )}
 
                 {appUpdateState?.status === 'downloading' && (
                   <div className="space-y-1.5">
@@ -5455,7 +7001,8 @@ export default function AlphaStandalonePage() {
                 )}
               </div>
 
-              {/* Actualizaciones de Electron y Componentes Críticos */}
+              {/* Actualizaciones de Electron y Componentes Críticos (Solo Propietario / Core) */}
+              {uiPlan.isOwnerCore && (
               <div className="p-6 bg-[#0b0c16]/50 border border-white/5 rounded-2xl space-y-4">
                 <div className="flex items-center justify-between border-b border-white/5 pb-3">
                   <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2">
@@ -5507,13 +7054,14 @@ export default function AlphaStandalonePage() {
                   Al iniciar con <code className="text-gray-300">iniciar-alpha.bat</code>, Alpha verifica automáticamente dependencias faltantes, Prisma Client y actualizaciones de Electron antes de abrir la ventana.
                 </p>
               </div>
+              )}
 
-              {/* Seguridad, Licencia & Alpha Administrator */}
+              {/* Cuenta y Seguridad (Panel Admin exclusivo Propietario / Core) */}
               <div className="p-6 bg-[#0b0c16]/50 border border-white/5 rounded-2xl space-y-4">
                 <div className="flex items-center justify-between border-b border-white/5 pb-3">
                   <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2">
                     <Lock className="w-4 h-4 text-purple-400" />
-                    Seguridad, Licencia & Alpha Administrator
+                    {uiPlan.isOwnerCore || cloudAdminVerified ? 'Seguridad, Licencia & Alpha Administrator' : 'Tu Cuenta y Seguridad'}
                   </h3>
                   {authGateStatus?.isAuthenticated && (
                     <button
@@ -5531,7 +7079,7 @@ export default function AlphaStandalonePage() {
                 </div>
 
                 {authGateStatus?.account && (
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-[10px] font-mono">
+                  <div className={`grid grid-cols-2 ${uiPlan.isOwnerCore ? 'md:grid-cols-4' : 'md:grid-cols-3'} gap-3 text-[10px] font-mono`}>
                     <div className="p-2.5 rounded-xl bg-black/40 border border-white/5">
                       <span className="text-gray-500 block">Titular</span>
                       <span className="text-white font-bold">{authGateStatus.account.username}</span>
@@ -5542,15 +7090,28 @@ export default function AlphaStandalonePage() {
                     </div>
                     <div className="p-2.5 rounded-xl bg-black/40 border border-white/5">
                       <span className="text-gray-500 block">Plan Activo</span>
-                      <span className="text-purple-300 font-bold uppercase">{authGateStatus.account.plan}</span>
+                      <span className="text-purple-300 font-bold">{uiPlan.planName}</span>
                     </div>
-                    <div className="p-2.5 rounded-xl bg-black/40 border border-white/5">
-                      <span className="text-gray-500 block">Dispositivo</span>
-                      <span className="text-cyan-300 truncate block">{authGateStatus.account.deviceId}</span>
-                    </div>
+                    {uiPlan.isOwnerCore && (
+                      <div className="p-2.5 rounded-xl bg-black/40 border border-white/5">
+                        <span className="text-gray-500 block">Dispositivo</span>
+                        <span className="text-cyan-300 truncate block">{authGateStatus.account.deviceId}</span>
+                      </div>
+                    )}
                   </div>
                 )}
 
+                {!uiPlan.isOwnerCore && !cloudAdminVerified && !creatorAuthority?.isPackaged && !showLocalAdminUnlock && (
+                  <button
+                    type="button"
+                    onClick={() => setShowLocalAdminUnlock(true)}
+                    className="text-[10px] font-mono text-gray-500 hover:text-purple-300 transition-colors"
+                  >
+                    Acceso Propietario (solo entorno local)
+                  </button>
+                )}
+
+                {(uiPlan.isOwnerCore || cloudAdminVerified || (!creatorAuthority?.isPackaged && showLocalAdminUnlock)) && (
                 <div className="p-4 rounded-xl bg-[#05050a]/80 border border-purple-500/20 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -5666,11 +7227,12 @@ export default function AlphaStandalonePage() {
                           </label>
                           <AlphaSelect
                             value={newTokenPlan}
-                            onChange={(val) => setNewTokenPlan(val as 'free' | 'pro' | 'enterprise')}
+                            onChange={(val) => setNewTokenPlan(val as 'free' | 'pro' | 'enterprise' | 'owner')}
                             options={[
-                              { value: 'free', label: 'Free (Básico)' },
-                              { value: 'pro', label: 'Pro (Completo)' },
-                              { value: 'enterprise', label: 'Empresa' }
+                              { value: 'free', label: 'Alpha Seed (0 €)' },
+                              { value: 'pro', label: 'Alpha Pulse (Personal)' },
+                              { value: 'enterprise', label: 'Alpha Enterprise (Empresas)' },
+                              { value: 'owner', label: 'Alpha Core (Propietario · Admin sin límite)' }
                             ]}
                           />
                         </div>
@@ -5723,7 +7285,8 @@ export default function AlphaStandalonePage() {
                               try {
                                 const res = await window.alphaAPI.cloudAdminIssueToken({
                                   customToken: customTokenInput.trim() || undefined,
-                                  plan: newTokenPlan,
+                                  plan: newTokenPlan === 'owner' ? 'pro' : newTokenPlan,
+                                  role: newTokenPlan === 'owner' ? 'admin' : 'user',
                                   singleUseActivation: newTokenSingleUse,
                                   note: newTokenNote.trim() || undefined
                                 });
@@ -5760,6 +7323,7 @@ export default function AlphaStandalonePage() {
                     <p className="text-[10px] font-mono text-cyan-300">{cloudAdminMsg}</p>
                   )}
                 </div>
+                )}
 
                 {lastIssuedToken && (
                   <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2 text-[11px] font-mono">
@@ -5953,7 +7517,7 @@ export default function AlphaStandalonePage() {
             <span>Workspace: <span className="text-gray-300">Default Workspace</span></span>
           </div>
           <div className="flex items-center gap-4">
-            {isDeveloperMode ? (
+            {isDeveloperMode && uiPlan.isOwnerCore ? (
               <>
                 <span>Proveedor: <span className="text-purple-400 font-bold uppercase">{stats.activeProvider || aiProvider}</span></span>
                 <span>Modelo: <span className="text-blue-400 font-bold">{stats.model}</span></span>
@@ -5969,8 +7533,8 @@ export default function AlphaStandalonePage() {
         </footer>
       </main>
 
-      {/* 4. RIGHT SIDEBAR (Telemetry & Stats - Toggleable by Developer Mode) */}
-      {isDeveloperMode && (
+      {/* 4. RIGHT SIDEBAR (Telemetry & Stats - Solo Propietario / Developer Mode) */}
+      {isDeveloperMode && uiPlan.isOwnerCore && (
         <aside className="w-[280px] flex-shrink-0 bg-[#06060c]/85 backdrop-blur-md border-l border-white/5 flex flex-col z-10 p-5 overflow-y-auto space-y-6">
           {/* System Status */}
           <div className="space-y-3">
@@ -6150,8 +7714,11 @@ export default function AlphaStandalonePage() {
       {/* Botón flotante de Ayuda, Consejos y Consentimientos (esquina inferior derecha) */}
       <button
         type="button"
-        onClick={() => setShowHelpModal(true)}
-        title="Ayuda, Consejos y Consentimientos"
+        onClick={() => {
+          setHelpInitialTopic('what-alpha-does');
+          setShowHelpModal(true);
+        }}
+        title="Ayuda, qué hace Alpha y permisos"
         className="fixed bottom-12 right-5 z-40 px-3.5 py-2 rounded-full bg-[#0b0c16]/90 hover:bg-purple-600/25 border border-purple-500/35 text-purple-200 hover:text-white shadow-[0_0_20px_rgba(168,85,247,0.22)] backdrop-blur-md flex items-center gap-1.5 text-[10px] font-mono font-bold uppercase tracking-wider transition-all"
       >
         <HelpCircle className="w-3.5 h-3.5 text-purple-400" />
@@ -6170,7 +7737,88 @@ export default function AlphaStandalonePage() {
           setUserConsents(next);
           window.alphaAPI?.saveConfig?.({ userConsents: next }).catch(() => {});
         }}
+        activePlanSummary={uiPlan}
+        initialTopic={helpInitialTopic}
       />
+
+      {/* Modal de Estado de Modo de Emergencia (Fase 2) */}
+      {showEmergencyModal && emergencyState && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="w-[540px] max-w-[94vw] bg-[#090911] border border-rose-500/45 rounded-2xl p-6 shadow-[0_0_50px_rgba(244,63,94,0.3)] space-y-4">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/45 flex items-center justify-center">
+                  <ShieldAlert className="w-5 h-5 text-rose-300" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-widest text-white font-mono">
+                    {emergencyState.frozen ? 'Modo de Emergencia Activo' : 'Registro de Emergencia'}
+                  </h3>
+                  <p className="text-[11px] text-gray-400">
+                    {emergencyState.frozen
+                      ? 'Todas las herramientas y procesos locales de Alpha han sido detenidos.'
+                      : 'El bloqueo ya fue desactivado.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEmergencyModal(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 space-y-2 text-[11px] font-mono">
+              <div className="flex justify-between gap-2">
+                <span className="text-gray-400">Herramientas / ActionOS:</span>
+                <span className={emergencyState.frozen ? 'text-rose-300 font-bold' : 'text-emerald-300'}>
+                  {emergencyState.frozen ? 'Congeladas' : 'Activas'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-gray-400">Token de instalación en Gateway:</span>
+                <span className={emergencyState.gatewayRevocation?.revoked ? 'text-emerald-300 font-bold' : 'text-amber-300'}>
+                  {emergencyState.gatewayRevocation?.revoked
+                    ? `Revocado (${emergencyState.gatewayRevocation.tokenType})`
+                    : emergencyState.gatewayRevocation?.tokenType || 'No comprobado'}
+                </span>
+              </div>
+              {emergencyState.gatewayRevocation?.reason && (
+                <div className="text-[10px] text-amber-200/90 font-sans">
+                  {emergencyState.gatewayRevocation.reason}
+                </div>
+              )}
+              <div className="pt-2 border-t border-white/10 text-[10px] text-gray-300 font-sans leading-relaxed">
+                {emergencyState.externalHostsNote}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowEmergencyModal(false)}
+                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-mono uppercase text-gray-200"
+              >
+                Cerrar
+              </button>
+              {emergencyState.frozen && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await handleUnfreezeEmergency();
+                    setShowEmergencyModal(false);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-500/45 text-[10px] font-mono font-bold uppercase text-white"
+                >
+                  Desbloquear Alpha
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de Confirmación de Seguridad ActionOS (shell_execute / filesystem_write) */}
       {pendingApproval && (
@@ -6189,6 +7837,21 @@ export default function AlphaStandalonePage() {
                 </p>
               </div>
             </div>
+
+            {(pendingApproval.riskReason || pendingApproval.taintedTurn) && (
+              <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 space-y-1">
+                {pendingApproval.riskReason && (
+                  <div>
+                    <span className="font-bold text-amber-300">Motivo:</span> {pendingApproval.riskReason}
+                  </div>
+                )}
+                {pendingApproval.taintedTurn && (
+                  <div className="text-[10px] text-rose-300 font-mono">
+                    Turno marcado tras leer datos externos o documentos (web/Gmail/Notion/PDF/archivo): aprobación amplia de sesión desactivada.
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 font-mono text-[11px] text-gray-200 space-y-1.5 max-h-48 overflow-y-auto">
               {pendingApproval.toolName === 'shell_execute' ? (
@@ -6328,6 +7991,22 @@ export default function AlphaStandalonePage() {
                     {String(pendingApproval.arguments?.body || '').length > 500 ? '...' : ''}
                   </pre>
                 </>
+              ) : pendingApproval.toolName === 'filesystem_read' || pendingApproval.toolName === 'office_read_document' ? (
+                <>
+                  <div className="text-[10px] text-amber-300 uppercase">Lectura Puntual de Documento del Usuario:</div>
+                  <div className="text-cyan-300 break-all font-bold">{pendingApproval.arguments?.path}</div>
+                  <div className="text-gray-400 text-[10px] font-sans">
+                    Este archivo está fuera de tu Workspace Autorizado (p. ej. Documentos, Escritorio o Descargas). Permitirlo autoriza solo la lectura puntual de este archivo.
+                  </div>
+                </>
+              ) : pendingApproval.toolName === 'media_create_image' ? (
+                <>
+                  <div className="text-[10px] text-purple-300 uppercase">Generar o Sobrescribir Imagen con IA:</div>
+                  <div className="text-cyan-300 break-all">{pendingApproval.arguments?.outputPath}</div>
+                  {pendingApproval.arguments?.prompt && (
+                    <div className="text-gray-300 text-[10px] font-sans">Prompt: {String(pendingApproval.arguments.prompt).slice(0, 260)}</div>
+                  )}
+                </>
               ) : (
                 <>
                   <div className="text-[10px] text-gray-500 uppercase">Archivo a escribir:</div>
@@ -6365,17 +8044,19 @@ export default function AlphaStandalonePage() {
               >
                 Permitir una vez
               </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const id = pendingApproval.approvalId;
-                  setPendingApproval(null);
-                  await window.alphaAPI?.actionApprovalRespond?.(id, 'allow_session');
-                }}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-purple-600 text-[10px] font-mono font-bold uppercase text-white hover:opacity-90 transition-all"
-              >
-                Permitir en esta sesión
-              </button>
+              {pendingApproval.allowSession !== false && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const id = pendingApproval.approvalId;
+                    setPendingApproval(null);
+                    await window.alphaAPI?.actionApprovalRespond?.(id, 'allow_session');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-purple-600 text-[10px] font-mono font-bold uppercase text-white hover:opacity-90 transition-all"
+                >
+                  Permitir en esta sesión
+                </button>
+              )}
             </div>
           </div>
         </div>

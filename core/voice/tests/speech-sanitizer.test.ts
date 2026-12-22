@@ -36,6 +36,27 @@ function runSpeechSanitizerTests(): void {
     '¿Cuándo tenemos la reunión del viernes?'
   );
 
+  // 6. Preferencias configurables en caliente: paréntesis, '/' como 'barra' (preservando fechas y URLs) y reglas propias
+  assert.equal(
+    sanitizeTextForSpeech(
+      'Archivo guardado (C:/Users/demo/ventas.xlsx) el 22/12/2026 en https://ejemplo.com con Alfa y km/h',
+      {
+        omitParentheses: true,
+        slashMode: 'barra',
+        customReplacements: [{ from: 'Alfa', to: 'Alpha' }]
+      }
+    ),
+    'Archivo guardado el 22/12/2026 en con Alpha y km barra h'
+  );
+
+  assert.equal(
+    sanitizeTextForSpeech('Velocidad 120 km/h (opcional) el 05/01/2027', {
+      omitParentheses: false,
+      slashMode: 'omit'
+    }),
+    'Velocidad 120 km h (opcional) el 05/01/2027'
+  );
+
   console.log('ALL SPEECH SANITIZER TESTS PASSED');
 }
 

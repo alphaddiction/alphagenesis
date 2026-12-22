@@ -14,7 +14,9 @@ try {
   console.warn('⚠️ No se pudo registrar ts-node en Electron:', err.message);
 }
 
-const { app, BrowserWindow, globalShortcut, Tray, Menu, ipcMain, nativeImage, session, clipboard, desktopCapturer, screen, Notification, shell } = require('electron');
+const { app, BrowserWindow, globalShortcut, Tray, Menu, ipcMain, nativeImage, session, clipboard, desktopCapturer, screen, Notification, shell, dialog } = require('electron');
+const http = require('http');
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const { spawn, execSync } = require('child_process');
@@ -27,11 +29,35 @@ const memoryManager = require('./main/memory-manager');
 const aiProviderManager = require('./main/ai-provider-manager');
 const runtime = require('./main/runtime');
 const appAutoUpdater = require('./main/app-auto-updater');
+const {
+  isLoopbackAppOrigin,
+  installAuthorizedIpcGuard,
+  resolveSafeGenesisDocPath,
+  attachWindowSecurityGuards,
+  buildDesktopCspHeader,
+  isHomeDirectoryPath,
+  validateWorkspaceDirectoryCandidate,
+  resolveAuthorizedWorkspaceForIpc,
+  issueMainFolderPermission,
+  clearMainFolderPermissions,
+  authorizeWorkspaceOrFolderInMain,
+  validateAttachedDocumentCandidate,
+  issueMainFileReadGrant,
+  getMainAuthorizedReadFiles,
+  clearMainFileReadGrants,
+  recordAuthorizedCreatedPath,
+  clearMainCreatedPathGrants,
+  resolveAuthorizedOpenPath,
+  validateProfileAvatarDataUrl
+} = require('./main/ipc-security');
 
 let mainWindow = null;
 let bootWindow = null;
 let tray = null;
 let nextProcess = null;
+let nextServerReady = false;
+let mainPageLoaded = false;
+let retryMainLoadFn = null;
 
 const isPackaged = app.isPackaged || __dirname.includes('app.asar');
 if (isPackaged) {
@@ -48,15 +74,16 @@ const APP_PORT = process.env.PORT || '3001';
 const BOOT_MIN_DISPLAY_MS = 15000;
 let bootStartedAt = 0;
 
-// Spawnea el servidor Next.js en segundo plano usando el binario embebido (sin depender de npm global)
+// Spawnea el servidor Next.js en segundo plano usando el binario embebido (enlazado solo a 127.0.0.1)
 function startNextServer() {
   const nextCliPath = path.join(rootDir, 'node_modules', 'next', 'dist', 'bin', 'next');
   const mode = isPackaged ? 'start' : 'dev';
   const args = isPackaged
-    ? [nextCliPath, 'start', '-p', APP_PORT]
-    : [nextCliPath, 'dev', '--webpack', '-p', APP_PORT];
+    ? [nextCliPath, 'start', '-H', '127.0.0.1', '-p', APP_PORT]
+    : [nextCliPath, 'dev', '--webpack', '-H', '127.0.0.1', '-p', APP_PORT];
 
-  console.log(`🚀 Iniciando servidor Next.js en segundo plano (${mode}) en puerto ${APP_PORT}...`);
+  console.log(`🚀 Iniciando servidor Next.js en segundo plano (${mode}) en http://127.0.0.1:${APP_PORT}...`);
+  nextServerReady = false;
   nextProcess = spawn(process.execPath, args, {
     cwd: rootDir,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -64,6 +91,7 @@ function startNextServer() {
       ...process.env,
       ELECTRON_RUN_AS_NODE: '1',
       NODE_ENV: isPackaged ? 'production' : 'development',
+      HOSTNAME: '127.0.0.1',
       PORT: APP_PORT
     }
   });
@@ -72,8 +100,22 @@ function startNextServer() {
     console.error('❌ [Next.js SPAWN ERROR]:', err);
   });
 
+  nextProcess.on('exit', (code, signal) => {
+    nextServerReady = false;
+    if (!app.isQuitting) {
+      console.error(`❌ [Next.js EXIT] El servidor salió inesperadamente (code=${code}, signal=${signal}).`);
+    }
+  });
+
   nextProcess.stdout.on('data', (data) => {
-    console.log(`[Next.js STDOUT]: ${data}`);
+    const text = String(data);
+    if (/Ready in/i.test(text)) {
+      nextServerReady = true;
+      if (!mainPageLoaded && typeof retryMainLoadFn === 'function') {
+        retryMainLoadFn(50);
+      }
+    }
+    console.log(`[Next.js STDOUT]: ${text}`);
   });
 
   nextProcess.stderr.on('data', (data) => {
@@ -109,13 +151,25 @@ function createBootWindow() {
     resizable: false,
     icon: getAppIconPath(),
     webPreferences: {
-      nodeIntegration: true,
-      contextIsolation: false
+      preload: path.join(__dirname, 'boot-preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true
     }
   });
 
+  attachWindowSecurityGuards(bootWindow, () => APP_PORT, {
+    isBootWindow: true,
+    bootHtmlPath: path.join(__dirname, 'boot.html')
+  });
+  bootWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription) => {
+    console.error(`[BootWindow] Fallo cargando boot.html (${errorCode}): ${errorDescription}`);
+  });
   bootWindow.setIgnoreMouseEvents(true);
-  bootWindow.loadFile(path.join(__dirname, 'boot.html'));
+  bootWindow.loadFile(path.join(__dirname, 'boot.html')).catch((err) => {
+    console.error('[BootWindow] Error al abrir boot.html:', err?.message || err);
+  });
 
   bootWindow.on('closed', () => {
     bootWindow = null;
@@ -139,10 +193,13 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
       backgroundThrottling: false
     }
   });
 
+  attachWindowSecurityGuards(mainWindow, () => APP_PORT, { isBootWindow: false });
   mainWindow.setMenuBarVisibility(false);
   mainWindow.setMenu(null);
 
@@ -159,77 +216,195 @@ function createWindow() {
     if (!mainWindow.isMaximized()) {
       mainWindow.maximize();
     }
-    mainWindow.show();
+    if (!mainWindow.isVisible()) {
+      mainWindow.show();
+    }
     mainWindow.focus();
   };
 
-  const loadURLWithRetry = () => {
-    if (!mainWindow) return;
-    mainWindow.loadURL(`http://localhost:${APP_PORT}/alpha`).then(() => {
-      if (!bootWindow || bootWindow.isDestroyed()) {
-        showMaximizedMainWindow();
-        return;
-      }
+  let revealScheduled = false;
+  let activeRetryTimer = null;
+  let activeLoadWatchdog = null;
+  let loadingAttemptInFlight = false;
+  let currentAttemptId = 0;
+  mainPageLoaded = false;
 
-      const elapsedMs = Date.now() - (bootStartedAt || Date.now());
-      const remainingMs = Math.max(0, BOOT_MIN_DISPLAY_MS - elapsedMs);
+  const scheduleRevealMainWindow = () => {
+    if (revealScheduled || !mainWindow || mainWindow.isDestroyed()) return;
+    revealScheduled = true;
 
-      const revealMainWindow = () => {
-        if (bootWindow && !bootWindow.isDestroyed()) {
-          bootWindow.webContents.send(
-            'init-status',
-            JSON.stringify({ progress: 100, phase: 'ui', fadeOut: true, message: 'Alpha en línea.' })
-          );
-          setTimeout(() => {
-            if (bootWindow && !bootWindow.isDestroyed()) {
-              bootWindow.close();
-            }
-            showMaximizedMainWindow();
-          }, 280);
-        } else {
-          showMaximizedMainWindow();
-        }
-      };
+    if (!bootWindow || bootWindow.isDestroyed()) {
+      showMaximizedMainWindow();
+      return;
+    }
 
-      if (remainingMs <= 300) {
-        revealMainWindow();
-        return;
-      }
+    const elapsedMs = Date.now() - (bootStartedAt || Date.now());
+    const remainingMs = Math.max(0, BOOT_MIN_DISPLAY_MS - elapsedMs);
 
-      const waitStart = Date.now();
-      const bootPhases = [
-        'Sincronizando geometría primordial...',
-        'Calibrando interfaz cognitiva...',
-        'Preparando sensores de voz y contexto...',
-        'Estabilizando entorno Alpha...'
-      ];
-
-      const ticker = setInterval(() => {
-        if (!bootWindow || bootWindow.isDestroyed()) {
-          clearInterval(ticker);
-          return;
-        }
-        const ratio = Math.min(1, (Date.now() - waitStart) / remainingMs);
-        const pct = Math.round(88 + ratio * 11); // Avanza suave de 88% a 99%
-        const msgIdx = Math.min(bootPhases.length - 1, Math.floor(ratio * bootPhases.length));
+    const revealMainWindow = () => {
+      if (bootWindow && !bootWindow.isDestroyed()) {
         bootWindow.webContents.send(
           'init-status',
-          JSON.stringify({ progress: pct, phase: 'ui', message: bootPhases[msgIdx] })
+          JSON.stringify({ progress: 100, phase: 'ui', fadeOut: true, message: 'Alpha en línea.' })
         );
-        if (ratio >= 1) {
-          clearInterval(ticker);
-          revealMainWindow();
-        }
-      }, 250);
-    }).catch(() => {
-      console.log('Servidor Alpha no está listo, reintentando en 1000ms...');
-      setTimeout(loadURLWithRetry, 1000);
-    });
+        setTimeout(() => {
+          if (bootWindow && !bootWindow.isDestroyed()) {
+            bootWindow.close();
+          }
+          showMaximizedMainWindow();
+        }, 280);
+      } else {
+        showMaximizedMainWindow();
+      }
+    };
+
+    if (remainingMs <= 300) {
+      revealMainWindow();
+      return;
+    }
+
+    const waitStart = Date.now();
+    const bootPhases = [
+      'Sincronizando geometría primordial...',
+      'Calibrando interfaz cognitiva...',
+      'Preparando sensores de voz y contexto...',
+      'Estabilizando entorno Alpha...'
+    ];
+
+    const ticker = setInterval(() => {
+      if (!bootWindow || bootWindow.isDestroyed()) {
+        clearInterval(ticker);
+        return;
+      }
+      const ratio = Math.min(1, (Date.now() - waitStart) / remainingMs);
+      const pct = Math.round(88 + ratio * 11); // Avanza suave de 88% a 99%
+      const msgIdx = Math.min(bootPhases.length - 1, Math.floor(ratio * bootPhases.length));
+      bootWindow.webContents.send(
+        'init-status',
+        JSON.stringify({ progress: pct, phase: 'ui', message: bootPhases[msgIdx] })
+      );
+      if (ratio >= 1) {
+        clearInterval(ticker);
+        revealMainWindow();
+      }
+    }, 250);
   };
+
+  const probeLoopbackHttp = () =>
+    new Promise((resolve) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: Number(APP_PORT),
+          path: '/',
+          method: 'HEAD',
+          timeout: 1500
+        },
+        (res) => {
+          res.resume();
+          resolve(Boolean(res.statusCode && res.statusCode < 500));
+        }
+      );
+      req.on('timeout', () => {
+        req.destroy();
+        resolve(false);
+      });
+      req.on('error', () => resolve(false));
+      req.end();
+    });
+
+  const scheduleNextRetry = (delayMs = 1000) => {
+    if (mainPageLoaded || app.isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+    if (activeRetryTimer) clearTimeout(activeRetryTimer);
+    activeRetryTimer = setTimeout(() => {
+      activeRetryTimer = null;
+      loadURLWithRetry();
+    }, delayMs);
+  };
+
+  const loadURLWithRetry = async () => {
+    if (!mainWindow || mainWindow.isDestroyed() || mainPageLoaded || loadingAttemptInFlight || app.isQuitting) {
+      return;
+    }
+
+    // Esperar a que Next.js esté aceptando HTTP en 127.0.0.1 antes de lanzar Chromium loadURL
+    if (!nextServerReady) {
+      const httpAlive = await probeLoopbackHttp();
+      if (!httpAlive) {
+        scheduleNextRetry(600);
+        return;
+      }
+      nextServerReady = true;
+    }
+
+    const attemptId = ++currentAttemptId;
+    loadingAttemptInFlight = true;
+    if (activeLoadWatchdog) clearTimeout(activeLoadWatchdog);
+    activeLoadWatchdog = setTimeout(() => {
+      if (attemptId === currentAttemptId && !mainPageLoaded && loadingAttemptInFlight && mainWindow && !mainWindow.isDestroyed()) {
+        console.warn('[MainWindow] Tiempo de carga excedido; reintentando conexión con interfaz local...');
+        loadingAttemptInFlight = false;
+        scheduleNextRetry(800);
+      }
+    }, 35000);
+
+    try {
+      await mainWindow.loadURL(`http://127.0.0.1:${APP_PORT}/alpha`);
+      if (attemptId !== currentAttemptId) return;
+      if (activeLoadWatchdog) clearTimeout(activeLoadWatchdog);
+      loadingAttemptInFlight = false;
+      mainPageLoaded = true;
+      scheduleRevealMainWindow();
+    } catch (err) {
+      if (attemptId !== currentAttemptId) return;
+      if (activeLoadWatchdog) clearTimeout(activeLoadWatchdog);
+      loadingAttemptInFlight = false;
+      console.log(`Servidor Alpha aún preparando interfaz (${err?.code || err?.message || 'reintentando'}), reintentando en 1000ms...`);
+      scheduleNextRetry(1000);
+    }
+  };
+
+  retryMainLoadFn = (delayMs = 500) => {
+    if (mainPageLoaded || app.isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+    currentAttemptId += 1;
+    loadingAttemptInFlight = false;
+    if (activeLoadWatchdog) clearTimeout(activeLoadWatchdog);
+    scheduleNextRetry(delayMs);
+  };
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    const currentUrl = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.getURL() : '';
+    if (isLoopbackAppOrigin(currentUrl, () => APP_PORT)) {
+      mainPageLoaded = true;
+      loadingAttemptInFlight = false;
+      if (activeLoadWatchdog) clearTimeout(activeLoadWatchdog);
+      scheduleRevealMainWindow();
+    }
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    if (errorCode === -3) return; // ERR_ABORTED normal al reintentar
+    console.warn(`[MainWindow] did-fail-load (${errorCode}): ${errorDescription} [${validatedURL}]`);
+    if (!mainPageLoaded) {
+      currentAttemptId += 1;
+      loadingAttemptInFlight = false;
+      if (activeLoadWatchdog) clearTimeout(activeLoadWatchdog);
+      scheduleNextRetry(1000);
+    }
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.error('[MainWindow] Renderer terminado inesperadamente:', details?.reason || 'unknown');
+    if (!mainPageLoaded && details?.reason !== 'clean-exit') {
+      retryMainLoadFn?.(1000);
+    }
+  });
 
   loadURLWithRetry();
 
   mainWindow.on('close', () => {
+    if (activeRetryTimer) clearTimeout(activeRetryTimer);
+    if (activeLoadWatchdog) clearTimeout(activeLoadWatchdog);
     app.isQuitting = true;
     terminateAllProcesses();
     app.quit();
@@ -243,6 +418,10 @@ function terminateAllProcesses() {
   try {
     const { agendaReminderService } = require('../../core/action-os/timers/agenda-reminder-service');
     agendaReminderService.stopWatcher();
+  } catch {}
+  try {
+    const { killTrackedShellProcesses } = require('../../core/action-os/executors/shell-executor');
+    killTrackedShellProcesses();
   } catch {}
 
   if (nextProcess && nextProcess.pid) {
@@ -394,17 +573,59 @@ app.whenReady().then(async () => {
   ]);
 
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    if (allowedPermissions.has(permission)) {
+    const senderUrl = webContents ? webContents.getURL() : '';
+    if (allowedPermissions.has(permission) && isLoopbackAppOrigin(senderUrl, () => APP_PORT)) {
       return callback(true);
     }
     callback(false);
   });
 
-  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
-    if (allowedPermissions.has(permission)) {
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    const candidateOrigin = requestingOrigin || (webContents ? webContents.getURL() : '');
+    if (allowedPermissions.has(permission) && isLoopbackAppOrigin(candidateOrigin, () => APP_PORT)) {
       return true;
     }
     return false;
+  });
+
+  const cspHeaderValue = buildDesktopCspHeader({ appPort: APP_PORT, isPackaged });
+  session.defaultSession.webRequest.onHeadersReceived(
+    { urls: [`http://127.0.0.1:${APP_PORT}/*`, `http://localhost:${APP_PORT}/*`] },
+    (details, callback) => {
+      const nextHeaders = { ...(details.responseHeaders || {}) };
+      const existingLower = new Map(Object.keys(nextHeaders).map((k) => [k.toLowerCase(), k]));
+      if (!existingLower.has('x-content-type-options')) {
+        nextHeaders['X-Content-Type-Options'] = ['nosniff'];
+      }
+      if (!existingLower.has('x-frame-options')) {
+        nextHeaders['X-Frame-Options'] = ['DENY'];
+      }
+      if (!existingLower.has('referrer-policy')) {
+        nextHeaders['Referrer-Policy'] = ['no-referrer'];
+      }
+      if (!existingLower.has('content-security-policy')) {
+        nextHeaders['Content-Security-Policy'] = [cspHeaderValue];
+      }
+      callback({ responseHeaders: nextHeaders });
+    }
+  );
+
+  app.on('child-process-gone', (_event, details) => {
+    const serviceName = String(details?.serviceName || details?.name || '');
+    const isNetworkProc =
+      details?.type === 'Utility' && /network/i.test(serviceName);
+    if (isNetworkProc) {
+      console.warn(`[Main] Servicio de red Chromium reiniciado (${details?.reason || 'crashed'}).`);
+      if (!mainPageLoaded && mainWindow && !mainWindow.isDestroyed() && typeof retryMainLoadFn === 'function') {
+        retryMainLoadFn(700);
+      }
+    }
+  });
+
+  app.on('web-contents-created', (_, contents) => {
+    contents.on('will-attach-webview', (event) => {
+      event.preventDefault();
+    });
   });
 
   // 1. Mostrar pantalla de Boot inmediatamente
@@ -458,6 +679,7 @@ app.on('will-quit', () => {
 // ==========================================
 // CANALES IPC - CORE DE ALPHA DESKTOP
 // ==========================================
+installAuthorizedIpcGuard(ipcMain, () => APP_PORT);
 
 ipcMain.handle('get-system-status', async () => {
   const mem = process.memoryUsage();
@@ -487,8 +709,27 @@ function maskSecretPreview(secret) {
   return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
 }
 
+function isEmptyOrMaskedSecretInput(value) {
+  if (value === undefined || value === null) return true;
+  const clean = String(value).trim();
+  if (!clean) return true;
+  return clean.includes('••••');
+}
+
 function sanitizeConfigForRenderer(cfg) {
   const safe = { ...(cfg || {}) };
+  safe.apiKeyConfigured = Boolean(safe.apiKey && String(safe.apiKey).trim());
+  safe.apiKeyPreview = safe.apiKeyConfigured ? maskSecretPreview(safe.apiKey) : '';
+  delete safe.apiKey;
+
+  safe.cloudGatewayTokenConfigured = Boolean(
+    safe.cloudGatewayToken && String(safe.cloudGatewayToken).trim()
+  );
+  safe.cloudGatewayTokenPreview = safe.cloudGatewayTokenConfigured
+    ? maskSecretPreview(safe.cloudGatewayToken)
+    : '';
+  delete safe.cloudGatewayToken;
+
   safe.cloudAdminConfigured = Boolean(safe.cloudAdminSecret && String(safe.cloudAdminSecret).trim());
   delete safe.cloudAdminSecret;
   safe.notionConfigured = Boolean(safe.notionToken && String(safe.notionToken).trim());
@@ -508,6 +749,14 @@ function sanitizeConfigForRenderer(cfg) {
   delete safe.googleClientSecret;
   delete safe.googleAccessToken;
   delete safe.googleRefreshToken;
+
+  delete safe.encryptedSecrets;
+  delete safe.vaultVersion;
+  safe.vaultStatus = configManager.getVaultStatus();
+  safe.homeDirectoryPath = os.homedir();
+  safe.defaultWorkspaceDir = configManager.getDefaultWorkspaceDir();
+  safe.homeWorkspaceAuthorized = Boolean(safe.homeWorkspaceAuthorized === true);
+  safe.homeWorkspaceRestrictedWarning = Boolean(configManager.homeWorkspaceWasRestricted);
   return safe;
 }
 
@@ -515,8 +764,41 @@ ipcMain.handle('get-config', async () => {
   return sanitizeConfigForRenderer(configManager.getConfig());
 });
 
+async function confirmWorkspaceFolderInMain({ canonicalPath, isHome, kind }) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return false;
+  }
+  const res = await dialog.showMessageBox(mainWindow, {
+    type: isHome ? 'warning' : 'question',
+    title: isHome
+      ? 'Confirmar alcance completo de carpeta personal'
+      : 'Confirmar carpeta autorizada para Alpha',
+    message: isHome
+      ? '¿Autorizar tu directorio personal completo como espacio de Alpha?'
+      : kind === 'authorizedFolder'
+        ? '¿Añadir esta carpeta a las rutas autorizadas de Alpha?'
+        : '¿Establecer esta carpeta como espacio de trabajo de Alpha?',
+    detail: isHome
+      ? `Ruta: ${canonicalPath}\n\nAlpha puede leer archivos y crear documentos nuevos dentro del espacio autorizado sin confirmar cada vez. Autorizar toda tu carpeta personal da acceso a Documentos, Escritorio, Descargas y otras subcarpetas.`
+      : `Ruta solicitada: ${canonicalPath}\n\nAlpha podrá leer archivos y crear documentos nuevos dentro de esta carpeta sin confirmación repetida.`,
+    buttons: ['Cancelar', isHome ? 'Autorizar carpeta personal completa' : 'Autorizar carpeta'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  });
+  return res.response === 1;
+}
+
 ipcMain.handle('save-config', async (event, newConfig) => {
+  const currentConfig = configManager.getConfig();
   const cleanPatch = { ...(newConfig || {}) };
+  const rendererRequestedHomeRevoke = cleanPatch.homeWorkspaceAuthorized === false;
+  // Nunca confiar en `homeWorkspaceAuthorized: true` recibido desde el renderer
+  delete cleanPatch.homeWorkspaceAuthorized;
+  delete cleanPatch.apiKeyConfigured;
+  delete cleanPatch.apiKeyPreview;
+  delete cleanPatch.cloudGatewayTokenConfigured;
+  delete cleanPatch.cloudGatewayTokenPreview;
   delete cleanPatch.cloudAdminConfigured;
   delete cleanPatch.notionConfigured;
   delete cleanPatch.notionTokenPreview;
@@ -524,20 +806,88 @@ ipcMain.handle('save-config', async (event, newConfig) => {
   delete cleanPatch.googleClientSecretConfigured;
   delete cleanPatch.googleClientSecretPreview;
   delete cleanPatch.googleConfigured;
-  if (cleanPatch.cloudAdminSecret === undefined) {
-    delete cleanPatch.cloudAdminSecret;
+  delete cleanPatch.vaultStatus;
+  delete cleanPatch.encryptedSecrets;
+  delete cleanPatch.vaultVersion;
+  delete cleanPatch.homeDirectoryPath;
+  delete cleanPatch.defaultWorkspaceDir;
+  delete cleanPatch.homeWorkspaceRestrictedWarning;
+
+  const defaultWsDir = configManager.getDefaultWorkspaceDir();
+  let homeAuthorizedByMain = false;
+
+  if (cleanPatch.workspaceDir !== undefined) {
+    const cleanWs = String(cleanPatch.workspaceDir || '').trim();
+    const effectiveWs = cleanWs || defaultWsDir;
+    const authResult = await authorizeWorkspaceOrFolderInMain(effectiveWs, {
+      currentConfig,
+      defaultWorkspaceDir: defaultWsDir,
+      kind: 'workspace',
+      confirmInMain: confirmWorkspaceFolderInMain
+    });
+    cleanPatch.workspaceDir = authResult.canonicalPath;
+    if (authResult.isHome && authResult.homeConfirmedByMain) {
+      homeAuthorizedByMain = true;
+    }
+  } else if (rendererRequestedHomeRevoke && isHomeDirectoryPath(currentConfig.workspaceDir)) {
+    cleanPatch.workspaceDir = defaultWsDir;
   }
-  if (cleanPatch.notionToken === undefined) {
-    delete cleanPatch.notionToken;
+
+  if (Array.isArray(cleanPatch.authorizedFolders)) {
+    const validatedFolders = [];
+    for (const dir of cleanPatch.authorizedFolders) {
+      if (typeof dir !== 'string' || !dir.trim()) continue;
+      if (rendererRequestedHomeRevoke && isHomeDirectoryPath(dir)) continue;
+      const authFolder = await authorizeWorkspaceOrFolderInMain(dir, {
+        currentConfig,
+        defaultWorkspaceDir: defaultWsDir,
+        kind: 'authorizedFolder',
+        confirmInMain: confirmWorkspaceFolderInMain
+      });
+      validatedFolders.push(authFolder.canonicalPath);
+      if (authFolder.isHome && authFolder.homeConfirmedByMain) {
+        homeAuthorizedByMain = true;
+      }
+    }
+    cleanPatch.authorizedFolders = validatedFolders;
+  } else if (rendererRequestedHomeRevoke && Array.isArray(currentConfig.authorizedFolders)) {
+    cleanPatch.authorizedFolders = currentConfig.authorizedFolders.filter((d) => !isHomeDirectoryPath(d));
   }
-  if (cleanPatch.googleClientSecret === undefined) {
-    delete cleanPatch.googleClientSecret;
+
+  if (rendererRequestedHomeRevoke) {
+    cleanPatch.homeWorkspaceAuthorized = false;
+  } else if (cleanPatch.workspaceDir !== undefined || cleanPatch.authorizedFolders !== undefined) {
+    const nextWs = cleanPatch.workspaceDir !== undefined ? cleanPatch.workspaceDir : currentConfig.workspaceDir;
+    const nextExtras =
+      cleanPatch.authorizedFolders !== undefined
+        ? cleanPatch.authorizedFolders
+        : Array.isArray(currentConfig.authorizedFolders)
+          ? currentConfig.authorizedFolders
+          : [];
+    const includesHome = isHomeDirectoryPath(nextWs) || nextExtras.some((d) => isHomeDirectoryPath(d));
+    cleanPatch.homeWorkspaceAuthorized = Boolean(
+      includesHome && (homeAuthorizedByMain || currentConfig.homeWorkspaceAuthorized === true)
+    );
   }
-  if (cleanPatch.googleAccessToken === undefined) {
-    delete cleanPatch.googleAccessToken;
+
+  const protectedSecretKeys = [
+    'apiKey',
+    'cloudGatewayToken',
+    'cloudAdminSecret',
+    'notionToken',
+    'googleClientSecret',
+    'googleAccessToken',
+    'googleRefreshToken'
+  ];
+  for (const secretKey of protectedSecretKeys) {
+    if (isEmptyOrMaskedSecretInput(cleanPatch[secretKey])) {
+      delete cleanPatch[secretKey];
+    } else {
+      cleanPatch[secretKey] = String(cleanPatch[secretKey]).trim();
+    }
   }
-  if (cleanPatch.googleRefreshToken === undefined) {
-    delete cleanPatch.googleRefreshToken;
+  if (cleanPatch.profileAvatarDataUrl !== undefined) {
+    cleanPatch.profileAvatarDataUrl = validateProfileAvatarDataUrl(cleanPatch.profileAvatarDataUrl);
   }
   const updated = configManager.saveConfig(cleanPatch);
   try {
@@ -591,7 +941,7 @@ ipcMain.handle('get-genesis-docs', async () => {
 });
 
 ipcMain.handle('get-genesis-doc-content', async (event, fileName) => {
-  const filePath = path.join(rootDir, 'docs/PROJECT_GENESIS', fileName);
+  const filePath = resolveSafeGenesisDocPath(path.join(rootDir, 'docs/PROJECT_GENESIS'), fileName);
   if (!fs.existsSync(filePath)) return '';
   return fs.readFileSync(filePath, 'utf8');
 });
@@ -677,6 +1027,7 @@ function ensureActionApprovalHandler() {
 
         pendingToolApprovals.set(req.approvalId, {
           toolName: req.toolName,
+          allowSession: req.allowSession !== false,
           wasHidden,
           wasMinimized,
           resolve: (decision) => {
@@ -869,8 +1220,113 @@ function ensureNativeDesktopProviders() {
       }
     });
     agendaReminderService.startWatcher(30000);
+    ensureEmergencyModeBindings();
   } catch (e) {
     console.error('[Main] No se pudieron registrar proveedores nativos de escritorio:', e);
+  }
+}
+
+let emergencyBindingsRegistered = false;
+
+function broadcastEmergencyState(state) {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('emergency-mode-changed', state);
+    }
+  } catch {}
+}
+
+function ensureEmergencyModeBindings() {
+  if (emergencyBindingsRegistered) return;
+  emergencyBindingsRegistered = true;
+  try {
+    const { emergencyModeManager } = require('../../core/security-os');
+    const { ActionToolBridge } = require('../../core/action-os/bridge/action-tool-bridge');
+    const { desktopTimerService } = require('../../core/action-os/timers/desktop-timer-service');
+    const { agendaReminderService } = require('../../core/action-os/timers/agenda-reminder-service');
+
+    emergencyModeManager.registerStopHandler(() => {
+      for (const [id, entry] of pendingToolApprovals.entries()) {
+        pendingToolApprovals.delete(id);
+        try {
+          entry.resolve('deny');
+        } catch {}
+      }
+      ActionToolBridge.resetSessionApprovals();
+      ActionToolBridge.clearAuthorizedReadFiles();
+      clearMainFolderPermissions();
+      clearMainFileReadGrants();
+      clearMainCreatedPathGrants();
+
+      try {
+        agendaReminderService.stopWatcher();
+      } catch {}
+      try {
+        for (const t of desktopTimerService.listTimers()) {
+          if (t.status === 'scheduled') {
+            desktopTimerService.cancelTimer(t.timerId);
+          }
+        }
+      } catch {}
+      try {
+        const updated = configManager.saveConfig({
+          userConsents: {
+            continuousListening: false,
+            ambientListening: false
+          }
+        });
+        syncUpdatedConfigToCore(updated);
+      } catch {}
+      return 0;
+    });
+  } catch (err) {
+    console.error('[Main] No se pudieron enlazar hooks de Modo de Emergencia:', err);
+  }
+}
+
+async function revokeGatewayInstallationToken(cfg) {
+  const gatewayUrl = String(cfg?.cloudGatewayUrl || '').trim().replace(/\/+$/, '');
+  const token = String(cfg?.cloudGatewayToken || '').trim();
+  if (!gatewayUrl || !token) {
+    return {
+      attempted: false,
+      revoked: false,
+      tokenType: 'no-gateway',
+      reason: 'Esta instalación no tiene Gateway ni token configurado.'
+    };
+  }
+
+  try {
+    const response = await fetch(`${gatewayUrl}/v1/token/self-revoke`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`
+      },
+      signal: AbortSignal.timeout(6000)
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        attempted: true,
+        revoked: false,
+        tokenType: 'offline-or-error',
+        reason: body?.error || `El Gateway respondió HTTP ${response.status} al intentar revocar el token.`
+      };
+    }
+    return {
+      attempted: true,
+      revoked: Boolean(body?.revoked),
+      tokenType: String(body?.tokenType || (body?.revoked ? 'individual-kv' : 'shared-static')),
+      ...(body?.reason ? { reason: String(body.reason) } : {}),
+      ...(body?.tokenId ? { tokenId: String(body.tokenId) } : {})
+    };
+  } catch (err) {
+    return {
+      attempted: true,
+      revoked: false,
+      tokenType: 'offline-or-error',
+      reason: `No se pudo contactar con el Gateway (${err?.message || 'sin conexión'}). El bloqueo local sigue activo.`
+    };
   }
 }
 
@@ -878,7 +1334,10 @@ ipcMain.handle('action-approval-respond', async (event, { approvalId, decision }
   const entry = pendingToolApprovals.get(approvalId);
   if (entry) {
     pendingToolApprovals.delete(approvalId);
-    const chosen = decision || 'deny';
+    let chosen = decision || 'deny';
+    if (chosen === 'allow_session' && entry.allowSession === false) {
+      chosen = 'deny';
+    }
     if (
       entry.toolName === 'screen_capture_analyze' &&
       (entry.wasHidden || entry.wasMinimized) &&
@@ -911,23 +1370,69 @@ ipcMain.on('alpha-core-chat-stream', async (event, { requestId, message, history
   ensureNativeDesktopProviders();
   const { brainOS } = require('../../core/brain-os');
   const { eventBus: coreEventBus } = require('../../core/genesis-core');
-  const candidateWs = (workspaceDir && workspaceDir.trim()) || configManager.getConfig().workspaceDir || '';
-  const effectiveWorkspaceDir = candidateWs && fs.existsSync(candidateWs) ? candidateWs : rootDir;
-  const unsubToolStatus = coreEventBus.subscribe('action:tool-status', (ev) => {
-    const payload = ev?.payload || {};
-    if (payload.requestId !== requestId) return;
-    const statusLabel =
-      payload.phase === 'running' ? `Ejecutando ${payload.toolName}...` : '';
-    try {
-      event.sender.send('chat-stream-chunk', {
-        requestId,
-        text: '',
-        done: false,
-        toolStatus: statusLabel
-      });
-    } catch {}
-  });
+  const { ActionToolBridge } = require('../../core/action-os/bridge/action-tool-bridge');
+  let unsubToolStatus = null;
+  let unsubGeneratedMedia = null;
+  let unsubCreatedFile = null;
   try {
+    const effectiveWorkspaceDir = resolveAuthorizedWorkspaceForIpc(
+      workspaceDir,
+      configManager.getConfig(),
+      configManager.getDefaultWorkspaceDir()
+    );
+    ActionToolBridge.setAuthorizedReadFiles(getMainAuthorizedReadFiles());
+
+    unsubToolStatus = coreEventBus.subscribe('action:tool-status', (ev) => {
+      const payload = ev?.payload || {};
+      if (payload.requestId !== requestId) return;
+      const statusLabel =
+        payload.phase === 'running' ? `Ejecutando ${payload.toolName}...` : '';
+      try {
+        event.sender.send('chat-stream-chunk', {
+          requestId,
+          text: '',
+          done: false,
+          toolStatus: statusLabel
+        });
+      } catch {}
+    });
+    unsubGeneratedMedia = coreEventBus.subscribe('action:generated-media', (ev) => {
+      const payload = ev?.payload || {};
+      if (payload.requestId !== requestId || !payload.base64) return;
+      try {
+        event.sender.send('chat-stream-chunk', {
+          requestId,
+          text: '',
+          done: false,
+          mediaItem: {
+            mimeType: payload.mimeType || 'image/png',
+            base64: payload.base64,
+            outputPath: payload.outputPath || '',
+            model: payload.model,
+            caption: payload.caption,
+            remainingWeeklyImages: payload.remainingWeeklyImages ?? null
+          }
+        });
+      } catch {}
+    });
+    unsubCreatedFile = coreEventBus.subscribe('action:created-file', (ev) => {
+      const payload = ev?.payload || {};
+      if (payload.requestId !== requestId || !payload.filePath) return;
+      recordAuthorizedCreatedPath(payload.filePath, payload.folderPath);
+      try {
+        event.sender.send('chat-stream-chunk', {
+          requestId,
+          text: '',
+          done: false,
+          createdFileItem: {
+            kind: payload.kind || 'file',
+            filePath: payload.filePath,
+            fileName: payload.fileName || path.basename(payload.filePath),
+            folderPath: payload.folderPath || path.dirname(payload.filePath)
+          }
+        });
+      } catch {}
+    });
     await brainOS.executeChatStream(
       requestId,
       message,
@@ -966,6 +1471,12 @@ ipcMain.on('alpha-core-chat-stream', async (event, { requestId, message, history
     if (typeof unsubToolStatus === 'function') {
       unsubToolStatus();
     }
+    if (typeof unsubGeneratedMedia === 'function') {
+      unsubGeneratedMedia();
+    }
+    if (typeof unsubCreatedFile === 'function') {
+      unsubCreatedFile();
+    }
   }
 });
 
@@ -975,8 +1486,37 @@ ipcMain.handle('get-orchestrator-history', async () => {
 });
 
 ipcMain.handle('execute-action', async (event, actionData) => {
+  const cfg = configManager.getConfig();
+  const defaultWs = configManager.getDefaultWorkspaceDir();
+  const safeData = { ...(actionData || {}) };
+  const rawWsId = typeof safeData.workspaceId === 'string' ? safeData.workspaceId.trim() : '';
+  const looksLikePath = Boolean(
+    rawWsId && (path.isAbsolute(rawWsId) || /[\\/]/.test(rawWsId) || rawWsId.includes('..'))
+  );
+  const authorizedWs = resolveAuthorizedWorkspaceForIpc(
+    looksLikePath ? rawWsId : '',
+    cfg,
+    defaultWs
+  );
+  if (looksLikePath) {
+    safeData.workspaceId = authorizedWs;
+  }
+
+  if (safeData.executorId === 'shell') {
+    const { evaluateShellCommand } = require('../../core/security-os/shell-policy');
+    const cmd = String(safeData?.parameters?.command || '');
+    const shellCheck = evaluateShellCommand(cmd, safeData?.parameters?.cwd, authorizedWs, false);
+    if (shellCheck.decision !== 'allow') {
+      throw new Error('Ejecución directa de shell restringida fuera del flujo con confirmación ActionToolBridge.');
+    }
+    safeData.parameters = {
+      ...(safeData.parameters || {}),
+      workspacePath: authorizedWs,
+      cwd: shellCheck.normalizedCwd
+    };
+  }
   const { actionOS } = require('../../core/genesis-core');
-  return actionOS.execute(actionData);
+  return actionOS.execute(safeData);
 });
 
 ipcMain.handle('get-action-queue', async () => {
@@ -1004,8 +1544,22 @@ ipcMain.handle('workspace-create', async (event, { name, description, icon, colo
 });
 
 ipcMain.handle('workspace-update', async (event, { workspaceId, updates }) => {
+  const cleanUpdates = { ...(updates || {}) };
+  if (cleanUpdates.configuration && typeof cleanUpdates.configuration.path === 'string' && cleanUpdates.configuration.path.trim()) {
+    const cfg = configManager.getConfig();
+    const authRes = await authorizeWorkspaceOrFolderInMain(cleanUpdates.configuration.path, {
+      currentConfig: cfg,
+      defaultWorkspaceDir: configManager.getDefaultWorkspaceDir(),
+      kind: 'workspaceUpdate',
+      confirmInMain: confirmWorkspaceFolderInMain
+    });
+    cleanUpdates.configuration = {
+      ...cleanUpdates.configuration,
+      path: authRes.canonicalPath
+    };
+  }
   const { workspaceService } = require('../../core/genesis-core');
-  return workspaceService.updateWorkspace(workspaceId, updates);
+  return workspaceService.updateWorkspace(workspaceId, cleanUpdates);
 });
 
 ipcMain.handle('workspace-delete', async (event, workspaceId) => {
@@ -1113,8 +1667,35 @@ ipcMain.handle('action-list', async (event, workspaceId) => {
 });
 
 ipcMain.handle('action-register', async (event, { executorId, name, description, parameters, workspaceId, planId, goalId, requestId, metadata }) => {
+  const cfg = configManager.getConfig();
+  const defaultWs = configManager.getDefaultWorkspaceDir();
+  const rawWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+  const looksLikePath = Boolean(
+    rawWsId && (path.isAbsolute(rawWsId) || /[\\/]/.test(rawWsId) || rawWsId.includes('..'))
+  );
+  const authorizedWs = resolveAuthorizedWorkspaceForIpc(
+    looksLikePath ? rawWsId : '',
+    cfg,
+    defaultWs
+  );
+  const safeWorkspaceId = looksLikePath ? authorizedWs : workspaceId;
+  let safeParameters = parameters;
+
+  if (executorId === 'shell') {
+    const { evaluateShellCommand } = require('../../core/security-os/shell-policy');
+    const cmd = String(parameters?.command || '');
+    const shellCheck = evaluateShellCommand(cmd, parameters?.cwd, authorizedWs, false);
+    if (shellCheck.decision !== 'allow') {
+      throw new Error('Registro directo de shell no seguro bloqueado: utiliza la confirmación de ActionToolBridge.');
+    }
+    safeParameters = {
+      ...(parameters || {}),
+      workspacePath: authorizedWs,
+      cwd: shellCheck.normalizedCwd
+    };
+  }
   const { actionOS } = require('../../core/genesis-core');
-  return actionOS.registerAction({ executorId, name, description, parameters, workspaceId, planId, goalId, requestId, metadata });
+  return actionOS.registerAction({ executorId, name, description, parameters: safeParameters, workspaceId: safeWorkspaceId, planId, goalId, requestId, metadata });
 });
 
 ipcMain.handle('action-execute', async (event, actionId) => {
@@ -1155,6 +1736,10 @@ ipcMain.handle('voice-sanitize-text', async (event, text) => {
 });
 
 ipcMain.handle('voice-transcribe-audio', async (event, { audioBuffer, audioBase64, mimeType, language }) => {
+  const consents = configManager.getConfig().userConsents || {};
+  if (consents.voiceCapture === false) {
+    throw new Error('La captura y transcripción de voz está desactivada en Privacidad y Consentimientos.');
+  }
   const { voiceService } = require('../../core/voice');
   return voiceService.transcribeAudio({ audioBuffer, audioBase64, mimeType, language });
 });
@@ -1192,6 +1777,10 @@ ipcMain.handle('voice-profiles-list', async () => {
 });
 
 ipcMain.handle('voice-sample-register', async (event, payload) => {
+  const consents = configManager.getConfig().userConsents || {};
+  if (consents.voiceCapture === false || consents.audioSampleStorage === false) {
+    throw new Error('El guardado de muestras de audio en disco está desactivado en Privacidad y Consentimientos.');
+  }
   const { voiceService } = require('../../core/voice');
   return voiceService.registerVoiceSampleWithStudio(payload);
 });
@@ -1251,11 +1840,40 @@ ipcMain.handle('voice-tts-synthesize', async (event, payload) => {
   return voiceService.synthesizeSpeech(payload || {});
 });
 
+ipcMain.handle('voice-speech-get-preferences', async () => {
+  const cfg = configManager.getConfig();
+  return configManager.normalizeSpeechPreferences(cfg.speechPreferences, null);
+});
+
+ipcMain.handle('voice-speech-update-preferences', async (event, updates) => {
+  const cfg = configManager.getConfig();
+  const normalized = configManager.normalizeSpeechPreferences(cfg.speechPreferences, updates || {});
+  const cfgUpdated = configManager.saveConfig({ speechPreferences: normalized });
+  syncUpdatedConfigToCore(cfgUpdated);
+  return cfgUpdated.speechPreferences;
+});
+
 // Handlers IPC para Puerta de Acceso Pre-Sesión, Tokens Únicos y 12 Palabras
 ipcMain.handle('auth-gate-status', async () => {
   const { preSessionAuth } = require('../../core/identity-os');
   return preSessionAuth.getStatus();
 });
+
+function syncAuthenticatedAccountToConfig(account, extraPatch = {}) {
+  const cfg = configManager.getConfig();
+  const nextUsername = account?.username ? String(account.username).trim() : cfg.username;
+  const patch = {
+    ...extraPatch,
+    ...(nextUsername ? { username: nextUsername } : {})
+  };
+  if (Object.keys(patch).length === 0) return cfg;
+  const updated = configManager.saveConfig(patch);
+  try {
+    const { configManager: coreConfigManager } = require('../../core/genesis-core');
+    coreConfigManager.loadInitialConfigs({ user: updated });
+  } catch {}
+  return updated;
+}
 
 ipcMain.handle('auth-gate-activate', async (event, payload) => {
   const { preSessionAuth } = require('../../core/identity-os');
@@ -1265,28 +1883,39 @@ ipcMain.handle('auth-gate-activate', async (event, payload) => {
   });
 
   if (res?.success && res.cloudValidated && payload?.activationToken) {
-    const updated = configManager.saveConfig({
-      cloudGatewayToken: String(payload.activationToken).trim(),
-      aiProvider: 'alpha-cloud',
-      username: payload.username ? String(payload.username).trim() : cfg.username
-    });
-    try {
-      const { configManager: coreConfigManager } = require('../../core/genesis-core');
-      coreConfigManager.loadInitialConfigs({ user: updated });
-    } catch {}
+    applyActivationPatchToConfig(res.account, payload);
+  } else if (res?.success && res?.account?.username) {
+    syncAuthenticatedAccountToConfig(res.account);
   }
 
   return res;
 });
 
+function applyActivationPatchToConfig(account, payload) {
+  const extraPatch = {
+    cloudGatewayToken: String(payload.activationToken).trim(),
+    aiProvider: 'alpha-cloud'
+  };
+  const fallbackAccount = account?.username ? account : { username: payload?.username };
+  return syncAuthenticatedAccountToConfig(fallbackAccount, extraPatch);
+}
+
 ipcMain.handle('auth-gate-login', async (event, payload) => {
   const { preSessionAuth } = require('../../core/identity-os');
-  return preSessionAuth.loginWithCredentials(payload);
+  const res = await preSessionAuth.loginWithCredentials(payload);
+  if (res?.success && res?.account) {
+    syncAuthenticatedAccountToConfig(res.account);
+  }
+  return res;
 });
 
 ipcMain.handle('auth-gate-recover', async (event, payload) => {
   const { preSessionAuth } = require('../../core/identity-os');
-  return preSessionAuth.recoverWithSeedPhrase(payload);
+  const res = await preSessionAuth.recoverWithSeedPhrase(payload);
+  if (res?.success && res?.account) {
+    syncAuthenticatedAccountToConfig(res.account);
+  }
+  return res;
 });
 
 ipcMain.handle('auth-gate-revoke-lock', async (event, payload) => {
@@ -1333,9 +1962,22 @@ ipcMain.handle('app-update-install', async () => {
   return appAutoUpdater.installUpdate();
 });
 
-ipcMain.handle('cloud-gateway-test', async (event, { url, token }) => {
+async function checkGatewayStatusForCredentials(url, token) {
   const { GoogleAuthentication } = require('../../core/ai-provider-os');
-  return GoogleAuthentication.testCloudGateway(url, token);
+  const cfg = configManager.getConfig();
+  const effectiveUrl = String(url || cfg.cloudGatewayUrl || '').trim();
+  const effectiveToken = isEmptyOrMaskedSecretInput(token)
+    ? String(cfg.cloudGatewayToken || '').trim()
+    : String(token).trim();
+  return GoogleAuthentication.testCloudGateway(effectiveUrl, effectiveToken);
+}
+
+ipcMain.handle('cloud-gateway-test', async (event, { url, token }) => {
+  return checkGatewayStatusForCredentials(url, token);
+});
+
+ipcMain.handle('cloud-plan-status', async (event, options) => {
+  return checkGatewayStatusForCredentials(options?.url, options?.token);
 });
 
 const cloudAdminClient = require('./main/cloud-admin-client');
@@ -1419,8 +2061,11 @@ ipcMain.handle('diagnostics-report-error', async (event, payload) => {
 ipcMain.handle('creator-authority-status', async (event, workspaceDir) => {
   try {
     const { CreatorAuthority } = require('../../core/action-os/creator/creator-authority');
-    const candidateWs = (workspaceDir && String(workspaceDir).trim()) || configManager.getConfig().workspaceDir || rootDir;
-    const effectiveWs = candidateWs && fs.existsSync(candidateWs) ? candidateWs : rootDir;
+    const cfg = configManager.getConfig();
+    const cleanCandidate = workspaceDir ? String(workspaceDir).trim() : '';
+    const effectiveWs = cleanCandidate
+      ? resolveAuthorizedWorkspaceForIpc(cleanCandidate, cfg, configManager.getDefaultWorkspaceDir())
+      : resolveAuthorizedWorkspaceForIpc('', cfg, configManager.getDefaultWorkspaceDir());
     return await CreatorAuthority.getStatus(effectiveWs, { verifyRemote: true });
   } catch (err) {
     return { isCreator: false, isPackaged, hasGitRepo: false, adminConfigured: false, adminVerified: false, reason: err?.message || 'Error' };
@@ -1518,18 +2163,28 @@ ipcMain.handle('google-status', async (event, options) => {
   const hasToken = Boolean(cfg.googleRefreshToken || cfg.googleAccessToken);
   const configured = Boolean(hasToken && cfg.googleEnabled !== false);
 
+  const hasGatewayToken = Boolean(cfg.cloudGatewayToken && String(cfg.cloudGatewayToken).trim());
   let gatewayOAuthReady = false;
-  if (cfg.cloudGatewayUrl && cfg.cloudGatewayToken && (options?.checkGateway || options?.refresh || !cfg.googleClientId)) {
+  let gatewaySupportsOAuth = false;
+  if (cfg.cloudGatewayUrl && (options?.checkGateway || options?.refresh || !cfg.googleClientId)) {
     try {
       const { GoogleOAuthService } = require('../../core/action-os/executors/google-oauth-service');
-      const gwCfg = await GoogleOAuthService.fetchGatewayOAuthConfig(cfg.cloudGatewayUrl, cfg.cloudGatewayToken);
-      gatewayOAuthReady = Boolean(gwCfg.configured);
+      if (hasGatewayToken) {
+        const gwCfg = await GoogleOAuthService.fetchGatewayOAuthConfig(cfg.cloudGatewayUrl, cfg.cloudGatewayToken);
+        gatewayOAuthReady = Boolean(gwCfg.configured);
+        gatewaySupportsOAuth = gatewayOAuthReady;
+      }
+      if (!gatewayOAuthReady) {
+        gatewaySupportsOAuth = await GoogleOAuthService.checkGatewayHealthOAuth(cfg.cloudGatewayUrl);
+      }
     } catch {}
   }
 
   const baseStatus = {
     ok: true,
     gatewayOAuthReady,
+    gatewaySupportsOAuth,
+    hasGatewayToken,
     authMode: cfg.googleAuthMode || (cfg.googleClientId ? 'local' : ''),
     oauthConfigured: Boolean(cfg.googleClientId && String(cfg.googleClientId).trim()),
     clientId: String(cfg.googleClientId || '').trim(),
@@ -1723,12 +2378,279 @@ ipcMain.handle('user-model-reset', async () => {
   return userModelManager.resetProfile(await resolveActiveUserId());
 });
 
+function authorizeFilePathsWithMain(rawPaths, source) {
+  const { ActionToolBridge } = require('../../core/action-os/bridge/action-tool-bridge');
+  const files = [];
+  const rejected = [];
+  for (const rawPath of rawPaths || []) {
+    try {
+      const granted = issueMainFileReadGrant(rawPath, { source });
+      files.push(granted);
+    } catch (err) {
+      rejected.push({
+        path: String(rawPath || ''),
+        reason: err?.message || 'Archivo rechazado por política de seguridad.'
+      });
+    }
+  }
+  ActionToolBridge.setAuthorizedReadFiles(getMainAuthorizedReadFiles());
+  return { files, rejected };
+}
+
+async function collectMemoriesForWorkspace(options) {
+  const { memoryOS } = require('../../core/memory-os');
+  const cfg = configManager.getConfig();
+  const primaryWorkspace = resolveAuthorizedWorkspaceForIpc(
+    options?.workspaceId,
+    cfg,
+    configManager.getDefaultWorkspaceDir()
+  );
+  const category = options?.category ? String(options.category) : undefined;
+  const query = options?.query ? String(options.query).trim().toLowerCase() : '';
+
+  const entries = await memoryOS.listMemories(primaryWorkspace, category);
+  const defaultWsEntries =
+    primaryWorkspace !== 'default_workspace'
+      ? await memoryOS.listMemories('default_workspace', category)
+      : [];
+
+  const seen = new Set();
+  const merged = [];
+  for (const item of [...entries, ...defaultWsEntries]) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    if (query) {
+      const hay = `${item.title || ''} ${item.content || ''} ${(item.tags || []).join(' ')} ${item.category || ''}`.toLowerCase();
+      if (!hay.includes(query)) continue;
+    }
+    merged.push(item);
+  }
+  merged.sort((a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || ''));
+  return merged;
+}
+
+ipcMain.handle('security-emergency-status', async () => {
+  ensureEmergencyModeBindings();
+  const { emergencyModeManager } = require('../../core/security-os');
+  return emergencyModeManager.getState();
+});
+
+ipcMain.handle('security-emergency-freeze', async (event, payload) => {
+  ensureEmergencyModeBindings();
+  const { emergencyModeManager } = require('../../core/security-os');
+  const activatedState = await emergencyModeManager.activate({
+    reason: payload?.reason || 'Activado manualmente desde el botón de Modo de Emergencia.'
+  });
+  const revocation = await revokeGatewayInstallationToken(configManager.getConfig());
+  const finalState = emergencyModeManager.updateGatewayRevocation(revocation);
+  broadcastEmergencyState(finalState);
+
+  try {
+    if (Notification.isSupported()) {
+      new Notification({
+        title: 'Modo de Emergencia de Alpha activo',
+        body: revocation.revoked
+          ? 'Herramientas congeladas, subprocesos detenidos y token de esta instalación revocado en el Gateway.'
+          : 'Herramientas congeladas y subprocesos detenidos en este equipo. Revisa el estado del Gateway en Privacidad.',
+        icon: getAppIconPath(),
+        silent: false
+      }).show();
+    }
+  } catch {}
+
+  return finalState;
+});
+
+ipcMain.handle('security-emergency-unfreeze', async () => {
+  ensureEmergencyModeBindings();
+  const { emergencyModeManager } = require('../../core/security-os');
+  const nextState = emergencyModeManager.unfreeze();
+  try {
+    const { agendaReminderService } = require('../../core/action-os/timers/agenda-reminder-service');
+    agendaReminderService.startWatcher(30000);
+  } catch {}
+  broadcastEmergencyState(nextState);
+  return nextState;
+});
+
+ipcMain.handle('memory-list', async (event, options) => {
+  return collectMemoriesForWorkspace(options);
+});
+
+ipcMain.handle('memory-update', async (event, payload) => {
+  const { memoryOS } = require('../../core/memory-os');
+  return memoryOS.updateMemory(payload.id, {
+    ...(payload.title !== undefined && payload.title !== null ? { title: payload.title } : {}),
+    content: payload.content,
+    ...(Array.isArray(payload.tags) ? { tags: payload.tags } : {})
+  });
+});
+
+ipcMain.handle('memory-delete', async (event, id) => {
+  const { memoryOS } = require('../../core/memory-os');
+  return memoryOS.deleteMemory(id);
+});
+
+ipcMain.handle('memory-clear-all', async (event, options) => {
+  const { memoryOS } = require('../../core/memory-os');
+  const all = await collectMemoriesForWorkspace({ workspaceId: options?.workspaceId });
+  let deletedCount = 0;
+  for (const item of all) {
+    try {
+      const ok = await memoryOS.deleteMemory(item.id);
+      if (ok) deletedCount++;
+    } catch {}
+  }
+  return { deletedCount };
+});
+
+ipcMain.handle('select-file', async (event, options) => {
+  try {
+    const fallbackDefault = os.homedir();
+    const defaultPath =
+      options && typeof options.defaultPath === 'string' && fs.existsSync(options.defaultPath)
+        ? options.defaultPath
+        : fallbackDefault;
+    const properties = ['openFile'];
+    if (options?.multiple !== false) properties.push('multiSelections');
+
+    const res = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: (options && options.title) || 'Adjuntar documentos o imágenes para Alpha',
+      defaultPath,
+      properties,
+      filters: [
+        {
+          name: 'Documentos e Imágenes',
+          extensions: ['pdf', 'docx', 'doc', 'xlsx', 'xlsm', 'xls', 'csv', 'txt', 'md', 'rtf', 'odt', 'ods', 'pptx', 'json', 'png', 'jpg', 'jpeg', 'webp']
+        },
+        { name: 'Todos los archivos', extensions: ['*'] }
+      ]
+    });
+    if (res.canceled || !Array.isArray(res.filePaths) || res.filePaths.length === 0) {
+      return { files: [], rejected: [] };
+    }
+    return authorizeFilePathsWithMain(res.filePaths, 'select-file');
+  } catch (err) {
+    return {
+      files: [],
+      rejected: [{ path: '', reason: err?.message || 'Error al seleccionar archivo.' }]
+    };
+  }
+});
+
+ipcMain.handle('authorize-dropped-files', async (event, { filePaths }) => {
+  return authorizeFilePathsWithMain(filePaths, 'drag-drop');
+});
+
+ipcMain.handle('select-profile-avatar', async () => {
+  try {
+    const res = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: 'Elegir foto de perfil para Alpha',
+      defaultPath: os.homedir(),
+      properties: ['openFile'],
+      filters: [{ name: 'Imágenes', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+    });
+    if (res.canceled || !Array.isArray(res.filePaths) || res.filePaths.length === 0) {
+      return { canceled: true };
+    }
+    const valid = validateAttachedDocumentCandidate(res.filePaths[0]);
+    const image = nativeImage.createFromPath(valid.canonicalPath);
+    if (!image || image.isEmpty()) {
+      return { canceled: false, error: 'No se pudo cargar la imagen seleccionada.' };
+    }
+    const size = image.getSize();
+    const maxDim = Math.max(size?.width || 1, size?.height || 1);
+    const resized =
+      maxDim > 160
+        ? image.resize({
+            width: Math.max(1, Math.round(((size.width || 160) * 160) / maxDim)),
+            height: Math.max(1, Math.round(((size.height || 160) * 160) / maxDim)),
+            quality: 'good'
+          })
+        : image;
+    const pngBuffer = resized.toPNG();
+    const dataUrl = validateProfileAvatarDataUrl(
+      `data:image/png;base64,${pngBuffer.toString('base64')}`
+    );
+    configManager.saveConfig({ profileAvatarDataUrl: dataUrl });
+    return { canceled: false, dataUrl };
+  } catch (err) {
+    return {
+      canceled: false,
+      error: err?.message || 'Error al cargar la foto de perfil.'
+    };
+  }
+});
+
 ipcMain.handle('copy-text-to-clipboard', async (event, text) => {
   try {
     clipboard.writeText(String(text ?? ''));
     return true;
   } catch {
     return false;
+  }
+});
+
+ipcMain.handle('open-authorized-path', async (event, payload) => {
+  try {
+    const cfg = configManager.getConfig();
+    const resolved = resolveAuthorizedOpenPath(
+      payload?.targetPath,
+      Boolean(payload?.revealFolder),
+      {
+        workspaceDir: cfg.workspaceDir || configManager.getDefaultWorkspaceDir(),
+        authorizedFolders: cfg.authorizedFolders
+      }
+    );
+    if (payload?.revealFolder) {
+      if (resolved.isDirectory) {
+        const errMsg = await shell.openPath(resolved.canonicalPath);
+        if (errMsg) return { ok: false, error: errMsg };
+      } else {
+        shell.showItemInFolder(resolved.canonicalPath);
+      }
+      return { ok: true, path: resolved.canonicalPath };
+    }
+    const openErr = await shell.openPath(resolved.canonicalPath);
+    if (openErr) {
+      return { ok: false, error: openErr };
+    }
+    return { ok: true, path: resolved.canonicalPath };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message || 'No se pudo abrir la ruta solicitada.'
+    };
+  }
+});
+
+ipcMain.handle('select-directory', async (event, options) => {
+  try {
+    const fallbackDefault = configManager.getDefaultWorkspaceDir();
+    const defaultPath =
+      options && typeof options.defaultPath === 'string' && fs.existsSync(options.defaultPath)
+        ? options.defaultPath
+        : fallbackDefault;
+    const res = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: (options && options.title) || 'Elegir carpeta de trabajo para Alpha',
+      defaultPath,
+      properties: ['openDirectory', 'createDirectory']
+    });
+    if (res.canceled || !Array.isArray(res.filePaths) || res.filePaths.length === 0) {
+      return null;
+    }
+    const picked = res.filePaths[0];
+    const canonicalPicked = validateWorkspaceDirectoryCandidate(picked, { allowHomeDirectory: true });
+    // Para carpetas concretas emitimos permiso del selector en Main; si es os.homedir(),
+    // `homeConfirmed` queda en `false` para exigir la confirmación nativa explícita en save-config.
+    issueMainFolderPermission(canonicalPicked, {
+      homeConfirmed: false,
+      source: 'select-directory'
+    });
+    return canonicalPicked;
+  } catch (err) {
+    console.warn('[select-directory] Carpeta rechazada:', err?.message || err);
+    return null;
   }
 });
 

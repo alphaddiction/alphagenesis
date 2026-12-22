@@ -1,4 +1,4 @@
-import { IPersonaService, IPersonaProfile, IPersonaRepository, IPersonaComposer } from '../contracts/types';
+import { IComposePersonaOptions, IPersonaService, IPersonaProfile, IPersonaRepository, IPersonaComposer } from '../contracts/types';
 import { serviceRegistry } from '../../genesis-core/service-registry';
 import { eventBus } from '../../genesis-core/event-bus';
 
@@ -35,7 +35,8 @@ export class PersonaService implements IPersonaService {
 
   public async composeSystemInstructions(
     recoveredMemoryContext?: string,
-    userModelContext?: string
+    userModelContext?: string,
+    options?: IComposePersonaOptions
   ): Promise<string> {
     const profile = await this.getActiveProfile();
     
@@ -54,7 +55,8 @@ export class PersonaService implements IPersonaService {
       profile,
       activeWorkspaceName,
       recoveredMemoryContext,
-      userModelContext
+      userModelContext,
+      options
     );
     const latency = Date.now() - start;
 

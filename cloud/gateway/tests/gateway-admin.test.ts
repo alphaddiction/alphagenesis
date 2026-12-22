@@ -1,5 +1,11 @@
 import assert from 'assert';
-import { handleGatewayRequest, GatewayEnv, KVNamespaceLike, KVNamespaceListResult } from '../src/index';
+import {
+  handleGatewayRequest,
+  __resetGatewayMemoryCachesForTests,
+  GatewayEnv,
+  KVNamespaceLike,
+  KVNamespaceListResult
+} from '../src/index';
 
 class MemoryKV implements KVNamespaceLike {
   private store = new Map<string, string>();
@@ -251,6 +257,282 @@ async function runTests() {
     envWithGoogle
   );
   assert.strictEqual(badRedirectExchange.status, 400);
+
+  // 4. Cuotas semanales de imágenes por plan (Alpha Seed = 10/sem, Alpha Core = ilimitado) + self-revoke
+  const freeTokRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/admin/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Alpha-Admin': adminSecret },
+      body: JSON.stringify({ plan: 'free', role: 'user', note: 'Seed tester' })
+    }),
+    envWithGoogle
+  );
+  const freeTok = ((await freeTokRes.json()) as any).token;
+
+  const ownerTokRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/admin/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Alpha-Admin': adminSecret },
+      body: JSON.stringify({ plan: 'enterprise', role: 'admin', note: 'Owner Alpha Core' })
+    }),
+    envWithGoogle
+  );
+  const ownerTok = ((await ownerTokRes.json()) as any).token;
+
+  const verifySeed = (await (
+    await handleGatewayRequest(
+      new Request('https://gateway.local/v1/verify', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${freeTok}` }
+      }),
+      envWithGoogle
+    )
+  ).json()) as any;
+  assert.strictEqual(verifySeed.planName, 'Alpha Seed');
+  assert.strictEqual(verifySeed.weeklyImageLimit, 10);
+  assert.strictEqual(verifySeed.imagesRemainingThisWeek, 10);
+
+  const verifyOwner = (await (
+    await handleGatewayRequest(
+      new Request('https://gateway.local/v1/verify', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${ownerTok}` }
+      }),
+      envWithGoogle
+    )
+  ).json()) as any;
+  assert.strictEqual(verifyOwner.planName, 'Alpha Core');
+  assert.strictEqual(verifyOwner.unlimited, true);
+  assert.strictEqual(verifyOwner.weeklyImageLimit, null);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: 'AA==' } }] } }]
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    for (let i = 0; i < 10; i++) {
+      const imgRes = await handleGatewayRequest(
+        new Request('https://gateway.local/v1/gemini/gemini-2.5-flash-image:generateContent', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${freeTok}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: 'logo' }] }] })
+        }),
+        envWithGoogle
+      );
+      assert.strictEqual(imgRes.status, 200);
+    }
+
+    const eleventhImg = await handleGatewayRequest(
+      new Request('https://gateway.local/v1/gemini/gemini-2.5-flash-image:generateContent', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${freeTok}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts: [{ text: 'logo 11' }] }] })
+      }),
+      envWithGoogle
+    );
+    assert.strictEqual(eleventhImg.status, 429);
+
+    for (let i = 0; i < 12; i++) {
+      const ownerImg = await handleGatewayRequest(
+        new Request('https://gateway.local/v1/gemini/gemini-2.5-flash-image:generateContent', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${ownerTok}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: 'owner img' }] }] })
+        }),
+        envWithGoogle
+      );
+      assert.strictEqual(ownerImg.status, 200);
+      assert.strictEqual(ownerImg.headers.get('X-Alpha-Images-Remaining'), 'unlimited');
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // Self-revoke individual KV token
+  const selfRevokeSeed = (await (
+    await handleGatewayRequest(
+      new Request('https://gateway.local/v1/token/self-revoke', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${freeTok}` }
+      }),
+      envWithGoogle
+    )
+  ).json()) as any;
+  assert.strictEqual(selfRevokeSeed.revoked, true);
+  assert.strictEqual(selfRevokeSeed.tokenType, 'individual-kv');
+
+  const verifyAfterSelfRevoke = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/verify', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${freeTok}` }
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(verifyAfterSelfRevoke.status, 403);
+
+  // Token estático compartido informa honestamente que no puede revocar una sola copia
+  const envStatic: GatewayEnv = {
+    ...envWithGoogle,
+    ALPHA_GATEWAY_TOKENS: 'ALPHA-SHARED-STATIC-01'
+  };
+  const selfRevokeStatic = (await (
+    await handleGatewayRequest(
+      new Request('https://gateway.local/v1/token/self-revoke', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ALPHA-SHARED-STATIC-01' }
+      }),
+      envStatic
+    )
+  ).json()) as any;
+  assert.strictEqual(selfRevokeStatic.revoked, false);
+  assert.strictEqual(selfRevokeStatic.tokenType, 'shared-static');
+
+  // 5. Persistencia de cuota diaria de chat en Cloudflare KV entre reinicios de memoria (A2)
+  const quotaTokRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/admin/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Alpha-Admin': adminSecret },
+      body: JSON.stringify({ plan: 'free', role: 'user', dailyLimit: 3, note: 'Daily KV test' })
+    }),
+    envWithGoogle
+  );
+  const quotaTok = ((await quotaTokRes.json()) as any).token;
+
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    })) as typeof fetch;
+
+  try {
+    for (let i = 0; i < 2; i++) {
+      const chatRes = await handleGatewayRequest(
+        new Request('https://gateway.local/v1/gemini/gemini-2.5-flash:generateContent', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${quotaTok}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: `ping ${i}` }] }] })
+        }),
+        envWithGoogle
+      );
+      assert.strictEqual(chatRes.status, 200);
+    }
+
+    // Simular nuevo Worker isolate limpiando caché en memoria; KV debe conservar remainingToday = 1
+    __resetGatewayMemoryCachesForTests();
+    const verifyAfterClear = (await (
+      await handleGatewayRequest(
+        new Request('https://gateway.local/v1/verify', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${quotaTok}` }
+        }),
+        envWithGoogle
+      )
+    ).json()) as any;
+    assert.strictEqual(verifyAfterClear.remainingToday, 1);
+
+    const thirdChat = await handleGatewayRequest(
+      new Request('https://gateway.local/v1/gemini/gemini-2.5-flash:generateContent', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${quotaTok}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts: [{ text: 'ping 3' }] }] })
+      }),
+      envWithGoogle
+    );
+    assert.strictEqual(thirdChat.status, 200);
+    assert.strictEqual(thirdChat.headers.get('X-Alpha-Remaining-Today'), '0');
+
+    __resetGatewayMemoryCachesForTests();
+    const fourthChatBlocked = await handleGatewayRequest(
+      new Request('https://gateway.local/v1/gemini/gemini-2.5-flash:generateContent', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${quotaTok}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts: [{ text: 'ping 4' }] }] })
+      }),
+      envWithGoogle
+    );
+    assert.strictEqual(fourthChatBlocked.status, 429);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 6. Protección anti fuerza bruta (HTTP 429 + Retry-After) en /v1/admin/* y /v1/activation/redeem (A2)
+  const adminAttackerIp = '198.51.100.77';
+  for (let i = 0; i < 4; i++) {
+    const attempt = await handleGatewayRequest(
+      new Request('https://gateway.local/v1/admin/verify', {
+        method: 'GET',
+        headers: { 'X-Alpha-Admin': 'WRONG-SECRET', 'CF-Connecting-IP': adminAttackerIp }
+      }),
+      envWithGoogle
+    );
+    assert.strictEqual(attempt.status, 401);
+  }
+  const fifthAdminLockout = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/admin/verify', {
+      method: 'GET',
+      headers: { 'X-Alpha-Admin': 'WRONG-SECRET', 'CF-Connecting-IP': adminAttackerIp }
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(fifthAdminLockout.status, 429);
+  assert.ok(Number(fifthAdminLockout.headers.get('Retry-After')) > 0);
+
+  // Incluso con secreto real tras lockout, sigue bloqueado mientras dure la ventana
+  const blockedEvenValid = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/admin/verify', {
+      method: 'GET',
+      headers: { 'X-Alpha-Admin': adminSecret, 'CF-Connecting-IP': adminAttackerIp }
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(blockedEvenValid.status, 429);
+
+  // Otra IP legítima sigue pudiendo entrar
+  const legitimateAdmin = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/admin/verify', {
+      method: 'GET',
+      headers: { 'X-Alpha-Admin': adminSecret, 'CF-Connecting-IP': '198.51.100.88' }
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(legitimateAdmin.status, 200);
+
+  // Brute force en /v1/activation/redeem también bloquea con 429 + Retry-After
+  const redeemAttackerIp = '198.51.100.99';
+  for (let i = 0; i < 4; i++) {
+    const failRedeem = await handleGatewayRequest(
+      new Request('https://gateway.local/v1/activation/redeem', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ALPHA-INVALIDO-9999',
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': redeemAttackerIp
+        },
+        body: JSON.stringify({ username: 'Brute', email: 'b@test.com', deviceId: 'dev_b' })
+      }),
+      envWithGoogle
+    );
+    assert.strictEqual(failRedeem.status, 401);
+  }
+  const fifthRedeemLock = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/activation/redeem', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ALPHA-INVALIDO-9999',
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': redeemAttackerIp
+      },
+      body: JSON.stringify({ username: 'Brute', email: 'b@test.com', deviceId: 'dev_b' })
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(fifthRedeemLock.status, 429);
+  assert.ok(Number(fifthRedeemLock.headers.get('Retry-After')) > 0);
 
   console.log('ALL CLOUD GATEWAY ADMIN & TOKEN TESTS PASSED');
 }

@@ -2,6 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
   <title>Iniciando Alpha...</title>
   <style>
     * {
@@ -322,8 +323,6 @@
   </div>
 
   <script>
-    const { ipcRenderer } = require('electron');
-
     const scene = document.getElementById('scene');
     const progressBar = document.getElementById('progress-bar');
     const statusLabel = document.getElementById('status-label');
@@ -374,25 +373,27 @@
     }
     animateParticles();
 
-    ipcRenderer.on('init-status', (event, rawData) => {
-      try {
-        const data = JSON.parse(rawData);
-        if (data.progress !== undefined) {
-          const pct = Math.max(12, Math.min(100, Number(data.progress) || 12));
-          progressBar.style.width = `${pct}%`;
+    if (window.alphaBootAPI && typeof window.alphaBootAPI.onInitStatus === 'function') {
+      window.alphaBootAPI.onInitStatus((rawData) => {
+        try {
+          const data = JSON.parse(rawData);
+          if (data.progress !== undefined) {
+            const pct = Math.max(12, Math.min(100, Number(data.progress) || 12));
+            progressBar.style.width = `${pct}%`;
+          }
+          if (data.fadeOut) {
+            scene.classList.add('leaving');
+          }
+          if (data.message && !String(data.message).includes('DesktopRuntimeModule')) {
+            statusLabel.innerText = data.message;
+          }
+        } catch {
+          if (rawData && !String(rawData).includes('DesktopRuntimeModule')) {
+            statusLabel.innerText = rawData;
+          }
         }
-        if (data.fadeOut) {
-          scene.classList.add('leaving');
-        }
-        if (data.message && !String(data.message).includes('DesktopRuntimeModule')) {
-          statusLabel.innerText = data.message;
-        }
-      } catch {
-        if (rawData && !String(rawData).includes('DesktopRuntimeModule')) {
-          statusLabel.innerText = rawData;
-        }
-      }
-    });
+      });
+    }
   </script>
 </body>
 </html>

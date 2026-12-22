@@ -3,8 +3,7 @@ import { eventBus } from '../genesis-core/event-bus';
 import { logger } from '../genesis-core/logger';
 import { providerHealthService } from '../intelligence-orchestrator/provider-health/services/health-service';
 import { healthMonitor } from '../genesis-core/health-monitor';
-import { identityService } from '../identity-os';
-import { sessionManager } from '../identity-os';
+import { identityService, sessionManager, preSessionAuth } from '../identity-os';
 import { memoryOS } from '../memory-os';
 import { googleAIProvider } from '../ai-provider-os';
 import { personaService } from '../persona-engine';
@@ -14,6 +13,13 @@ import { GoogleOAuthService } from '../action-os/executors/google-oauth-service'
 import { CreatorAuthority } from '../action-os/creator/creator-authority';
 import { userModelManager } from '../user-model';
 import { diagnosticsCollector } from '../diagnostics';
+import {
+  emergencyModeManager,
+  frameExternalUntrustedData,
+  isUntrustedExternalTool,
+  turnTaintRegistry
+} from '../security-os';
+import { IMAGE_GENERATION_ENABLED } from '../../shared/plans-config';
 
 export interface IBrainContext {
   requestId: string;
@@ -37,14 +43,39 @@ export interface IBrainResult {
 
 export class BrainOS {
   private static instance: BrainOS;
+  private activeAbortControllers = new Map<string, AbortController>();
 
-  private constructor() {}
+  private constructor() {
+    emergencyModeManager.registerStopHandler(() => this.abortActiveRequests());
+  }
 
   public static getInstance(): BrainOS {
     if (!BrainOS.instance) {
       BrainOS.instance = new BrainOS();
     }
     return BrainOS.instance;
+  }
+
+  public abortActiveRequests(): number {
+    let abortedCount = 0;
+    for (const [reqId, controller] of this.activeAbortControllers.entries()) {
+      if (!controller.signal.aborted) {
+        controller.abort();
+        abortedCount++;
+        this.publishEvent('request:aborted', { requestId: reqId, reason: 'emergency_mode' });
+      }
+    }
+    return abortedCount;
+  }
+
+  private getConfigManager(): any {
+    try {
+      return serviceRegistry.has('core:config-manager')
+        ? serviceRegistry.get<any>('core:config-manager')
+        : null;
+    } catch {
+      return null;
+    }
   }
 
   public async executeChatStream(
@@ -58,6 +89,34 @@ export class BrainOS {
     const start = Date.now();
     this.logInfo(requestId, `Petición E2E iniciada. Workspace: "${workspacePath}". Prompt: "${message.slice(0, 50)}..."`);
     this.publishEvent('request:received', { requestId, message, workspacePath });
+
+    if (emergencyModeManager.isFrozen()) {
+      const frozenMsg =
+        'Alpha está detenido por el Modo de Emergencia. Desbloquéalo explícitamente en Privacidad / Cabecera para volver a operar.';
+      onChunk(frozenMsg);
+      const frozenResult: IBrainResult = {
+        requestId,
+        response: frozenMsg,
+        provider: 'security-os',
+        model: 'emergency-freeze',
+        latencyMs: Date.now() - start,
+        success: false
+      };
+      this.publishEvent('request:failed', { requestId, error: frozenMsg });
+      onComplete(frozenResult);
+      return;
+    }
+
+    const abortController = new AbortController();
+    this.activeAbortControllers.set(requestId, abortController);
+
+    const consentConfigManager = this.getConfigManager();
+    let activeUserName = String(consentConfigManager?.get?.('username') || '').trim();
+    if (!activeUserName) {
+      try {
+        activeUserName = String(preSessionAuth.getStatus()?.account?.username || '').trim();
+      } catch {}
+    }
 
     let userId = 'alberto_genesis_id';
     let deviceId = 'pc_desktop_alberto';
@@ -73,10 +132,12 @@ export class BrainOS {
         sessionId = sess.sessionId;
       } else {
         // Registrar usuario y sesión por defecto si no existen
-        const user = await identityService.getUser(userId) || await identityService.createUser('Alberto', userId);
+        const user =
+          (await identityService.getUser(userId)) ||
+          (await identityService.createUser(activeUserName || 'Usuario', userId));
         const device = await identityService.registerDevice({
           deviceId,
-          deviceName: 'Alberto Desktop',
+          deviceName: 'Alpha Desktop',
           platform: 'windows',
           version: '1.0.0'
         });
@@ -84,6 +145,13 @@ export class BrainOS {
         userId = sess.userId;
         deviceId = sess.deviceId;
         sessionId = sess.sessionId;
+      }
+      if (!activeUserName) {
+        const currentIdentity = await identityService.getUser(userId);
+        const identityName = String(currentIdentity?.username || '').trim();
+        if (identityName && identityName !== 'Usuario') {
+          activeUserName = identityName;
+        }
       }
     } catch (e) {
       // Ignorar fallas de stubs en entornos de desarrollo sin configurar e ir con stubs
@@ -116,7 +184,6 @@ export class BrainOS {
     };
 
     // 2. Recuperar contexto histórico relevante desde Memory OS y User Model (respetando consentimientos)
-    const consentConfigManager = serviceRegistry.get<any>('core:config-manager');
     const userConsents = consentConfigManager?.get?.('userConsents');
     const persistentMemoryAllowed = userConsents?.persistentMemory !== false;
     const adaptiveUserModelAllowed = userConsents?.adaptiveUserModel !== false;
@@ -147,7 +214,7 @@ export class BrainOS {
           timestamp: new Date(),
           platform: 'desktop',
           workspaceName: workspaceId,
-          userName: consentConfigManager?.get?.('username')
+          userName: activeUserName || undefined
         });
         userModelContext = await userModelManager.buildPromptContext(userId);
       } catch (e) {
@@ -168,7 +235,7 @@ export class BrainOS {
     // Leer límite de reintentos de la configuración
     let maxRetries = 4;
     try {
-      const configManager = serviceRegistry.get<any>('core:config-manager');
+      const configManager = this.getConfigManager();
       if (configManager) {
         maxRetries = configManager.get('maxFailoverRetries') ?? 4;
       }
@@ -181,6 +248,10 @@ export class BrainOS {
     let lastErrorMsg = '';
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      if (abortController.signal.aborted || emergencyModeManager.isFrozen()) {
+        lastErrorMsg = 'Operación cancelada por activación del Modo de Emergencia.';
+        break;
+      }
       const selection = intelligenceOrchestrator.selectModel(category, complexity);
       providerName = selection.provider;
       modelName = selection.model;
@@ -188,10 +259,12 @@ export class BrainOS {
       this.publishEvent('request:provider-selected', { requestId, provider: providerName, model: modelName });
       this.logInfo(requestId, `[Intento ${attempt}/${maxRetries}] IntelligenceOrchestrator seleccionó: "${providerName}" (Modelo: "${modelName}").`);
 
-      // Componer system instructions con Persona Engine + User Model
+      // Componer system instructions con Persona Engine + User Model + nombre real y calibración de respuestas
       let systemInstructions = 'Tú eres Alpha.';
       try {
-        systemInstructions = await personaService.composeSystemInstructions(historyContext, userModelContext);
+        systemInstructions = await personaService.composeSystemInstructions(historyContext, userModelContext, {
+          activeUserName: activeUserName || undefined
+        });
         this.publishEvent('persona:injected', { requestId, personaId: 'persona_alpha' });
         this.publishEvent('prompt:composed', { requestId });
       } catch (err: any) {
@@ -255,7 +328,11 @@ export class BrainOS {
       systemInstructions +=
         '\n\n=== SUITE OFIMÁTICA REAL (EXCEL, WORD Y PDF) ===\n' +
         '- Para leer o modificar Excel, CSV, Word y PDF usa SIEMPRE `office_read_document`, `office_create_excel`, `office_create_word` y `office_create_pdf` (nunca uses `shell_execute` para generar documentos o logos).\n' +
+        '- Si el usuario pide crear una carpeta o proyecto nuevo (en el workspace o en Escritorio/Documentos/Descargas) y guardar ahí documentos, llama primero a `filesystem_create_folder` (`path` + `location` opcional) y después usa esa carpeta creada como `projectFolder` (o ruta completa) en `office_create_excel` / `office_create_word` / `office_create_pdf` / `filesystem_write`.\n' +
         '- En `office_create_excel`, pasa valores numéricos limpios (no strings de moneda como "10 €" en celdas a calcular), usa `{ROW}` dentro de fórmulas de fila (ej: `"=B{ROW}*C{ROW}"`) para evitar `#VALUE!`, y usa `companyInfo` (`includeLogo: true`, `name`, `cif`, `phone`, `email`, `address`) para incluir logotipo y cabecera de empresa.\n' +
+        (!IMAGE_GENERATION_ENABLED
+          ? '- Generación de imágenes y vídeo: la función de generar imágenes existe en Alpha pero actualmente NO está habilitada (tampoco genera vídeo). Si el usuario te pide generar o enviar una imagen o un vídeo, indícale con claridad que es una función disponible en Alpha pero deshabilitada por ahora, sin mencionar detalles internos ni planes de terceros.\n'
+          : '') +
         '- Tras ejecutar herramientas, informa SIEMPRE de forma breve al usuario qué cambio hiciste y en qué archivo.';
 
       const activeTools = ActionToolBridge.getToolDeclarations({
@@ -282,11 +359,14 @@ export class BrainOS {
           const executedToolsSummary: string[] = [];
 
           while (toolIterations < maxToolIterations) {
+            if (abortController.signal.aborted || emergencyModeManager.isFrozen()) {
+              throw new Error('Operación detenida por el Modo de Emergencia.');
+            }
             toolIterations++;
 
             const resObj = await provService.generateStream(
               currentMessages,
-              { model: modelName, temperature: 0.7, tools: activeTools },
+              { model: modelName, temperature: 0.7, tools: activeTools, signal: abortController.signal },
               (chunk: string) => {
                 onChunk(chunk);
                 fullResponseText += chunk;
@@ -317,6 +397,9 @@ export class BrainOS {
 
             // Ejecutar cada herramienta mediante ActionOS
             for (const tc of resObj.toolCalls) {
+              if (abortController.signal.aborted || emergencyModeManager.isFrozen()) {
+                throw new Error('Operación detenida por el Modo de Emergencia.');
+              }
               this.publishEvent('action:tool-status', {
                 requestId,
                 toolName: tc.name,
@@ -341,12 +424,24 @@ export class BrainOS {
               );
 
               const { attachment, ...serializableResult } = executionResult || {};
+              let functionPayload: unknown = serializableResult;
+
+              if (isUntrustedExternalTool(tc.name)) {
+                turnTaintRegistry.markTainted(requestId, tc.name);
+                functionPayload = {
+                  ...serializableResult,
+                  result: frameExternalUntrustedData(
+                    tc.name,
+                    (serializableResult as any).result ?? serializableResult
+                  )
+                };
+              }
 
               currentMessages.push({
                 role: 'function',
                 name: tc.name,
                 ...(tc.remoteCallId ? { toolCallId: tc.remoteCallId } : {}),
-                content: JSON.stringify(serializableResult),
+                content: JSON.stringify(functionPayload),
                 ...(attachment?.data ? { attachments: [attachment] } : {})
               });
             }
@@ -371,7 +466,7 @@ export class BrainOS {
             });
             const summaryObj = await provService.generateStream(
               currentMessages,
-              { model: modelName, temperature: 0.4 },
+              { model: modelName, temperature: 0.4, signal: abortController.signal },
               (chunk: string) => {
                 onChunk(chunk);
                 fullResponseText += chunk;
@@ -406,6 +501,10 @@ export class BrainOS {
       } catch (err: any) {
         lastErrorMsg = err.message || 'Error desconocido';
         this.logError(requestId, `[Intento ${attempt} Fallido] Error en modelo ${modelName}: ${lastErrorMsg}`);
+
+        if (abortController.signal.aborted || emergencyModeManager.isFrozen()) {
+          break;
+        }
         
         // Registrar fallo de salud
         await providerHealthService.updateFailure(providerName, modelName, lastErrorMsg);
@@ -447,6 +546,8 @@ export class BrainOS {
       };
       
       this.recordLatency(brainResult.latencyMs);
+      this.activeAbortControllers.delete(requestId);
+      turnTaintRegistry.clear(requestId);
       onComplete(brainResult);
       return;
     }
@@ -461,7 +562,7 @@ export class BrainOS {
       success
     };
 
-    const configManager = serviceRegistry.get<any>('core:config-manager');
+    const configManager = this.getConfigManager();
     const debugEnabled = configManager?.get('developerMode') !== false;
     if (debugEnabled) {
       console.log(`[DEBUG_PIPELINE] responseBuilt - requestId: ${requestId}, length: ${fullResponseText.length}`);
@@ -498,6 +599,8 @@ export class BrainOS {
     this.publishEvent('request:completed', { requestId, brainResult });
     this.recordLatency(latencyMs);
 
+    this.activeAbortControllers.delete(requestId);
+    turnTaintRegistry.clear(requestId);
     onComplete(brainResult);
   }
 

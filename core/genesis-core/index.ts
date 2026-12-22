@@ -19,6 +19,11 @@ import { goalService } from '../goal-engine';
 import { personaService } from '../persona-engine';
 import { plannerService } from '../planner-os';
 import { userModelManager } from '../user-model';
+import {
+  behaviorSecurityService,
+  dataSecurityService,
+  identitySecurityService
+} from '../security-os';
 import '../ai-provider-os';
 
 export * from './types';
@@ -46,6 +51,9 @@ export {
   personaService,
   plannerService,
   userModelManager,
+  behaviorSecurityService,
+  dataSecurityService,
+  identitySecurityService,
 };
 
 serviceRegistry.register('core:event-bus', eventBus);
@@ -68,5 +76,8 @@ serviceRegistry.register('core:goal-service', goalService);
 serviceRegistry.register('core:persona-service', personaService);
 serviceRegistry.register('core:planner-service', plannerService);
 serviceRegistry.register('core:user-model', userModelManager);
+serviceRegistry.register('core:behavior-security', behaviorSecurityService);
+serviceRegistry.register('core:data-security', dataSecurityService);
+serviceRegistry.register('core:identity-security', identitySecurityService);
 
 console.log('[GenesisCore] Central services successfully registered in ServiceRegistry.');

@@ -1,5 +1,6 @@
 import { IFileService, IFileProvider, IFileIndexer, IFileWatcher, IFileMetadata } from '../contracts/types';
 import { serviceRegistry } from '../../genesis-core/service-registry';
+import { PathOperation, resolveSafeWorkspacePath } from '../../security-os/path-guard';
 import * as path from 'path';
 
 export class FilesystemService implements IFileService {
@@ -61,9 +62,13 @@ export class FilesystemService implements IFileService {
     }
   }
 
-  public async readFile(filePath: string): Promise<string> {
+  public async readFile(
+    filePath: string,
+    authorizedReadFiles?: string[],
+    extraAuthorizedRoots?: string[]
+  ): Promise<string> {
     const start = Date.now();
-    const resolved = await this.sanitizePath(filePath);
+    const resolved = await this.sanitizePath(filePath, 'read', authorizedReadFiles, extraAuthorizedRoots);
     this.logInfo(`Lectura de archivo: "${resolved}"`);
     try {
       const content = await this.provider.readFile(resolved);
@@ -75,9 +80,13 @@ export class FilesystemService implements IFileService {
     }
   }
 
-  public async writeFile(filePath: string, content: string): Promise<void> {
+  public async writeFile(
+    filePath: string,
+    content: string,
+    extraAuthorizedRoots?: string[]
+  ): Promise<void> {
     const start = Date.now();
-    const resolved = await this.sanitizePath(filePath);
+    const resolved = await this.sanitizePath(filePath, 'write', undefined, extraAuthorizedRoots);
     this.logInfo(`Escritura de archivo: "${resolved}"`);
     try {
       await this.provider.writeFile(resolved, content);
@@ -95,8 +104,8 @@ export class FilesystemService implements IFileService {
   }
 
   public async copy(src: string, dest: string): Promise<void> {
-    const resolvedSrc = await this.sanitizePath(src);
-    const resolvedDest = await this.sanitizePath(dest);
+    const resolvedSrc = await this.sanitizePath(src, 'read');
+    const resolvedDest = await this.sanitizePath(dest, 'write');
     this.logInfo(`Copia de archivo: "${resolvedSrc}" -> "${resolvedDest}"`);
     await this.provider.copy(resolvedSrc, resolvedDest);
     
@@ -106,8 +115,8 @@ export class FilesystemService implements IFileService {
   }
 
   public async move(src: string, dest: string): Promise<void> {
-    const resolvedSrc = await this.sanitizePath(src);
-    const resolvedDest = await this.sanitizePath(dest);
+    const resolvedSrc = await this.sanitizePath(src, 'delete');
+    const resolvedDest = await this.sanitizePath(dest, 'write');
     this.logInfo(`Movimiento de archivo: "${resolvedSrc}" -> "${resolvedDest}"`);
     await this.provider.move(resolvedSrc, resolvedDest);
 
@@ -117,7 +126,7 @@ export class FilesystemService implements IFileService {
   }
 
   public async delete(filePath: string): Promise<boolean> {
-    const resolved = await this.sanitizePath(filePath);
+    const resolved = await this.sanitizePath(filePath, 'delete');
     this.logInfo(`Eliminación de archivo/carpeta: "${resolved}"`);
     const success = await this.provider.delete(resolved);
     
@@ -127,10 +136,18 @@ export class FilesystemService implements IFileService {
     return success;
   }
 
-  public async createDirectory(dirPath: string): Promise<void> {
-    const resolved = await this.sanitizePath(dirPath);
+  public async createDirectory(
+    dirPath: string,
+    extraAuthorizedRoots?: string[]
+  ): Promise<void> {
+    const resolved = await this.sanitizePath(dirPath, 'write', undefined, extraAuthorizedRoots);
     this.logInfo(`Creación de directorio: "${resolved}"`);
     await this.provider.createDirectory(resolved);
+    if (this.activeWorkspaceId && this.activeWorkspaceRoot) {
+      try {
+        await this.indexer.indexWorkspace(this.activeWorkspaceRoot, this.activeWorkspaceId);
+      } catch {}
+    }
   }
 
   public setWorkspaceRoot(rootPath: string): void {
@@ -139,8 +156,11 @@ export class FilesystemService implements IFileService {
     }
   }
 
-  public async listDirectory(dirPath: string): Promise<IFileMetadata[]> {
-    const resolved = await this.sanitizePath(dirPath);
+  public async listDirectory(
+    dirPath: string,
+    extraAuthorizedRoots?: string[]
+  ): Promise<IFileMetadata[]> {
+    const resolved = await this.sanitizePath(dirPath || '.', 'list', undefined, extraAuthorizedRoots);
     const root = this.activeWorkspaceRoot || process.cwd();
     const entries = await this.provider.readDirectory(resolved);
     const items: IFileMetadata[] = [];
@@ -179,7 +199,12 @@ export class FilesystemService implements IFileService {
     return this.indexer.searchFiles(this.activeWorkspaceId || 'default', query);
   }
 
-  private async sanitizePath(filePath: string): Promise<string> {
+  private async sanitizePath(
+    filePath: string,
+    operation: PathOperation = 'read',
+    authorizedReadFiles?: string[],
+    extraAuthorizedRoots?: string[]
+  ): Promise<string> {
     if (!this.activeWorkspaceRoot) {
       try {
         const wsService = serviceRegistry.get<any>('core:workspace-service');
@@ -191,16 +216,35 @@ export class FilesystemService implements IFileService {
       }
     }
 
-    const wsRootResolved = path.resolve(this.activeWorkspaceRoot!);
-    const targetResolved = path.resolve(this.activeWorkspaceRoot!, filePath);
-    const normRoot = process.platform === 'win32' ? wsRootResolved.toLowerCase() : wsRootResolved;
-    const normTarget = process.platform === 'win32' ? targetResolved.toLowerCase() : targetResolved;
-
-    if (normTarget !== normRoot && !normTarget.startsWith(normRoot + path.sep)) {
-      throw new Error(`Acceso denegado: La ruta "${filePath}" excede los límites del Workspace activo.`);
+    const combinedRoots: string[] = [];
+    try {
+      const cfgMgr = serviceRegistry.get<any>('core:config-manager');
+      const folders = cfgMgr?.get?.('authorizedFolders');
+      if (Array.isArray(folders)) {
+        for (const f of folders) {
+          if (typeof f === 'string' && f.trim().length > 0) {
+            combinedRoots.push(f.trim());
+          }
+        }
+      }
+    } catch {}
+    if (Array.isArray(extraAuthorizedRoots)) {
+      for (const extra of extraAuthorizedRoots) {
+        if (typeof extra === 'string' && extra.trim().length > 0) {
+          combinedRoots.push(extra.trim());
+        }
+      }
     }
 
-    return targetResolved;
+    const result = resolveSafeWorkspacePath({
+      targetPath: filePath,
+      workspacePath: this.activeWorkspaceRoot!,
+      authorizedRoots: combinedRoots.length > 0 ? combinedRoots : undefined,
+      authorizedReadFiles,
+      operation
+    });
+
+    return result.canonicalPath;
   }
 
   private logInfo(msg: string): void {

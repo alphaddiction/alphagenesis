@@ -59,6 +59,23 @@ async function runPersonaTests() {
     throw new Error('❌ El evento de composición no fue emitido en el EventBus.');
   }
 
+  // 4. Calibración por nombre de cuenta dinámico y longitud proporcional
+  console.log('\n--- Test 4: Nombre de Cuenta Dinámico y Calibración de Respuesta ---');
+  const carlosInstructions = await personaService.composeSystemInstructions('', '', {
+    activeUserName: 'Carlos'
+  });
+  if (!carlosInstructions.includes('Carlos') || carlosInstructions.includes('el desarrollador Alberto')) {
+    throw new Error('❌ Fallo: El prompt no usó dinámicamente el nombre de cuenta Carlos.');
+  }
+  if (!carlosInstructions.includes('Sí, Carlos, dime.') || !carlosInstructions.includes('Calibración proporcional')) {
+    throw new Error('❌ Fallo: Falta la calibración de respuesta corta y proporcional.');
+  }
+
+  const anonymousInstructions = await personaService.composeSystemInstructions('', '');
+  if (!anonymousInstructions.includes('sin nombre configurado todavía')) {
+    throw new Error('❌ Fallo: Sin nombre configurado no debe asumir un nombre fijo.');
+  }
+
   // Limpiar
   unsubscribe();
   await workspaceService.deleteWorkspace(ws.workspaceId);

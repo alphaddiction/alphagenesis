@@ -14,8 +14,20 @@ export interface ICloudGatewayConfig {
 export interface ICloudGatewayTestResult {
   ok: boolean;
   valid?: boolean;
-  remainingToday?: number;
-  dailyLimit?: number;
+  plan?: string;
+  planId?: string;
+  planName?: string;
+  priceEurMonthly?: number;
+  unlimited?: boolean;
+  role?: string;
+  source?: string;
+  remainingToday?: number | null;
+  dailyLimit?: number | null;
+  imageWeek?: string;
+  weeklyImageLimit?: number | null;
+  imagesUsedThisWeek?: number;
+  imagesRemainingThisWeek?: number | null;
+  persistentQuota?: boolean;
   allowedModels?: string[];
   error?: string;
 }
@@ -121,8 +133,20 @@ export class GoogleAuthentication {
       return {
         ok: true,
         valid: !!body?.valid,
+        plan: body?.plan,
+        planId: body?.planId,
+        planName: body?.planName,
+        priceEurMonthly: body?.priceEurMonthly,
+        unlimited: Boolean(body?.unlimited),
+        role: body?.role,
+        source: body?.source,
         remainingToday: body?.remainingToday,
         dailyLimit: body?.dailyLimit,
+        imageWeek: body?.imageWeek,
+        weeklyImageLimit: body?.weeklyImageLimit ?? null,
+        imagesUsedThisWeek: typeof body?.imagesUsedThisWeek === 'number' ? body.imagesUsedThisWeek : 0,
+        imagesRemainingThisWeek: body?.imagesRemainingThisWeek ?? null,
+        persistentQuota: Boolean(body?.persistentQuota),
         allowedModels: Array.isArray(body?.allowedModels) ? body.allowedModels : []
       };
     } catch (err: any) {

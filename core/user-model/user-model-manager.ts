@@ -161,7 +161,7 @@ export class UserModelManager implements IUserModelManager {
     this.initStorageDir(dirPath);
   }
 
-  private defaultProfile(userId: string, name = 'Alberto'): IUserProfile {
+  private defaultProfile(userId: string, name = 'Usuario'): IUserProfile {
     return {
       userId,
       name,
@@ -203,7 +203,7 @@ export class UserModelManager implements IUserModelManager {
   }
 
   private normalizeProfile(raw: Partial<IUserProfile>, userId: string): IUserProfile {
-    const def = this.defaultProfile(userId, raw.name || 'Alberto');
+    const def = this.defaultProfile(userId, raw.name || 'Usuario');
     const goals = Array.isArray(raw.businessGoals)
       ? raw.businessGoals.map((g) =>
           g.description === 'Revisar objetivos semanales de Alpha Addiction'

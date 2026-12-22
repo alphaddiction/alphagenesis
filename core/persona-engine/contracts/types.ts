@@ -21,12 +21,17 @@ export interface IPersonaRepository {
   listProfiles(): Promise<IPersonaProfile[]>;
 }
 
+export interface IComposePersonaOptions {
+  activeUserName?: string;
+}
+
 export interface IPersonaComposer {
   composeSystemInstructions(
     profile: IPersonaProfile,
     activeWorkspaceName?: string,
     recoveredMemoryContext?: string,
-    userModelContext?: string
+    userModelContext?: string,
+    options?: IComposePersonaOptions
   ): Promise<string>;
 }
 
@@ -35,6 +40,7 @@ export interface IPersonaService {
   setActiveProfile(personaId: string): Promise<void>;
   composeSystemInstructions(
     recoveredMemoryContext?: string,
-    userModelContext?: string
+    userModelContext?: string,
+    options?: IComposePersonaOptions
   ): Promise<string>;
 }

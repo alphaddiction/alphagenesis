@@ -42,6 +42,15 @@ export class GoogleModelRegistry {
         supportsVision: true,
         supportsTools: true
       }
+    ],
+    [
+      'gemini-2.5-flash-image',
+      {
+        maxContextTokens: 65536,
+        supportsStreaming: false,
+        supportsVision: true,
+        supportsTools: false
+      }
     ]
   ]);
 

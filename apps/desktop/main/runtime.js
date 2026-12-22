@@ -59,7 +59,7 @@ class RuntimeSequencer {
         },
         onLoad: async () => {
           updateStatus(35, 'Inicializando gestor de configuración...', 'DesktopRuntimeModule', 'Loading');
-          configManager.initialize();
+          await configManager.initializeAsync();
           try {
             genesisCore.configManager.loadInitialConfigs({ user: configManager.getConfig() });
           } catch {}
@@ -120,7 +120,7 @@ class RuntimeSequencer {
       await sleep(250);
 
       log('Cargando Configuration Manager...');
-      configManager.initialize();
+      await configManager.initializeAsync();
       await sleep(250);
 
       log('Cargando Identity & Session OS...');

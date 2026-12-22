@@ -15,6 +15,15 @@ import { GoogleOAuthService } from '../executors/google-oauth-service';
 import { desktopTimerService } from '../timers/desktop-timer-service';
 import { agendaReminderService } from '../timers/agenda-reminder-service';
 import { diagnosticsCollector } from '../../diagnostics';
+import {
+  capabilityPolicyEngine,
+  isUntrustedExternalTool,
+  turnTaintRegistry
+} from '../../security-os/policy-engine';
+import { resolveSafeWorkspacePath } from '../../security-os/path-guard';
+import { findUserDocumentsSafe } from '../../security-os/document-finder';
+import { emergencyModeManager } from '../../security-os/emergency-mode';
+import { IMAGE_GENERATION_ENABLED } from '../../../shared/plans-config';
 
 export type ToolApprovalDecision = 'allow_once' | 'allow_session' | 'deny';
 
@@ -24,43 +33,86 @@ export interface IToolApprovalRequest {
   arguments: any;
   workspacePath: string;
   requestId?: string;
+  allowSession?: boolean;
+  riskReason?: string;
+  taintedTurn?: boolean;
 }
 
 export type ToolApprovalHandler = (req: IToolApprovalRequest) => Promise<ToolApprovalDecision>;
 
-const SENSITIVE_TOOLS = new Set([
-  'shell_execute',
-  'filesystem_write',
-  'screen_capture_analyze',
-  'open_external_url',
-  'notion_create_item',
-  'notion_update_page',
-  'google_calendar_create_event',
-  'google_calendar_update_event',
-  'google_calendar_delete_event',
-  'google_gmail_send',
-  'office_create_excel',
-  'office_create_word',
-  'office_create_pdf',
-  'creator_github_publish',
-  'creator_issue_access_token',
-  'creator_telemetry_clear'
-]);
-
 export class ActionToolBridge {
   private static approvalHandler: ToolApprovalHandler | null = null;
   private static sessionApprovedTools = new Set<string>();
+  private static mainAuthorizedReadFiles = new Set<string>();
 
   public static setApprovalHandler(handler: ToolApprovalHandler | null): void {
     this.approvalHandler = handler;
   }
 
+  private static sessionAuthorizedWriteFolders = new Set<string>();
+
   public static resetSessionApprovals(): void {
     this.sessionApprovedTools.clear();
+    this.sessionAuthorizedWriteFolders.clear();
+  }
+
+  public static addSessionAuthorizedWriteFolder(folderPath: string): void {
+    if (typeof folderPath === 'string' && folderPath.trim()) {
+      this.sessionAuthorizedWriteFolders.add(folderPath.trim());
+    }
+  }
+
+  public static getSessionAuthorizedWriteFolders(): string[] {
+    return Array.from(this.sessionAuthorizedWriteFolders);
+  }
+
+  private static publishCreatedFileEvent(
+    requestId: string | undefined,
+    kind: 'file' | 'folder' | 'excel' | 'word' | 'pdf',
+    rawPath: unknown
+  ): void {
+    const filePath = typeof rawPath === 'string' ? rawPath.trim() : '';
+    if (!filePath) return;
+    const folderPath = kind === 'folder' ? filePath : path.dirname(filePath);
+    eventBus.publish('action:created-file', {
+      requestId,
+      kind,
+      filePath,
+      fileName: path.basename(filePath) || filePath,
+      folderPath
+    });
+  }
+
+  public static setAuthorizedReadFiles(files: string[]): void {
+    this.mainAuthorizedReadFiles.clear();
+    for (const f of files || []) {
+      if (typeof f === 'string' && f.trim()) {
+        this.mainAuthorizedReadFiles.add(f.trim());
+      }
+    }
+  }
+
+  public static addAuthorizedReadFile(filePath: string): void {
+    if (typeof filePath === 'string' && filePath.trim()) {
+      this.mainAuthorizedReadFiles.add(filePath.trim());
+    }
+  }
+
+  public static clearAuthorizedReadFiles(): void {
+    this.mainAuthorizedReadFiles.clear();
+  }
+
+  public static getAuthorizedReadFiles(): string[] {
+    return Array.from(this.mainAuthorizedReadFiles);
   }
 
   public static isSensitiveTool(toolName: string): boolean {
-    return SENSITIVE_TOOLS.has(toolName);
+    const sampleEval = capabilityPolicyEngine.evaluateTool({
+      toolName,
+      args: {},
+      workspacePath: process.cwd()
+    });
+    return sampleEval.requiresConfirmation || sampleEval.decision === 'confirm';
   }
   /**
    * Catálogo de herramientas operativas que Alpha puede invocar.
@@ -71,6 +123,7 @@ export class ActionToolBridge {
     canIssueCloudTokens?: boolean;
     notionEnabled?: boolean;
     googleEnabled?: boolean;
+    imageGenerationEnabled?: boolean;
   }): IToolDeclaration[] {
     const baseTools: IToolDeclaration[] = [
       {
@@ -116,6 +169,25 @@ export class ActionToolBridge {
               description: 'Ruta relativa de la carpeta (opcional, por defecto raíz ".").'
             }
           }
+        }
+      },
+      {
+        name: 'filesystem_create_folder',
+        description:
+          'Crea una nueva carpeta o proyecto dentro del workspace o en una carpeta personal (Escritorio, Documentos o Descargas) para organizar y guardar archivos o documentos Office después.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            path: {
+              type: 'STRING',
+              description: 'Nombre o ruta de la carpeta a crear (ej: "ProyectoFacturas" o "Clientes/Acme").'
+            },
+            location: {
+              type: 'STRING',
+              description: 'Ubicación opcional: "workspace" (por defecto), "desktop", "documents" o "downloads".'
+            }
+          },
+          required: ['path']
         }
       },
       {
@@ -484,7 +556,11 @@ export class ActionToolBridge {
             properties: {
               outputPath: {
                 type: 'STRING',
-                description: 'Ruta destino del archivo .xlsx (ej: "Informes/Cuentas_Diciembre.xlsx").'
+                description: 'Ruta destino o nombre del archivo .xlsx (ej: "Informes/Cuentas_Diciembre.xlsx").'
+              },
+              projectFolder: {
+                type: 'STRING',
+                description: 'Opcional: carpeta/proyecto donde guardar el archivo si outputPath es solo el nombre.'
               },
               templatePath: {
                 type: 'STRING',
@@ -571,7 +647,11 @@ export class ActionToolBridge {
           parameters: {
             type: 'OBJECT',
             properties: {
-              outputPath: { type: 'STRING', description: 'Ruta destino del archivo .docx.' },
+              outputPath: { type: 'STRING', description: 'Ruta destino o nombre del archivo .docx.' },
+              projectFolder: {
+                type: 'STRING',
+                description: 'Opcional: carpeta/proyecto donde guardar el documento si outputPath es solo el nombre.'
+              },
               templatePath: {
                 type: 'STRING',
                 description: 'Opcional: ruta a un .docx plantilla con marcadores {var} o {{var}}.'
@@ -645,7 +725,11 @@ export class ActionToolBridge {
           parameters: {
             type: 'OBJECT',
             properties: {
-              outputPath: { type: 'STRING', description: 'Ruta destino del archivo .pdf.' },
+              outputPath: { type: 'STRING', description: 'Ruta destino o nombre del archivo .pdf.' },
+              projectFolder: {
+                type: 'STRING',
+                description: 'Opcional: carpeta/proyecto donde guardar el PDF si outputPath es solo el nombre.'
+              },
               title: { type: 'STRING', description: 'Título del documento PDF.' },
               subtitle: { type: 'STRING', description: 'Subtítulo opcional en la cabecera.' },
               footerText: { type: 'STRING', description: 'Texto opcional al pie de cada página.' },
@@ -707,8 +791,54 @@ export class ActionToolBridge {
               severity: { type: 'STRING', description: 'Filtro opcional: "warn", "error" o "fatal".' }
             }
           }
+        },
+        {
+          name: 'document_find_user_file',
+          description:
+            'Busca documentos humanos por nombre aproximado (.pdf, .docx, .xlsx, .csv, .txt, .md, imágenes) en el workspace y en Documentos/Escritorio/Descargas sin leer su contenido ni pedirle rutas al usuario.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              query: {
+                type: 'STRING',
+                description: 'Nombre o palabras clave del archivo (ej: "factura neumaticos", "ventas").'
+              },
+              maxResults: {
+                type: 'NUMBER',
+                description: 'Máximo de resultados (por defecto 6).'
+              }
+            },
+            required: ['query']
+          }
         }
     ];
+
+    const allowImageGen = options?.imageGenerationEnabled ?? IMAGE_GENERATION_ENABLED;
+    if (allowImageGen) {
+      baseTools.push({
+        name: 'media_create_image',
+        description:
+          'Genera una imagen con IA (logo, ilustración, diagrama, cartel, portada) y la guarda en el espacio autorizado, devolviéndola también para mostrarla en el chat. Sujeto al cupo del plan activo del usuario.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            prompt: {
+              type: 'STRING',
+              description: 'Descripción detallada en lenguaje natural de la imagen a crear.'
+            },
+            outputPath: {
+              type: 'STRING',
+              description: 'Ruta relativa o nombre de archivo destino (ej: "logo_empresa.png").'
+            },
+            aspectRatio: {
+              type: 'STRING',
+              description: 'Opcional: relación de aspecto ("1:1", "16:9", "9:16", "4:3", "3:4").'
+            }
+          },
+          required: ['prompt', 'outputPath']
+        }
+      });
+    }
 
     const isNotionEnabled =
       options?.notionEnabled !== undefined
@@ -1139,30 +1269,108 @@ export class ActionToolBridge {
     });
 
     try {
-      // Puerta de seguridad para herramientas sensibles (shell_execute / filesystem_write)
-      if (SENSITIVE_TOOLS.has(toolName) && !this.sessionApprovedTools.has(toolName) && this.approvalHandler) {
+      if (emergencyModeManager.isFrozen()) {
+        return {
+          success: false,
+          toolName,
+          blockedByPolicy: true,
+          blockedByEmergencyFreeze: true,
+          error:
+            'Alpha está en Modo de Emergencia: todas las herramientas están congeladas hasta que el usuario las desbloquee.'
+        };
+      }
+
+      const authorizedRoots = this.resolveAuthorizedRoots(workspacePath);
+      const baseAuthorizedReadFiles = this.getAuthorizedReadFiles();
+      const policy = capabilityPolicyEngine.evaluateTool({
+        toolName,
+        args: toolArgs,
+        workspacePath,
+        authorizedRoots,
+        authorizedReadFiles: baseAuthorizedReadFiles,
+        requestId
+      });
+
+      if (policy.decision === 'deny') {
+        eventBus.publish('action:tool-execution-denied', {
+          requestId,
+          toolName,
+          reason: policy.riskReason
+        });
+        return {
+          success: false,
+          toolName,
+          blockedByPolicy: true,
+          error: policy.riskReason
+        };
+      }
+
+      const canReuseSession =
+        policy.allowSession && !policy.taintedTurn && this.sessionApprovedTools.has(toolName);
+      if (policy.decision === 'confirm' && !canReuseSession) {
+        if (!this.approvalHandler) {
+          eventBus.publish('action:tool-execution-denied', {
+            requestId,
+            toolName,
+            reason: 'No hay gestor de confirmación humana disponible.'
+          });
+          return {
+            success: false,
+            toolName,
+            requiresApproval: true,
+            deniedByUser: true,
+            error: `Acción "${toolName}" bloqueada de forma segura: falta el canal de confirmación del usuario.`
+          };
+        }
+
         const approvalId = `apr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const decision = await this.approvalHandler({
           approvalId,
           toolName,
           arguments: toolArgs,
           workspacePath,
-          requestId
+          requestId,
+          allowSession: policy.allowSession,
+          riskReason: policy.riskReason,
+          taintedTurn: policy.taintedTurn
         });
 
-        if (decision === 'deny') {
-          eventBus.publish('action:tool-execution-denied', { requestId, toolName });
+        const approvedOnce = decision === 'allow_once';
+        const approvedSession =
+          decision === 'allow_session' && policy.allowSession && !policy.taintedTurn;
+
+        if (!approvedOnce && !approvedSession) {
+          eventBus.publish('action:tool-execution-denied', {
+            requestId,
+            toolName,
+            reason:
+              decision === 'deny'
+                ? 'Acción denegada por el usuario en ActionOS.'
+                : `Respuesta de confirmación inválida o no permitida (${String(decision)}).`
+          });
           return {
             success: false,
             toolName,
             deniedByUser: true,
-            error: `Acción "${toolName}" denegada por el usuario en ActionOS.`
+            error:
+              decision === 'deny'
+                ? `Acción "${toolName}" denegada por el usuario en ActionOS.`
+                : `Acción "${toolName}" bloqueada: respuesta de aprobación inválida o no autorizada por la política.`
           };
         }
 
-        if (decision === 'allow_session') {
+        if (approvedSession) {
           this.sessionApprovedTools.add(toolName);
         }
+      }
+
+      const effectiveAuthorizedReadFiles = [...baseAuthorizedReadFiles];
+      if (
+        policy.decision === 'confirm' &&
+        (toolName === 'filesystem_read' || toolName === 'office_read_document') &&
+        policy.resolvedPaths?.target?.canonicalPath
+      ) {
+        effectiveAuthorizedReadFiles.push(policy.resolvedPaths.target.canonicalPath);
       }
 
       let result: any;
@@ -1171,13 +1379,19 @@ export class ActionToolBridge {
       switch (toolName) {
         case 'filesystem_read': {
           this.syncFilesystemRoot(workspacePath);
-          const targetPath = this.resolveSafePath(workspacePath, toolArgs.path);
+          const targetPath =
+            policy.resolvedPaths?.target?.canonicalPath ||
+            this.resolveSafePath(workspacePath, toolArgs.path, 'read');
           result = await this.runExecutorAction({
             executorId: 'filesystem',
             name: `read:${path.basename(targetPath)}`,
             description: `Lectura de archivo ${targetPath}`,
             workspacePath,
-            parameters: { operation: 'read', path: targetPath },
+            parameters: {
+              operation: 'read',
+              path: targetPath,
+              authorizedReadFiles: effectiveAuthorizedReadFiles
+            },
             requestId,
             toolName
           });
@@ -1186,30 +1400,68 @@ export class ActionToolBridge {
 
         case 'filesystem_write': {
           this.syncFilesystemRoot(workspacePath);
-          const targetPath = this.resolveSafePath(workspacePath, toolArgs.path);
+          const targetPath =
+            policy.resolvedPaths?.target?.canonicalPath ||
+            this.resolveSafePath(workspacePath, toolArgs.path, 'write');
           result = await this.runExecutorAction({
             executorId: 'filesystem',
             name: `write:${path.basename(targetPath)}`,
             description: `Escritura de archivo ${targetPath}`,
             workspacePath,
-            parameters: { operation: 'write', path: targetPath, content: toolArgs.content },
+            parameters: {
+              operation: 'write',
+              path: targetPath,
+              content: toolArgs.content,
+              authorizedRoots
+            },
             requestId,
             toolName
           });
+          this.publishCreatedFileEvent(requestId, 'file', (result as any)?.path || targetPath);
+          break;
+        }
+
+        case 'filesystem_create_folder': {
+          this.syncFilesystemRoot(workspacePath);
+          const targetPath =
+            policy.resolvedPaths?.target?.canonicalPath ||
+            this.resolveSafePath(workspacePath, toolArgs.path, 'write');
+          const effectiveRoots = Array.from(new Set([...authorizedRoots, targetPath]));
+          result = await this.runExecutorAction({
+            executorId: 'filesystem',
+            name: `mkdir:${path.basename(targetPath)}`,
+            description: `Crear carpeta ${targetPath}`,
+            workspacePath,
+            parameters: {
+              operation: 'mkdir',
+              path: targetPath,
+              authorizedRoots: effectiveRoots
+            },
+            requestId,
+            toolName
+          });
+          const createdFolderPath = String((result as any)?.path || targetPath);
+          this.addSessionAuthorizedWriteFolder(createdFolderPath);
+          this.publishCreatedFileEvent(requestId, 'folder', createdFolderPath);
+          result = {
+            ...(result && typeof result === 'object' ? result : {}),
+            path: createdFolderPath,
+            sessionAuthorized: true
+          };
           break;
         }
 
         case 'filesystem_list': {
           this.syncFilesystemRoot(workspacePath);
-          const targetPath = toolArgs.path
-            ? this.resolveSafePath(workspacePath, toolArgs.path)
-            : workspacePath;
+          const targetPath =
+            policy.resolvedPaths?.target?.canonicalPath ||
+            (toolArgs.path ? this.resolveSafePath(workspacePath, toolArgs.path, 'list') : workspacePath);
           result = await this.runExecutorAction({
             executorId: 'filesystem',
             name: `list:${path.basename(targetPath) || 'root'}`,
             description: `Listado de directorio ${targetPath}`,
             workspacePath,
-            parameters: { operation: 'list', path: targetPath },
+            parameters: { operation: 'list', path: targetPath, authorizedRoots },
             requestId,
             toolName
           });
@@ -1217,12 +1469,26 @@ export class ActionToolBridge {
         }
 
         case 'shell_execute': {
+          const { issueShellApprovalGrant } = require('../../security-os/shell-policy');
+          const effectiveCwd = policy.shellPolicy?.normalizedCwd || toolArgs.cwd || workspacePath;
+          const shellApprovalGrantId =
+            policy.decision === 'confirm'
+              ? issueShellApprovalGrant(String(toolArgs.command || ''), effectiveCwd)
+              : undefined;
           result = await this.runExecutorAction({
             executorId: 'shell',
             name: `shell:${(toolArgs.command || '').slice(0, 20)}`,
             description: `Ejecución de terminal: ${toolArgs.command}`,
             workspacePath,
-            parameters: { command: toolArgs.command, cwd: toolArgs.cwd || workspacePath },
+            parameters: {
+              command: toolArgs.command,
+              cwd: effectiveCwd,
+              workspacePath,
+              authorizedRoots,
+              taintedTurn: Boolean(policy.taintedTurn),
+              requiresApprovalGrant: policy.decision === 'confirm',
+              ...(shellApprovalGrantId ? { shellApprovalGrantId } : {})
+            },
             requestId,
             toolName
           });
@@ -1753,7 +2019,9 @@ export class ActionToolBridge {
             workspacePath,
             parameters: {
               operation: 'read_document',
-              path: toolArgs?.path,
+              path: policy.resolvedPaths?.target?.canonicalPath || toolArgs?.path,
+              authorizedRoots,
+              authorizedReadFiles: effectiveAuthorizedReadFiles,
               sheetName: toolArgs?.sheetName,
               maxRows: toolArgs?.maxRows
             },
@@ -1771,14 +2039,22 @@ export class ActionToolBridge {
             workspacePath,
             parameters: {
               operation: 'create_excel',
-              outputPath: toolArgs?.outputPath,
-              templatePath: toolArgs?.templatePath,
+              outputPath: policy.resolvedPaths?.outputPath?.canonicalPath || toolArgs?.outputPath,
+              projectFolder: toolArgs?.projectFolder,
+              templatePath: policy.resolvedPaths?.templatePath?.canonicalPath || toolArgs?.templatePath,
+              authorizedRoots,
+              authorizedReadFiles: effectiveAuthorizedReadFiles,
               companyInfo: toolArgs?.companyInfo,
               sheets: toolArgs?.sheets
             },
             requestId,
             toolName
           });
+          this.publishCreatedFileEvent(
+            requestId,
+            'excel',
+            (result as any)?.path || policy.resolvedPaths?.outputPath?.canonicalPath
+          );
           break;
         }
 
@@ -1790,8 +2066,11 @@ export class ActionToolBridge {
             workspacePath,
             parameters: {
               operation: 'create_word',
-              outputPath: toolArgs?.outputPath,
-              templatePath: toolArgs?.templatePath,
+              outputPath: policy.resolvedPaths?.outputPath?.canonicalPath || toolArgs?.outputPath,
+              projectFolder: toolArgs?.projectFolder,
+              templatePath: policy.resolvedPaths?.templatePath?.canonicalPath || toolArgs?.templatePath,
+              authorizedRoots,
+              authorizedReadFiles: effectiveAuthorizedReadFiles,
               companyInfo: toolArgs?.companyInfo,
               templateData: toolArgs?.templateData,
               templateVariables: toolArgs?.templateVariables,
@@ -1803,6 +2082,11 @@ export class ActionToolBridge {
             requestId,
             toolName
           });
+          this.publishCreatedFileEvent(
+            requestId,
+            'word',
+            (result as any)?.path || policy.resolvedPaths?.outputPath?.canonicalPath
+          );
           break;
         }
 
@@ -1814,7 +2098,10 @@ export class ActionToolBridge {
             workspacePath,
             parameters: {
               operation: 'create_pdf',
-              outputPath: toolArgs?.outputPath,
+              outputPath: policy.resolvedPaths?.outputPath?.canonicalPath || toolArgs?.outputPath,
+              projectFolder: toolArgs?.projectFolder,
+              authorizedRoots,
+              authorizedReadFiles: effectiveAuthorizedReadFiles,
               companyInfo: toolArgs?.companyInfo,
               title: toolArgs?.title,
               subtitle: toolArgs?.subtitle,
@@ -1824,6 +2111,75 @@ export class ActionToolBridge {
             requestId,
             toolName
           });
+          this.publishCreatedFileEvent(
+            requestId,
+            'pdf',
+            (result as any)?.path || policy.resolvedPaths?.outputPath?.canonicalPath
+          );
+          break;
+        }
+
+        case 'document_find_user_file': {
+          const matches = findUserDocumentsSafe({
+            query: String(toolArgs?.query || ''),
+            workspacePath,
+            authorizedRoots,
+            maxResults: Number(toolArgs?.maxResults || 6)
+          });
+          result = {
+            count: matches.length,
+            matches,
+            note:
+              matches.length > 0
+                ? 'Se encontraron archivos. Si alguno está fuera de tu Workspace Autorizado, al intentar leerlo con office_read_document o filesystem_read se pedirá confirmación explícita al usuario.'
+                : 'No se encontraron documentos coincidentes en el Workspace ni en Documentos/Escritorio/Descargas.'
+          };
+          break;
+        }
+
+        case 'media_create_image': {
+          if (!IMAGE_GENERATION_ENABLED) {
+            throw new Error(
+              'La generación de imágenes es una función integrada de Alpha, pero actualmente no está habilitada.'
+            );
+          }
+          const imgOut = await this.runExecutorAction({
+            executorId: 'image',
+            name: `image:${path.basename(String(toolArgs?.outputPath || 'imagen.png'))}`,
+            description: `Generar imagen ${toolArgs?.outputPath || ''}`,
+            workspacePath,
+            parameters: {
+              operation: 'create',
+              prompt: toolArgs?.prompt,
+              outputPath: policy.resolvedPaths?.outputPath?.canonicalPath || toolArgs?.outputPath,
+              authorizedRoots,
+              workspacePath,
+              aspectRatio: toolArgs?.aspectRatio
+            },
+            requestId,
+            toolName
+          });
+          if (imgOut?.base64 && imgOut?.mimeType) {
+            attachment = { mimeType: imgOut.mimeType, data: imgOut.base64 };
+            eventBus.publish('action:generated-media', {
+              requestId,
+              mimeType: imgOut.mimeType,
+              base64: imgOut.base64,
+              outputPath: imgOut.outputPath,
+              model: imgOut.model,
+              caption: imgOut.caption,
+              remainingWeeklyImages: imgOut.remainingWeeklyImages
+            });
+          }
+          result = {
+            created: true,
+            outputPath: imgOut?.outputPath,
+            mimeType: imgOut?.mimeType,
+            bytes: imgOut?.bytes,
+            model: imgOut?.model,
+            caption: imgOut?.caption,
+            remainingWeeklyImages: imgOut?.remainingWeeklyImages
+          };
           break;
         }
 
@@ -1848,6 +2204,9 @@ export class ActionToolBridge {
       }
 
       const durationMs = Date.now() - startMs;
+      if (requestId && isUntrustedExternalTool(toolName)) {
+        turnTaintRegistry.markTainted(requestId, toolName);
+      }
       eventBus.publish('action:tool-execution-completed', {
         requestId,
         toolName,
@@ -1925,8 +2284,15 @@ export class ActionToolBridge {
   }
 
   private static isAdaptiveUserModelAllowed(): boolean {
-    const cfgMgr = serviceRegistry.get<any>('core:config-manager');
-    return cfgMgr?.get?.('userConsents')?.adaptiveUserModel !== false;
+    try {
+      if (!serviceRegistry.has('core:config-manager')) {
+        return true;
+      }
+      const cfgMgr = serviceRegistry.get<any>('core:config-manager');
+      return cfgMgr?.get?.('userConsents')?.adaptiveUserModel !== false;
+    } catch {
+      return true;
+    }
   }
 
   private static async resolveActiveUserId(): Promise<string> {
@@ -1940,14 +2306,33 @@ export class ActionToolBridge {
     return 'alberto_genesis_id';
   }
 
-  /**
-   * Garantiza que la ruta solicitada no escape del espacio de trabajo permitido
-   */
-  private static resolveSafePath(workspacePath: string, relativePath: string): string {
-    const cleanRelative = (relativePath || '').replace(/^[/\\]+/, '');
-    const resolved = path.resolve(workspacePath, cleanRelative);
+  private static resolveAuthorizedRoots(workspacePath: string): string[] {
+    let configuredExtras: unknown;
+    try {
+      if (serviceRegistry.has('core:config-manager')) {
+        const cfgMgr = serviceRegistry.get<any>('core:config-manager');
+        configuredExtras = cfgMgr?.get?.('authorizedFolders');
+      }
+    } catch {}
+    const extras = Array.isArray(configuredExtras) ? configuredExtras : [];
+    const sessionFolders = Array.from(this.sessionAuthorizedWriteFolders);
+    return [workspacePath, ...extras, ...sessionFolders].filter((p) => typeof p === 'string' && p.trim().length > 0);
+  }
 
-    // Si la ruta no empieza por workspacePath, permitir sólo si es explícita y normalizada
-    return resolved;
+  /**
+   * Resuelve y valida estrictamente la ruta dentro de las carpetas autorizadas.
+   */
+  private static resolveSafePath(
+    workspacePath: string,
+    relativePath: string,
+    operation: 'read' | 'write' | 'delete' | 'list' = 'read'
+  ): string {
+    const checked = resolveSafeWorkspacePath({
+      targetPath: relativePath,
+      workspacePath,
+      authorizedRoots: this.resolveAuthorizedRoots(workspacePath),
+      operation
+    });
+    return checked.canonicalPath;
   }
 }

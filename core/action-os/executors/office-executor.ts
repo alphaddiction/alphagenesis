@@ -24,6 +24,7 @@ import Docxtemplater from 'docxtemplater';
 import { PDFParse } from 'pdf-parse';
 import { IAction, IActionExecutor } from '../contracts/types';
 import { resolveOfficeLogoAsset } from './office-logo';
+import { PathOperation, resolveSafeWorkspacePath, combineProjectFolderAndTargetPath } from '../../security-os';
 
 export interface IOfficeCompanyInfo {
   name?: string;
@@ -75,38 +76,36 @@ export interface IOfficeDocumentSection {
 const MAX_READ_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_EXTRACTED_CHARS = 45000;
 
-const BLOCKED_SYSTEM_PATHS = [
-  /^[a-z]:\\windows([\\/]|$)/i,
-  /^[a-z]:\\program files( \(x86\))?([\\/]|$)/i,
-  /^\/(etc|usr|bin|sbin|system|library)\b/i
-];
+export interface IResolveOfficePathOptions {
+  operation?: PathOperation;
+  authorizedRoots?: string[];
+  authorizedReadFiles?: string[];
+}
 
-export function resolveOfficeFilePath(workspaceRoot: string, targetPath: string): string {
+export function resolveOfficeFilePath(
+  workspaceRoot: string,
+  targetPath: string,
+  options?: IResolveOfficePathOptions
+): string {
   const cleanTarget = String(targetPath || '').trim();
   if (!cleanTarget) {
     throw new Error('Debes especificar una ruta de archivo válida.');
   }
 
-  const baseDir = workspaceRoot && fs.existsSync(workspaceRoot) ? path.resolve(workspaceRoot) : process.cwd();
-  const desktopShortcut = /^(?:desktop|escritorio)[\\/](.+)$/i.exec(cleanTarget);
-  const resolved = path.isAbsolute(cleanTarget)
-    ? path.resolve(cleanTarget)
-    : desktopShortcut
-      ? path.resolve(path.join(os.homedir(), 'Desktop'), desktopShortcut[1])
-      : path.resolve(baseDir, cleanTarget.replace(/^[/\\]+/, ''));
+  const baseDir =
+    workspaceRoot && fs.existsSync(workspaceRoot)
+      ? path.resolve(workspaceRoot)
+      : process.cwd();
 
-  for (const blocked of BLOCKED_SYSTEM_PATHS) {
-    if (blocked.test(resolved)) {
-      throw new Error(`Acceso denegado a directorio crítico del sistema: ${resolved}`);
-    }
-  }
+  const resolved = resolveSafeWorkspacePath({
+    targetPath: cleanTarget,
+    workspacePath: baseDir,
+    authorizedRoots: options?.authorizedRoots,
+    authorizedReadFiles: options?.authorizedReadFiles,
+    operation: options?.operation || 'read'
+  });
 
-  const baseName = path.basename(resolved);
-  if (/^\.env(\..+)?$/i.test(baseName) || /\.(pem|key|p12)$/i.test(baseName)) {
-    throw new Error(`No está permitido operar sobre archivos sensibles (${baseName}).`);
-  }
-
-  return resolved;
+  return resolved.canonicalPath;
 }
 
 function normalizeExcelFormula(rawFormula: string, targetRow?: number): string {
@@ -389,7 +388,7 @@ export class OfficeExecutor implements IActionExecutor {
   public async execute(action: IAction): Promise<unknown> {
     const params = (action.parameters || {}) as Record<string, unknown>;
     const operation = String(params.operation || '');
-    const workspaceRoot = action.workspaceId || os.homedir();
+    const workspaceRoot = action.workspaceId || process.cwd();
 
     switch (operation) {
       case 'read_document':
@@ -405,8 +404,31 @@ export class OfficeExecutor implements IActionExecutor {
     }
   }
 
+  private extractStringArrayParam(params: Record<string, unknown>, key: string): string[] | undefined {
+    const raw = params[key];
+    if (!Array.isArray(raw)) return undefined;
+    const filtered = raw.filter(
+      (item): item is string => typeof item === 'string' && item.trim().length > 0
+    );
+    return filtered.length > 0 ? filtered : undefined;
+  }
+
+  private extractAuthorizedRoots(params: Record<string, unknown>): string[] | undefined {
+    return this.extractStringArrayParam(params, 'authorizedRoots');
+  }
+
+  private extractAuthorizedReadFiles(params: Record<string, unknown>): string[] | undefined {
+    return this.extractStringArrayParam(params, 'authorizedReadFiles');
+  }
+
   private async readDocument(workspaceRoot: string, params: Record<string, unknown>): Promise<unknown> {
-    const resolvedPath = resolveOfficeFilePath(workspaceRoot, String(params.path || ''));
+    const authorizedRoots = this.extractAuthorizedRoots(params);
+    const authorizedReadFiles = this.extractAuthorizedReadFiles(params);
+    const resolvedPath = resolveOfficeFilePath(workspaceRoot, String(params.path || ''), {
+      operation: 'read',
+      authorizedRoots,
+      authorizedReadFiles
+    });
     if (!fs.existsSync(resolvedPath)) {
       throw new Error(`El archivo no existe: ${resolvedPath}`);
     }
@@ -541,15 +563,21 @@ export class OfficeExecutor implements IActionExecutor {
   }
 
   private async createExcel(workspaceRoot: string, params: Record<string, unknown>): Promise<unknown> {
-    let targetPath = String(params.outputPath || '').trim();
+    const targetPath = combineProjectFolderAndTargetPath(
+      String(params.outputPath || ''),
+      typeof params.projectFolder === 'string' ? params.projectFolder : undefined,
+      '.xlsx'
+    );
     if (!targetPath) {
       throw new Error('Falta outputPath para generar el libro Excel.');
     }
-    if (!targetPath.toLowerCase().endsWith('.xlsx')) {
-      targetPath += '.xlsx';
-    }
 
-    const outPath = resolveOfficeFilePath(workspaceRoot, targetPath);
+    const authorizedRoots = this.extractAuthorizedRoots(params);
+    const authorizedReadFiles = this.extractAuthorizedReadFiles(params);
+    const outPath = resolveOfficeFilePath(workspaceRoot, targetPath, {
+      operation: 'write',
+      authorizedRoots
+    });
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
 
     const templatePathRaw = typeof params.templatePath === 'string' ? params.templatePath.trim() : '';
@@ -557,7 +585,11 @@ export class OfficeExecutor implements IActionExecutor {
     let usedTemplate = false;
 
     if (templatePathRaw) {
-      const resolvedTemplate = resolveOfficeFilePath(workspaceRoot, templatePathRaw);
+      const resolvedTemplate = resolveOfficeFilePath(workspaceRoot, templatePathRaw, {
+        operation: 'read',
+        authorizedRoots,
+        authorizedReadFiles
+      });
       if (!fs.existsSync(resolvedTemplate)) {
         throw new Error(`La plantilla Excel no existe: ${resolvedTemplate}`);
       }
@@ -642,7 +674,11 @@ export class OfficeExecutor implements IActionExecutor {
         const shouldIncludeLogo = companyInfo.includeLogo !== false || Boolean(companyInfo.logoPath);
         if (shouldIncludeLogo) {
           const customLogo = companyInfo.logoPath
-            ? resolveOfficeFilePath(workspaceRoot, companyInfo.logoPath)
+            ? resolveOfficeFilePath(workspaceRoot, companyInfo.logoPath, {
+                operation: 'read',
+                authorizedRoots,
+                authorizedReadFiles
+              })
             : undefined;
           const logoAsset = resolveOfficeLogoAsset(customLogo);
           const imageId = workbook.addImage({
@@ -914,20 +950,30 @@ export class OfficeExecutor implements IActionExecutor {
   }
 
   private async createWord(workspaceRoot: string, params: Record<string, unknown>): Promise<unknown> {
-    let targetPath = String(params.outputPath || '').trim();
+    const targetPath = combineProjectFolderAndTargetPath(
+      String(params.outputPath || ''),
+      typeof params.projectFolder === 'string' ? params.projectFolder : undefined,
+      '.docx'
+    );
     if (!targetPath) {
       throw new Error('Falta outputPath para generar el documento Word.');
     }
-    if (!targetPath.toLowerCase().endsWith('.docx')) {
-      targetPath += '.docx';
-    }
 
-    const outPath = resolveOfficeFilePath(workspaceRoot, targetPath);
+    const authorizedRoots = this.extractAuthorizedRoots(params);
+    const authorizedReadFiles = this.extractAuthorizedReadFiles(params);
+    const outPath = resolveOfficeFilePath(workspaceRoot, targetPath, {
+      operation: 'write',
+      authorizedRoots
+    });
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
 
     const templatePathRaw = typeof params.templatePath === 'string' ? params.templatePath.trim() : '';
     if (templatePathRaw) {
-      const resolvedTemplate = resolveOfficeFilePath(workspaceRoot, templatePathRaw);
+      const resolvedTemplate = resolveOfficeFilePath(workspaceRoot, templatePathRaw, {
+        operation: 'read',
+        authorizedRoots,
+        authorizedReadFiles
+      });
       if (!fs.existsSync(resolvedTemplate)) {
         throw new Error(`La plantilla Word no existe: ${resolvedTemplate}`);
       }
@@ -980,7 +1026,13 @@ export class OfficeExecutor implements IActionExecutor {
 
     if (companyInfo && (companyInfo.name || companyInfo.includeLogo || companyInfo.logoPath)) {
       const logoAsset = resolveOfficeLogoAsset(
-        companyInfo.logoPath ? resolveOfficeFilePath(workspaceRoot, companyInfo.logoPath) : undefined
+        companyInfo.logoPath
+          ? resolveOfficeFilePath(workspaceRoot, companyInfo.logoPath, {
+              operation: 'read',
+              authorizedRoots,
+              authorizedReadFiles
+            })
+          : undefined
       );
       const companyDetails = [
         companyInfo.cif ? `CIF: ${companyInfo.cif}` : '',
@@ -1180,15 +1232,21 @@ export class OfficeExecutor implements IActionExecutor {
   }
 
   private async createPdf(workspaceRoot: string, params: Record<string, unknown>): Promise<unknown> {
-    let targetPath = String(params.outputPath || '').trim();
+    const targetPath = combineProjectFolderAndTargetPath(
+      String(params.outputPath || ''),
+      typeof params.projectFolder === 'string' ? params.projectFolder : undefined,
+      '.pdf'
+    );
     if (!targetPath) {
       throw new Error('Falta outputPath para generar el PDF.');
     }
-    if (!targetPath.toLowerCase().endsWith('.pdf')) {
-      targetPath += '.pdf';
-    }
 
-    const outPath = resolveOfficeFilePath(workspaceRoot, targetPath);
+    const authorizedRoots = this.extractAuthorizedRoots(params);
+    const authorizedReadFiles = this.extractAuthorizedReadFiles(params);
+    const outPath = resolveOfficeFilePath(workspaceRoot, targetPath, {
+      operation: 'write',
+      authorizedRoots
+    });
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
 
     const title = String(params.title || 'Informe Alpha Genesis');
@@ -1233,7 +1291,13 @@ export class OfficeExecutor implements IActionExecutor {
       let titleLeft = 50;
       if (hasCompany && companyInfo && (companyInfo.includeLogo !== false || companyInfo.logoPath)) {
         const logoAsset = resolveOfficeLogoAsset(
-          companyInfo.logoPath ? resolveOfficeFilePath(workspaceRoot, companyInfo.logoPath) : undefined
+          companyInfo.logoPath
+            ? resolveOfficeFilePath(workspaceRoot, companyInfo.logoPath, {
+                operation: 'read',
+                authorizedRoots,
+                authorizedReadFiles
+              })
+            : undefined
         );
         pdf.image(logoAsset.buffer, 46, 18, { width: 52, height: 52 });
         titleLeft = 112;

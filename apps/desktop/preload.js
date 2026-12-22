@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 // Exponer de forma segura las APIs del sistema operativo de Alpha a Next.js
 contextBridge.exposeInMainWorld('alphaAPI', {
@@ -77,6 +77,8 @@ contextBridge.exposeInMainWorld('alphaAPI', {
   voiceTtsGetPreferences: () => ipcRenderer.invoke('voice-tts-get-preferences'),
   voiceTtsUpdatePreferences: (updates) => ipcRenderer.invoke('voice-tts-update-preferences', updates),
   voiceTtsSynthesize: (payload) => ipcRenderer.invoke('voice-tts-synthesize', payload),
+  voiceSpeechGetPreferences: () => ipcRenderer.invoke('voice-speech-get-preferences'),
+  voiceSpeechUpdatePreferences: (updates) => ipcRenderer.invoke('voice-speech-update-preferences', updates),
   authGateStatus: () => ipcRenderer.invoke('auth-gate-status'),
   authGateActivate: (payload) => ipcRenderer.invoke('auth-gate-activate', payload),
   authGateLogin: (payload) => ipcRenderer.invoke('auth-gate-login', payload),
@@ -91,6 +93,7 @@ contextBridge.exposeInMainWorld('alphaAPI', {
   appUpdateDownload: () => ipcRenderer.invoke('app-update-download'),
   appUpdateInstall: () => ipcRenderer.invoke('app-update-install'),
   cloudGatewayTest: (url, token) => ipcRenderer.invoke('cloud-gateway-test', { url, token }),
+  cloudPlanStatus: (options) => ipcRenderer.invoke('cloud-plan-status', options),
   cloudAdminVerify: (gatewayUrl, adminSecret) => ipcRenderer.invoke('cloud-admin-verify', { gatewayUrl, adminSecret }),
   cloudAdminClear: () => ipcRenderer.invoke('cloud-admin-clear'),
   cloudAdminIssueToken: (options) => ipcRenderer.invoke('cloud-admin-issue-token', options),
@@ -111,7 +114,26 @@ contextBridge.exposeInMainWorld('alphaAPI', {
   agendaRemindersList: () => ipcRenderer.invoke('agenda-reminders-list'),
   userModelGet: () => ipcRenderer.invoke('user-model-get'),
   userModelReset: () => ipcRenderer.invoke('user-model-reset'),
+  securityEmergencyFreeze: (payload) => ipcRenderer.invoke('security-emergency-freeze', payload),
+  securityEmergencyUnfreeze: () => ipcRenderer.invoke('security-emergency-unfreeze'),
+  securityEmergencyStatus: () => ipcRenderer.invoke('security-emergency-status'),
+  memoryList: (options) => ipcRenderer.invoke('memory-list', options),
+  memoryUpdate: (payload) => ipcRenderer.invoke('memory-update', payload),
+  memoryDelete: (id) => ipcRenderer.invoke('memory-delete', id),
+  memoryClearAll: (options) => ipcRenderer.invoke('memory-clear-all', options),
+  selectFile: (options) => ipcRenderer.invoke('select-file', options),
+  selectProfileAvatar: () => ipcRenderer.invoke('select-profile-avatar'),
+  authorizeDroppedFiles: (filePaths) => ipcRenderer.invoke('authorize-dropped-files', { filePaths }),
+  getDroppedFilePath: (file) => {
+    try {
+      return webUtils && typeof webUtils.getPathForFile === 'function' ? webUtils.getPathForFile(file) || '' : '';
+    } catch {
+      return '';
+    }
+  },
   copyText: (text) => ipcRenderer.invoke('copy-text-to-clipboard', text),
+  openAuthorizedPath: (payload) => ipcRenderer.invoke('open-authorized-path', payload),
+  selectDirectory: (options) => ipcRenderer.invoke('select-directory', options),
   windowControl: (mode) => ipcRenderer.invoke('window-control', mode),
   quitApp: () => ipcRenderer.invoke('quit-app')
 });

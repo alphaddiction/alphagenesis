@@ -299,6 +299,104 @@ export class GoogleAIProvider implements IAIProvider {
     return GoogleModelRegistry.getCapabilities(modelId);
   }
 
+  /**
+   * Genera una imagen mediante Gemini Image (`gemini-2.5-flash-image`) vía Gateway o API Key directa.
+   */
+  public async generateImage(
+    prompt: string,
+    options?: { model?: string; aspectRatio?: string; signal?: AbortSignal }
+  ): Promise<{
+    mimeType: string;
+    base64Data: string;
+    caption: string;
+    model: string;
+    latencyMs: number;
+    remainingWeeklyImages?: string | null;
+  }> {
+    const start = Date.now();
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      throw new Error('Debes indicar una descripción para generar la imagen.');
+    }
+
+    const model = options?.model || 'gemini-2.5-flash-image';
+    const aspectRatio = options?.aspectRatio || '1:1';
+    const target = this.resolveInferenceTarget(model, 'generateContent');
+
+    const payload: Record<string, unknown> = {
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: cleanPrompt }]
+        }
+      ],
+      generationConfig: {
+        responseModalities: ['TEXT', 'IMAGE'],
+        imageConfig: {
+          aspectRatio
+        }
+      }
+    };
+
+    this.logInfo(`Generando imagen con "${model}" (${aspectRatio}). Destino: ${target.targetLabel}`);
+
+    const response = await fetch(target.url, {
+      method: 'POST',
+      headers: target.headers,
+      body: JSON.stringify(payload),
+      signal: options?.signal
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      let errJson: any = {};
+      try {
+        errJson = JSON.parse(errText);
+      } catch {}
+      const msg = errJson?.error?.message || errJson?.error || errText;
+      if (response.status === 429 && typeof msg === 'string' && msg.trim()) {
+        throw new Error(msg);
+      }
+      throw GoogleErrorHandler.handleError({ status: response.status, message: msg });
+    }
+
+    const json = (await response.json()) as any;
+    const parts = Array.isArray(json?.candidates?.[0]?.content?.parts)
+      ? json.candidates[0].content.parts
+      : [];
+
+    let mimeType = '';
+    let base64Data = '';
+    const textParts: string[] = [];
+
+    for (const part of parts) {
+      const inline = part?.inlineData || part?.inline_data;
+      if (inline?.data && !base64Data) {
+        base64Data = String(inline.data);
+        mimeType = String(inline.mimeType || inline.mime_type || 'image/png');
+      }
+      if (typeof part?.text === 'string' && part.text.trim()) {
+        textParts.push(part.text.trim());
+      }
+    }
+
+    if (!base64Data) {
+      throw new Error('El modelo no devolvió datos de imagen en la respuesta.');
+    }
+
+    const latencyMs = Date.now() - start;
+    this.recordLatency(latencyMs);
+
+    return {
+      mimeType: mimeType || 'image/png',
+      base64Data,
+      caption: textParts.join('\n').trim(),
+      model,
+      latencyMs,
+      remainingWeeklyImages: response.headers.get('X-Alpha-Images-Remaining')
+    };
+  }
+
   private logInfo(msg: string): void {
     try {
       const logger = serviceRegistry.get<any>('core:logger');

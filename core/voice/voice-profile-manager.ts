@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as crypto from 'crypto';
 import { IDeviceRuntimeContext, IVoiceIdentityProfile } from './types';
 import { eventBus } from '../genesis-core/event-bus';
+import { serviceRegistry } from '../genesis-core/service-registry';
 
 export class VoiceProfileManager {
   private static instance: VoiceProfileManager;
@@ -180,6 +181,18 @@ export class VoiceProfileManager {
     return { key, profile, map };
   }
 
+  public isSampleStorageAllowed(): boolean {
+    try {
+      const configManager = serviceRegistry.has('core:config-manager')
+        ? serviceRegistry.get<any>('core:config-manager')
+        : null;
+      const consents = configManager?.get?.('userConsents') || {};
+      return consents.voiceCapture !== false && consents.audioSampleStorage !== false;
+    } catch {
+      return true;
+    }
+  }
+
   public saveVoiceSample(params: {
     username: string;
     audioBase64: string;
@@ -189,6 +202,11 @@ export class VoiceProfileManager {
     voiceStudioClonePath?: string;
     voiceStudioTtsPath?: string;
   }): IVoiceIdentityProfile {
+    if (!this.isSampleStorageAllowed()) {
+      throw new Error(
+        'El almacenamiento de muestras de audio en disco está desactivado en Privacidad y Consentimientos.'
+      );
+    }
     const { key, profile, map } = this.ensureProfile(params.username);
     const cleanMime = (params.mimeType || 'audio/webm').split(';')[0].trim();
     const ext = cleanMime.includes('wav') ? 'wav' : cleanMime.includes('mp4') ? 'm4a' : 'webm';

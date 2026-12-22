@@ -15,12 +15,14 @@ async function runTests() {
   const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'alpha-creator-test-'));
 
   try {
-    // 1. Por defecto ActionToolBridge expone exactamente las 27 herramientas base de usuario
+    // 1. Por defecto ActionToolBridge expone exactamente las 29 herramientas base de usuario
     const publicTools = ActionToolBridge.getToolDeclarations({
       notionEnabled: false,
       googleEnabled: false
     });
-    assert.strictEqual(publicTools.length, 27);
+    assert.strictEqual(publicTools.length, 29);
+    assert.ok(publicTools.some((t) => t.name === 'filesystem_create_folder'));
+    assert.ok(publicTools.some((t) => t.name === 'document_find_user_file'));
     assert.ok(publicTools.some((t) => t.name === 'clipboard_read'));
     assert.ok(publicTools.some((t) => t.name === 'clipboard_write'));
     assert.ok(publicTools.some((t) => t.name === 'screen_capture_analyze'));
@@ -35,21 +37,18 @@ async function runTests() {
     assert.ok(publicTools.some((t) => t.name === 'diagnostics_get_recent'));
     assert.ok(!publicTools.some((t) => t.name.startsWith('creator_')));
 
-    // Con privilegios de creador expone las 5 herramientas adicionales (32 total)
+    // Con privilegios de creador expone las 5 herramientas adicionales (34 total)
     const creatorTools = ActionToolBridge.getToolDeclarations({
       canPublishGithub: true,
       canIssueCloudTokens: true,
       notionEnabled: false,
       googleEnabled: false
     });
-    assert.strictEqual(creatorTools.length, 32);
+    assert.strictEqual(creatorTools.length, 34);
     assert.ok(creatorTools.some((t) => t.name === 'creator_telemetry_list'));
     assert.ok(creatorTools.some((t) => t.name === 'creator_telemetry_clear'));
     assert.ok(ActionToolBridge.isSensitiveTool('screen_capture_analyze'));
-    assert.ok(ActionToolBridge.isSensitiveTool('open_external_url'));
-    assert.ok(ActionToolBridge.isSensitiveTool('office_create_excel'));
-    assert.ok(ActionToolBridge.isSensitiveTool('office_create_word'));
-    assert.ok(ActionToolBridge.isSensitiveTool('office_create_pdf'));
+    assert.ok(!ActionToolBridge.isSensitiveTool('office_create_excel'));
     assert.ok(ActionToolBridge.isSensitiveTool('creator_github_publish'));
     assert.ok(ActionToolBridge.isSensitiveTool('creator_issue_access_token'));
     assert.ok(ActionToolBridge.isSensitiveTool('creator_telemetry_clear'));

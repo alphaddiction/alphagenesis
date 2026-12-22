@@ -67,20 +67,49 @@ export class STTOrchestrator {
     return status;
   }
 
+  public getVoicePrivacyConsents(): {
+    voiceCaptureAllowed: boolean;
+    cloudTransmissionAllowed: boolean;
+  } {
+    try {
+      const configManager = serviceRegistry.has('core:config-manager')
+        ? serviceRegistry.get<any>('core:config-manager')
+        : null;
+      const consents = configManager?.get?.('userConsents') || {};
+      const voiceCaptureAllowed = consents.voiceCapture !== false;
+      const cloudTransmissionAllowed =
+        consents.audioCloudTransmission !== false && consents.cloudFallback !== false;
+      return { voiceCaptureAllowed, cloudTransmissionAllowed };
+    } catch {
+      return { voiceCaptureAllowed: true, cloudTransmissionAllowed: true };
+    }
+  }
+
   public async transcribe(request: ISTTRequest): Promise<ISTTResult> {
     const prefs = this.getPreferences();
-    const order: STTProviderId[] = [prefs.primaryProvider];
+    const consents = this.getVoicePrivacyConsents();
 
-    if (prefs.primaryProvider === 'whisper_local' && prefs.allowCloudFallback) {
-      order.push('google_ai_studio');
+    if (!consents.voiceCaptureAllowed) {
+      const errMsg = 'La captura y transcripción de voz está desactivada en tus consentimientos de privacidad.';
+      eventBus.publish('voice:transcription-failed', { error: errMsg, details: [] });
+      throw new Error(errMsg);
+    }
+
+    const cloudAllowed = Boolean(prefs.allowCloudFallback && consents.cloudTransmissionAllowed);
+    let order: STTProviderId[];
+    if (!cloudAllowed) {
+      // Nunca enviar audio a la nube si el usuario desactivó la transmisión cloud
+      order = ['whisper_local'];
     } else if (prefs.primaryProvider === 'google_ai_studio') {
-      order.push('whisper_local');
+      order = ['google_ai_studio', 'whisper_local'];
+    } else {
+      order = ['whisper_local', 'google_ai_studio'];
     }
 
     eventBus.publish('voice:transcription-started', {
       mimeType: request.mimeType,
       order,
-      allowCloudFallback: prefs.allowCloudFallback
+      allowCloudFallback: cloudAllowed
     });
 
     const errors: Array<{ provider: STTProviderId; message: string }> = [];
@@ -125,7 +154,10 @@ export class STTOrchestrator {
       }
     }
 
-    const userFriendly = this.formatUserFriendlyError(errors, prefs);
+    const userFriendly = this.formatUserFriendlyError(errors, {
+      ...prefs,
+      allowCloudFallback: cloudAllowed
+    });
     eventBus.publish('voice:transcription-failed', { error: userFriendly, details: errors });
     throw new Error(userFriendly);
   }
@@ -134,9 +166,9 @@ export class STTOrchestrator {
     errors: Array<{ provider: STTProviderId; message: string }>,
     prefs: ISTTPreferences
   ): string {
-    if (!prefs.allowCloudFallback && prefs.primaryProvider === 'whisper_local') {
+    if (!prefs.allowCloudFallback) {
       const localErr = errors.find((e) => e.provider === 'whisper_local')?.message || '';
-      return `No se pudo transcribir en modo 100% local (${localErr}). Puedes instalar/reparar Whisper en Configuración o activar el respaldo en la nube. Tu grabación se ha conservado para reintentar.`;
+      return `No se pudo transcribir en dispositivo local (${localErr}). El envío de audio a la nube está desactivado en Privacidad; instala Whisper local o habilita el respaldo en la nube.`;
     }
     return `No se pudo transcribir el audio en este momento (ni en local ni en la nube). Tu grabación se ha conservado para que puedas reintentar sin volver a hablar.`;
   }

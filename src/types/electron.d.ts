@@ -1,3 +1,5 @@
+import type { ISpeechPreferences } from '../../shared/utils/speech-sanitizer';
+
 export interface AlphaConfig {
   shortcut: string;
   voiceShortcut?: string;
@@ -11,16 +13,32 @@ export interface AlphaConfig {
   theme: string;
   onboardingCompleted?: boolean;
   username?: string;
+  profileAvatarDataUrl?: string;
   language?: string;
   aiProvider?: string;
   ttsEngine?: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
   ttsVoiceId?: string;
   ttsEnglishVoiceId?: string;
   ttsRate?: number;
+  speechPreferences?: ISpeechPreferences;
   apiKey?: string;
+  apiKeyConfigured?: boolean;
+  apiKeyPreview?: string;
   cloudGatewayUrl?: string;
   cloudGatewayToken?: string;
+  cloudGatewayTokenConfigured?: boolean;
+  cloudGatewayTokenPreview?: string;
   cloudAdminConfigured?: boolean;
+  vaultStatus?: {
+    available: boolean;
+    mode: string;
+    encryptedAtRest: boolean;
+    migratedKeys?: string[];
+    decryptionErrors?: string[];
+    recoveryActions?: string[];
+    sessionOnlyKeys?: string[];
+    warning?: string;
+  };
   notionConfigured?: boolean;
   notionEnabled?: boolean;
   notionWorkspaceName?: string;
@@ -38,17 +56,98 @@ export interface AlphaConfig {
   localAiEndpoint?: string;
   localModelName?: string;
   workspaceDir?: string;
+  homeDirectoryPath?: string;
+  defaultWorkspaceDir?: string;
+  homeWorkspaceAuthorized?: boolean;
+  homeWorkspaceRestrictedWarning?: boolean;
   soundEnabled?: boolean;
   helpSeen?: boolean;
   userConsents?: {
     voiceCapture?: boolean;
+    continuousListening?: boolean;
     ambientListening?: boolean;
+    audioCloudTransmission?: boolean;
+    audioSampleStorage?: boolean;
     persistentMemory?: boolean;
     adaptiveUserModel?: boolean;
     cloudFallback?: boolean;
     screenCapture?: boolean;
     errorTelemetry?: boolean;
   };
+}
+
+export interface IEmergencyGatewayRevocationStatus {
+  attempted: boolean;
+  revoked: boolean;
+  tokenType: string;
+  reason?: string;
+  tokenId?: string;
+}
+
+export interface IEmergencyModeStatus {
+  frozen: boolean;
+  activatedAt: string | null;
+  reason: string;
+  terminatedProcessesCount: number;
+  gatewayRevocation: IEmergencyGatewayRevocationStatus | null;
+  externalHostsNote: string;
+}
+
+export interface IAuthorizedAttachmentInfo {
+  canonicalPath: string;
+  name: string;
+  ext: string;
+  sizeBytes: number;
+}
+
+export interface IMemoryEntryItem {
+  id: string;
+  workspaceId: string;
+  userId?: string;
+  category: string;
+  title: string;
+  content: string;
+  tags: string[];
+  importance?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ICloudPlanStatus {
+  ok: boolean;
+  valid?: boolean;
+  plan?: string;
+  planId?: string;
+  planName?: string;
+  priceEurMonthly?: number;
+  unlimited?: boolean;
+  role?: string;
+  source?: string;
+  remainingToday?: number | null;
+  dailyLimit?: number | null;
+  imageWeek?: string;
+  weeklyImageLimit?: number | null;
+  imagesUsedThisWeek?: number;
+  imagesRemainingThisWeek?: number | null;
+  persistentQuota?: boolean;
+  allowedModels?: string[];
+  error?: string;
+}
+
+export interface IGeneratedMediaAttachment {
+  mimeType: string;
+  base64: string;
+  outputPath: string;
+  model?: string;
+  caption?: string;
+  remainingWeeklyImages?: number | null;
+}
+
+export interface ICreatedFileAttachment {
+  kind: 'file' | 'folder' | 'excel' | 'word' | 'pdf';
+  filePath: string;
+  fileName: string;
+  folderPath: string;
 }
 
 export interface AlphaAPI {
@@ -269,6 +368,8 @@ export interface AlphaAPI {
     rate: number;
     allowGeminiFallback: boolean;
   }>;
+  voiceSpeechGetPreferences(): Promise<ISpeechPreferences>;
+  voiceSpeechUpdatePreferences(updates: Partial<ISpeechPreferences>): Promise<ISpeechPreferences>;
   voiceTtsUpdatePreferences(updates: Partial<{
     mode: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
     voiceId: string;
@@ -282,6 +383,8 @@ export interface AlphaAPI {
     rate: number;
     allowGeminiFallback: boolean;
   }>;
+  voiceSpeechGetPreferences(): Promise<ISpeechPreferences>;
+  voiceSpeechUpdatePreferences(updates: Partial<ISpeechPreferences>): Promise<ISpeechPreferences>;
   voiceTtsSynthesize(payload: {
     text: string;
     language?: string;
@@ -364,14 +467,8 @@ export interface AlphaAPI {
   appUpdateCheck(feedUrl?: string): Promise<AppUpdateState>;
   appUpdateDownload(): Promise<AppUpdateState>;
   appUpdateInstall(): Promise<boolean>;
-  cloudGatewayTest(url: string, token: string): Promise<{
-    ok: boolean;
-    valid?: boolean;
-    remainingToday?: number;
-    dailyLimit?: number;
-    allowedModels?: string[];
-    error?: string;
-  }>;
+  cloudGatewayTest(url: string, token: string): Promise<ICloudPlanStatus>;
+  cloudPlanStatus(options?: { url?: string; token?: string }): Promise<ICloudPlanStatus>;
   cloudAdminVerify(gatewayUrl?: string, adminSecret?: string): Promise<{
     ok: boolean;
     admin?: boolean;
@@ -445,6 +542,8 @@ export interface AlphaAPI {
   googleStatus(options?: { refresh?: boolean; checkGateway?: boolean }): Promise<{
     ok: boolean;
     gatewayOAuthReady?: boolean;
+    gatewaySupportsOAuth?: boolean;
+    hasGatewayToken?: boolean;
     authMode?: string;
     oauthConfigured: boolean;
     clientId?: string;
@@ -480,6 +579,27 @@ export interface AlphaAPI {
   agendaRemindersList(): Promise<Array<{ reminderId: string; title: string; startAt: string; notifyMinutesBefore: number; status: string }>>;
   userModelGet(): Promise<any>;
   userModelReset(): Promise<any>;
+  securityEmergencyFreeze(payload?: { reason?: string }): Promise<IEmergencyModeStatus>;
+  securityEmergencyUnfreeze(): Promise<IEmergencyModeStatus>;
+  securityEmergencyStatus(): Promise<IEmergencyModeStatus>;
+  memoryList(options?: { workspaceId?: string; category?: string; query?: string }): Promise<IMemoryEntryItem[]>;
+  memoryUpdate(payload: { id: string; title?: string; content: string; tags?: string[] }): Promise<IMemoryEntryItem | null>;
+  memoryDelete(id: string): Promise<boolean>;
+  memoryClearAll(options?: { workspaceId?: string }): Promise<{ deletedCount: number }>;
+  selectFile(options?: { title?: string; defaultPath?: string; multiple?: boolean }): Promise<{
+    files: IAuthorizedAttachmentInfo[];
+    rejected: Array<{ path: string; reason: string }>;
+  }>;
+  selectProfileAvatar(): Promise<{
+    canceled: boolean;
+    dataUrl?: string;
+    error?: string;
+  }>;
+  authorizeDroppedFiles(filePaths: string[]): Promise<{
+    files: IAuthorizedAttachmentInfo[];
+    rejected: Array<{ path: string; reason: string }>;
+  }>;
+  getDroppedFilePath(file: File): string;
   cloudAdminTelemetryList(): Promise<{
     ok: boolean;
     kvConfigured?: boolean;
@@ -512,6 +632,11 @@ export interface AlphaAPI {
     context?: Record<string, string | number | boolean>;
   }): Promise<any>;
   copyText(text: string): Promise<boolean>;
+  openAuthorizedPath(payload: {
+    targetPath: string;
+    revealFolder?: boolean;
+  }): Promise<{ ok: boolean; path?: string; error?: string }>;
+  selectDirectory(options?: { defaultPath?: string; title?: string }): Promise<string | null>;
   windowControl(mode: 'minimize' | 'hide-to-tray' | 'show'): Promise<boolean>;
   quitApp(): Promise<boolean>;
 }

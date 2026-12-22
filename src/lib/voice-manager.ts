@@ -5,7 +5,12 @@
  * grabación de muestras de 10s para Voice Studio y reproducción TTS clonada con fallback local.
  */
 
-import { sanitizeTextForSpeech as sanitizeSpeechShared } from '../../shared/utils/speech-sanitizer';
+import {
+    sanitizeTextForSpeech as sanitizeSpeechShared,
+    DEFAULT_SPEECH_PREFERENCES,
+    ISpeechPreferences,
+    normalizeSpeechPreferences
+} from '../../shared/utils/speech-sanitizer';
 
 export interface VoiceManagerCallbacks {
     onListeningStart?: () => void;
@@ -71,6 +76,7 @@ export class VoiceManager {
     private pitch: number = 1.0;
     private volume: number = 1.0;
     private selectedVoice: SpeechSynthesisVoice | null = null;
+    private speechPreferences: ISpeechPreferences = { ...DEFAULT_SPEECH_PREFERENCES };
 
     private constructor() {
         this.initVoices();
@@ -97,6 +103,7 @@ export class VoiceManager {
         silenceDelayMs?: number;
         ttsMode?: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
         ttsVoiceId?: string;
+        speechPreferences?: Partial<ISpeechPreferences> | null;
     }): void {
         if (opts.language) this.language = opts.language;
         if (opts.rate !== undefined) this.rate = opts.rate;
@@ -107,6 +114,9 @@ export class VoiceManager {
         if (opts.silenceDelayMs !== undefined) this.silenceDelayMs = Math.max(400, opts.silenceDelayMs);
         if (opts.ttsMode) this.ttsMode = opts.ttsMode;
         if (opts.ttsVoiceId) this.ttsVoiceId = opts.ttsVoiceId;
+        if (opts.speechPreferences !== undefined) {
+            this.speechPreferences = normalizeSpeechPreferences(opts.speechPreferences);
+        }
         this.initVoices();
     }
 
@@ -626,7 +636,8 @@ return await this.startListening();
      */
     public cleanTextForSpeech(text: string): string {
     return sanitizeSpeechShared(text, {
-        codeBlockPlaceholder: ' [código omitido] '
+        codeBlockPlaceholder: ' [código omitido] ',
+        ...this.speechPreferences
     });
 }
 

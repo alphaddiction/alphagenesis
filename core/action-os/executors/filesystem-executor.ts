@@ -6,7 +6,7 @@ export class FilesystemExecutor implements IActionExecutor {
 
   public async execute(action: IAction): Promise<any> {
     const fsService = serviceRegistry.get<any>('core:filesystem-service');
-    const { operation, path: filePath, content } = action.parameters;
+    const { operation, path: filePath, content, authorizedReadFiles, authorizedRoots } = action.parameters;
 
     if (!fsService) {
       throw new Error('[FilesystemExecutor] El servicio central de Filesystem OS no está registrado.');
@@ -14,15 +14,29 @@ export class FilesystemExecutor implements IActionExecutor {
 
     switch (operation) {
       case 'read':
-        return await fsService.readFile(filePath);
+        return await fsService.readFile(filePath, authorizedReadFiles, authorizedRoots);
       case 'write':
-        await fsService.writeFile(filePath, content || '');
-        return { success: true, bytesWritten: (content || '').length };
+        await fsService.writeFile(filePath, content || '', authorizedRoots);
+        return {
+          success: true,
+          path: filePath,
+          bytesWritten: (content || '').length
+        };
+      case 'mkdir': {
+        const fs = require('fs');
+        const existedBefore = typeof filePath === 'string' && filePath.trim() ? fs.existsSync(filePath) : false;
+        await fsService.createDirectory(filePath, authorizedRoots);
+        return {
+          success: true,
+          path: filePath,
+          created: !existedBefore
+        };
+      }
       case 'delete':
-        const deleted = await fsService.deleteFile(filePath);
+        const deleted = await fsService.delete(filePath);
         return { success: deleted };
       case 'list':
-        return await fsService.listDirectory(filePath);
+        return await fsService.listDirectory(filePath, authorizedRoots);
       default:
         throw new Error(`[FilesystemExecutor] Operación de sistema de archivos no soportada: "${operation}"`);
     }

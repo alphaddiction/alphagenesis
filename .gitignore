@@ -20,6 +20,8 @@
 # production & desktop packaging
 /build/*
 !/build/icon.png
+!/build/installer/
+!/build/installer/**
 /dist/
 /.alpha-data/
 /.personas/

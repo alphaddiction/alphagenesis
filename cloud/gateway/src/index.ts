@@ -8,6 +8,12 @@
  * - Valida activaciones únicas `/v1/activation/redeem` sin depender de tokens locales (Dev).
  */
 
+import {
+  resolvePlanDescriptor,
+  getIsoWeekKey,
+  isImageGenerationModel
+} from '../../../shared/plans-config';
+
 export interface KVNamespaceListResult {
   keys: Array<{ name: string; expiration?: number; metadata?: unknown }>;
   list_complete: boolean;
@@ -90,6 +96,7 @@ const DEFAULT_ALLOWED_MODELS = [
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
   'gemini-2.5-flash-preview-tts',
+  'gemini-2.5-flash-image',
   'gemini-2.0-flash-exp',
   'gemini-1.5-flash',
   'gemini-1.5-pro'
@@ -100,6 +107,17 @@ const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
 const TOKEN_CHARSET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const tokenDailyUsage = new Map<string, { day: string; count: number }>();
+const tokenWeeklyImageUsage = new Map<string, { week: string; count: number }>();
+const authRateLimitMemory = new Map<string, { failures: number; windowStart: number; blockedUntil: number }>();
+const MAX_AUTH_FAILURES = 5;
+const AUTH_FAILURE_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_LOCKOUT_MS = 15 * 60 * 1000;
+
+export function __resetGatewayMemoryCachesForTests(): void {
+  tokenDailyUsage.clear();
+  tokenWeeklyImageUsage.clear();
+  authRateLimitMemory.clear();
+}
 
 function corsHeaders(extra: Record<string, string> = {}): Record<string, string> {
   return {
@@ -110,10 +128,17 @@ function corsHeaders(extra: Record<string, string> = {}): Record<string, string>
   };
 }
 
-function jsonResponse(payload: unknown, status = 200): Response {
+function jsonResponse(
+  payload: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>
+): Response {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8' })
+    headers: corsHeaders({
+      'Content-Type': 'application/json; charset=utf-8',
+      ...(extraHeaders || {})
+    })
   });
 }
 
@@ -307,6 +332,235 @@ function getRemainingQuota(usageKey: string, limit: number): number {
   return Math.max(0, limit - current.count);
 }
 
+async function getWeeklyImageUsage(
+  usageKey: string,
+  kv?: KVNamespaceLike
+): Promise<{ week: string; used: number }> {
+  const week = getIsoWeekKey();
+  if (kv) {
+    try {
+      const raw = await kv.get(`imgq:${week}:${usageKey}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { count?: number };
+        return { week, used: Math.max(0, Number(parsed.count) || 0) };
+      }
+      return { week, used: 0 };
+    } catch {}
+  }
+  const current = tokenWeeklyImageUsage.get(usageKey);
+  if (!current || current.week !== week) return { week, used: 0 };
+  return { week, used: Math.max(0, current.count) };
+}
+
+async function consumeWeeklyImageQuota(
+  usageKey: string,
+  limit: number,
+  kv?: KVNamespaceLike
+): Promise<{ allowed: boolean; used: number; remaining: number; limit: number; week: string }> {
+  const { week, used } = await getWeeklyImageUsage(usageKey, kv);
+  if (used >= limit) {
+    return { allowed: false, used, remaining: 0, limit, week };
+  }
+  const nextCount = used + 1;
+  if (kv) {
+    try {
+      await kv.put(`imgq:${week}:${usageKey}`, JSON.stringify({ count: nextCount, updatedAt: new Date().toISOString() }), {
+        expirationTtl: 14 * 24 * 60 * 60
+      });
+    } catch {}
+  }
+  tokenWeeklyImageUsage.set(usageKey, { week, count: nextCount });
+  return {
+    allowed: true,
+    used: nextCount,
+    remaining: Math.max(0, limit - nextCount),
+    limit,
+    week
+  };
+}
+
+async function getAuthRateLimitStorageKey(scope: string, request: Request): Promise<string> {
+  const cfIp = request.headers.get('CF-Connecting-IP')?.trim();
+  const forwarded = request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim();
+  const rawIp = (cfIp || forwarded || 'local-default').slice(0, 80);
+  const digest = await sha256Hex(`${scope}:${rawIp}`);
+  return `rl:${scope}:${digest.slice(0, 24)}`;
+}
+
+async function readRateLimitRecord(
+  storageKey: string,
+  kv?: KVNamespaceLike
+): Promise<{ failures: number; windowStart: number; blockedUntil: number } | null> {
+  const mem = authRateLimitMemory.get(storageKey) || null;
+  if (!kv) return mem;
+  try {
+    const raw = await kv.get(storageKey);
+    if (!raw) return mem;
+    const parsed = JSON.parse(raw) as { failures?: number; windowStart?: number; blockedUntil?: number };
+    const kvRec = {
+      failures: Number(parsed?.failures || 0) || 0,
+      windowStart: Number(parsed?.windowStart || 0) || 0,
+      blockedUntil: Number(parsed?.blockedUntil || 0) || 0
+    };
+    if (!mem) {
+      authRateLimitMemory.set(storageKey, kvRec);
+      return kvRec;
+    }
+    const merged = {
+      failures: Math.max(mem.failures, kvRec.failures),
+      windowStart: Math.max(mem.windowStart, kvRec.windowStart),
+      blockedUntil: Math.max(mem.blockedUntil, kvRec.blockedUntil)
+    };
+    authRateLimitMemory.set(storageKey, merged);
+    return merged;
+  } catch {
+    return mem;
+  }
+}
+
+async function checkAuthRateLimit(
+  scope: string,
+  request: Request,
+  env: GatewayEnv
+): Promise<Response | null> {
+  const key = await getAuthRateLimitStorageKey(scope, request);
+  const record = await readRateLimitRecord(key, env.ALPHA_TOKENS_KV);
+  const now = Date.now();
+  if (record && record.blockedUntil > now) {
+    const retryAfterSec = Math.max(1, Math.ceil((record.blockedUntil - now) / 1000));
+    return jsonResponse(
+      {
+        error: 'Demasiados intentos fallidos. Acceso bloqueado temporalmente.',
+        retryAfterSeconds: retryAfterSec
+      },
+      429,
+      { 'Retry-After': String(retryAfterSec) }
+    );
+  }
+  return null;
+}
+
+async function recordAuthFailure(
+  scope: string,
+  request: Request,
+  env: GatewayEnv
+): Promise<{ blocked: boolean; response?: Response }> {
+  const key = await getAuthRateLimitStorageKey(scope, request);
+  const now = Date.now();
+  const prev = await readRateLimitRecord(key, env.ALPHA_TOKENS_KV);
+
+  let failures = 1;
+  let windowStart = now;
+  let blockedUntil = 0;
+
+  if (prev && prev.blockedUntil <= now && now - prev.windowStart <= AUTH_FAILURE_WINDOW_MS) {
+    failures = prev.failures + 1;
+    windowStart = prev.windowStart;
+  } else if (prev && prev.blockedUntil > now) {
+    failures = prev.failures + 1;
+    windowStart = prev.windowStart;
+    blockedUntil = prev.blockedUntil;
+  }
+
+  if (failures >= MAX_AUTH_FAILURES && blockedUntil <= now) {
+    blockedUntil = now + AUTH_LOCKOUT_MS;
+  }
+
+  const nextRec = { failures, windowStart, blockedUntil };
+  authRateLimitMemory.set(key, nextRec);
+  if (env.ALPHA_TOKENS_KV) {
+    try {
+      await env.ALPHA_TOKENS_KV.put(key, JSON.stringify(nextRec), {
+        expirationTtl: Math.ceil((AUTH_LOCKOUT_MS + 60_000) / 1000)
+      });
+    } catch {}
+  }
+
+  if (blockedUntil > now) {
+    const retryAfterSec = Math.max(1, Math.ceil((blockedUntil - now) / 1000));
+    return {
+      blocked: true,
+      response: jsonResponse(
+        {
+          error: 'Demasiados intentos fallidos. Acceso bloqueado temporalmente.',
+          retryAfterSeconds: retryAfterSec
+        },
+        429,
+        { 'Retry-After': String(retryAfterSec) }
+      )
+    };
+  }
+  return { blocked: false };
+}
+
+async function clearAuthRateLimit(scope: string, request: Request, env: GatewayEnv): Promise<void> {
+  const key = await getAuthRateLimitStorageKey(scope, request);
+  authRateLimitMemory.delete(key);
+  if (env.ALPHA_TOKENS_KV) {
+    try {
+      await env.ALPHA_TOKENS_KV.delete(key);
+    } catch {}
+  }
+}
+
+async function getDailyUsageRecord(
+  usageKey: string,
+  kv?: KVNamespaceLike
+): Promise<{ day: string; count: number }> {
+  const today = new Date().toISOString().slice(0, 10);
+  const mem = tokenDailyUsage.get(usageKey);
+  const memCount = mem && mem.day === today ? mem.count : 0;
+  let kvCount = 0;
+
+  if (kv) {
+    try {
+      const raw = await kv.get(`dayq:${today}:${usageKey}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { count?: number };
+        if (typeof parsed?.count === 'number' && Number.isFinite(parsed.count)) {
+          kvCount = Math.max(0, Math.floor(parsed.count));
+        }
+      }
+    } catch {}
+  }
+
+  const resolvedCount = Math.max(memCount, kvCount);
+  tokenDailyUsage.set(usageKey, { day: today, count: resolvedCount });
+  return { day: today, count: resolvedCount };
+}
+
+async function consumeDailyQuotaPersistent(
+  usageKey: string,
+  limit: number,
+  kv?: KVNamespaceLike
+): Promise<{ allowed: boolean; remaining: number }> {
+  const usage = await getDailyUsageRecord(usageKey, kv);
+  if (usage.count >= limit) {
+    return { allowed: false, remaining: 0 };
+  }
+  const nextCount = usage.count + 1;
+  if (kv) {
+    try {
+      await kv.put(
+        `dayq:${usage.day}:${usageKey}`,
+        JSON.stringify({ count: nextCount, updatedAt: new Date().toISOString() }),
+        { expirationTtl: 48 * 60 * 60 }
+      );
+    } catch {}
+  }
+  tokenDailyUsage.set(usageKey, { day: usage.day, count: nextCount });
+  return { allowed: true, remaining: Math.max(0, limit - nextCount) };
+}
+
+async function getRemainingQuotaPersistent(
+  usageKey: string,
+  limit: number,
+  kv?: KVNamespaceLike
+): Promise<number> {
+  const usage = await getDailyUsageRecord(usageKey, kv);
+  return Math.max(0, limit - usage.count);
+}
+
 interface ResolvedTokenContext {
   valid: boolean;
   status: number;
@@ -454,8 +708,17 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
 
   // 2. Rutas privadas de Alpha Administrator (/v1/admin/*)
   if (pathname.startsWith('/v1/admin/')) {
+    const adminBlocked = await checkAuthRateLimit('admin', request, env);
+    if (adminBlocked) return adminBlocked;
     const adminError = checkAdminAuth(request, env);
-    if (adminError) return adminError;
+    if (adminError) {
+      if (adminError.status === 401) {
+        const recorded = await recordAuthFailure('admin', request, env);
+        if (recorded.blocked && recorded.response) return recorded.response;
+      }
+      return adminError;
+    }
+    await clearAuthRateLimit('admin', request, env);
 
     if (request.method === 'GET' && pathname === '/v1/admin/verify') {
       return jsonResponse({
@@ -754,9 +1017,18 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
   }
 
   // 3. Autenticación obligatoria por token de usuario
+  if (request.method === 'POST' && pathname === '/v1/activation/redeem') {
+    const redeemBlocked = await checkAuthRateLimit('redeem', request, env);
+    if (redeemBlocked) return redeemBlocked;
+  }
+
   const clientToken = extractRequestToken(request);
   const tokenCtx = await resolveTokenContext(clientToken, env, dailyLimit);
   if (!tokenCtx.valid || !tokenCtx.usageKey) {
+    if (request.method === 'POST' && pathname === '/v1/activation/redeem') {
+      const recorded = await recordAuthFailure('redeem', request, env);
+      if (recorded.blocked && recorded.response) return recorded.response;
+    }
     return jsonResponse({ error: tokenCtx.error || 'Token de acceso inválido o ausente.' }, tokenCtx.status);
   }
 
@@ -814,18 +1086,87 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
     return jsonResponse({ ok: true, stored: true, id: reportId });
   }
 
-  const effectiveLimit = tokenCtx.dailyLimit || dailyLimit;
+  const planSpec = resolvePlanDescriptor(tokenCtx.plan, tokenCtx.role);
+  const effectiveLimit = planSpec.unlimited
+    ? null
+    : tokenCtx.kvRecord?.dailyLimit || tokenCtx.dailyLimit || planSpec.dailyTextLimit || dailyLimit;
 
-  // 4. Verificación rápida de token para botón "Probar Conexión"
+  // 3c. Auto-revocación de emergencia de la propia instalación (sin requerir ALPHA_ADMIN_SECRET)
+  if (request.method === 'POST' && pathname === '/v1/token/self-revoke') {
+    if (tokenCtx.source === 'static') {
+      return jsonResponse({
+        ok: false,
+        revoked: false,
+        tokenType: 'shared-static',
+        reason:
+          'Este equipo usa un token estático compartido en ALPHA_GATEWAY_TOKENS: no es posible revocar únicamente esta instalación de forma remota sin afectar a otras copias.'
+      });
+    }
+
+    if (!env.ALPHA_TOKENS_KV) {
+      return jsonResponse({
+        ok: false,
+        revoked: false,
+        tokenType: `individual-${tokenCtx.source}-no-kv`,
+        reason:
+          'El Gateway no tiene conectado Cloudflare KV (ALPHA_TOKENS_KV), por lo que no puede guardar una lista de revocación remota.'
+      });
+    }
+
+    if (tokenCtx.source === 'kv' && tokenCtx.kvKey && tokenCtx.kvRecord) {
+      tokenCtx.kvRecord.revoked = true;
+      tokenCtx.kvRecord.revokedAt = new Date().toISOString();
+      await env.ALPHA_TOKENS_KV.put(tokenCtx.kvKey, JSON.stringify(tokenCtx.kvRecord));
+      return jsonResponse({
+        ok: true,
+        revoked: true,
+        tokenType: 'individual-kv',
+        tokenId: tokenCtx.kvRecord.tokenId
+      });
+    }
+
+    if (tokenCtx.source === 'hmac') {
+      const incomingToken = extractRequestToken(request);
+      const tokenHash = await sha256Hex(incomingToken);
+      await env.ALPHA_TOKENS_KV.put(`tokrev:${tokenHash}`, new Date().toISOString());
+      return jsonResponse({
+        ok: true,
+        revoked: true,
+        tokenType: 'individual-hmac',
+        tokenId: `hmac_${tokenHash.slice(0, 12)}`
+      });
+    }
+  }
+
+  // 4. Verificación rápida de token para botón "Probar Conexión" y consulta de plan/cuotas
   if (request.method === 'GET' && pathname === '/v1/verify') {
+    const imgUsage = planSpec.unlimited
+      ? { week: getIsoWeekKey(), used: 0 }
+      : await getWeeklyImageUsage(tokenCtx.usageKey, env.ALPHA_TOKENS_KV);
+    const weeklyImageLimit = planSpec.unlimited ? null : planSpec.weeklyImageLimit;
+    const imagesRemainingThisWeek =
+      weeklyImageLimit === null ? null : Math.max(0, weeklyImageLimit - imgUsage.used);
+
     return jsonResponse({
       ok: true,
       valid: true,
       plan: tokenCtx.plan,
+      planId: planSpec.id,
+      planName: planSpec.displayName,
+      priceEurMonthly: planSpec.priceEurMonthly,
+      unlimited: planSpec.unlimited,
       role: tokenCtx.role,
       source: tokenCtx.source,
-      remainingToday: getRemainingQuota(tokenCtx.usageKey, effectiveLimit),
+      remainingToday:
+        effectiveLimit === null
+          ? null
+          : await getRemainingQuotaPersistent(tokenCtx.usageKey, effectiveLimit, env.ALPHA_TOKENS_KV),
       dailyLimit: effectiveLimit,
+      imageWeek: imgUsage.week,
+      weeklyImageLimit,
+      imagesUsedThisWeek: imgUsage.used,
+      imagesRemainingThisWeek,
+      persistentQuota: Boolean(env.ALPHA_TOKENS_KV),
       allowedModels
     });
   }
@@ -839,6 +1180,8 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
 
     if (tokenCtx.kvKey && tokenCtx.kvRecord && env.ALPHA_TOKENS_KV) {
       if (tokenCtx.kvRecord.singleUseActivation && tokenCtx.kvRecord.activatedBy) {
+        const recorded = await recordAuthFailure('redeem', request, env);
+        if (recorded.blocked && recorded.response) return recorded.response;
         return jsonResponse(
           { error: 'Este token de activación ya fue utilizado en otra cuenta o dispositivo.' },
           409
@@ -854,14 +1197,22 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       await env.ALPHA_TOKENS_KV.put(tokenCtx.kvKey, JSON.stringify(tokenCtx.kvRecord));
     }
 
+    await clearAuthRateLimit('redeem', request, env);
+
     return jsonResponse({
       ok: true,
       valid: true,
       plan: tokenCtx.plan || 'pro',
+      planName: planSpec.displayName,
+      unlimited: planSpec.unlimited,
       role: tokenCtx.role || 'user',
       source: tokenCtx.source,
       dailyLimit: effectiveLimit,
-      remainingToday: getRemainingQuota(tokenCtx.usageKey, effectiveLimit)
+      remainingToday:
+        effectiveLimit === null
+          ? null
+          : await getRemainingQuotaPersistent(tokenCtx.usageKey, effectiveLimit, env.ALPHA_TOKENS_KV),
+      weeklyImageLimit: planSpec.unlimited ? null : planSpec.weeklyImageLimit
     });
   }
 
@@ -964,9 +1315,41 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       return jsonResponse({ error: 'Payload demasiado grande para el Gateway.' }, 413);
     }
 
-    const quota = consumeDailyQuota(tokenCtx.usageKey, effectiveLimit);
-    if (!quota.allowed) {
-      return jsonResponse({ error: 'Límite diario de peticiones alcanzado para este token.' }, 429);
+    let remainingTodayHeader = 'unlimited';
+    let remainingImagesHeader = planSpec.unlimited ? 'unlimited' : String(planSpec.weeklyImageLimit ?? 10);
+
+    if (!planSpec.unlimited) {
+      if (isImageGenerationModel(model)) {
+        const weeklyLimit = Math.max(1, Number(planSpec.weeklyImageLimit ?? 10));
+        const imgQuota = await consumeWeeklyImageQuota(
+          tokenCtx.usageKey,
+          weeklyLimit,
+          env.ALPHA_TOKENS_KV
+        );
+        if (!imgQuota.allowed) {
+          return jsonResponse(
+            {
+              error: `Has alcanzado tu límite semanal de imágenes para el plan ${planSpec.displayName} (${weeklyLimit} imágenes/semana).`,
+              planName: planSpec.displayName,
+              weeklyImageLimit: weeklyLimit,
+              imagesRemainingThisWeek: 0,
+              week: imgQuota.week
+            },
+            429
+          );
+        }
+        remainingImagesHeader = String(imgQuota.remaining);
+      } else if (effectiveLimit !== null) {
+        const quota = await consumeDailyQuotaPersistent(
+          tokenCtx.usageKey,
+          effectiveLimit,
+          env.ALPHA_TOKENS_KV
+        );
+        if (!quota.allowed) {
+          return jsonResponse({ error: 'Límite diario de peticiones alcanzado para este token.' }, 429);
+        }
+        remainingTodayHeader = String(quota.remaining);
+      }
     }
 
     const upstreamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${action}?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
@@ -981,7 +1364,9 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
 
     const responseHeaders = corsHeaders({
       'Content-Type': upstream.headers.get('Content-Type') || 'application/json; charset=utf-8',
-      'X-Alpha-Remaining-Today': String(quota.remaining),
+      'X-Alpha-Plan': planSpec.displayName,
+      'X-Alpha-Remaining-Today': remainingTodayHeader,
+      'X-Alpha-Images-Remaining': remainingImagesHeader,
       'Cache-Control': 'no-store'
     });
 

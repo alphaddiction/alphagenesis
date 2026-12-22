@@ -14,7 +14,10 @@ import {
   ITTSResult,
   ITTSVoiceDescriptor
 } from './tts';
-import { sanitizeTextForSpeech as sanitizeSpeechShared } from '../../shared/utils/speech-sanitizer';
+import {
+  sanitizeTextForSpeech as sanitizeSpeechShared,
+  ISpeechPreferences
+} from '../../shared/utils/speech-sanitizer';
 import { serviceRegistry } from '../genesis-core/service-registry';
 import { eventBus } from '../genesis-core/event-bus';
 
@@ -74,11 +77,25 @@ export class VoiceService {
 
   /**
    * Limpia y acondiciona texto en lenguaje natural para el sintetizador de voz (TTS).
-   * Elimina bloques de código, sintaxis Markdown, URLs y caracteres especiales.
+   * Aplica las preferencias de pronunciación en caliente (`speechPreferences`) si están configuradas.
    */
-  public sanitizeTextForSpeech(rawText: string): string {
+  public sanitizeTextForSpeech(
+    rawText: string,
+    overridePrefs?: Partial<ISpeechPreferences>
+  ): string {
+    let storedPrefs: Partial<ISpeechPreferences> | undefined;
+    try {
+      const configManager = serviceRegistry.get<any>('core:config-manager');
+      const cfgPrefs = configManager?.get?.('speechPreferences');
+      if (cfgPrefs && typeof cfgPrefs === 'object') {
+        storedPrefs = cfgPrefs;
+      }
+    } catch {}
+
+    const effective = { ...(storedPrefs || {}), ...(overridePrefs || {}) };
     return sanitizeSpeechShared(rawText, {
-      codeBlockPlaceholder: ' [Bloque de código omitido] '
+      codeBlockPlaceholder: ' [Bloque de código omitido] ',
+      ...effective
     });
   }
 

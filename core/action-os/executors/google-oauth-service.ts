@@ -184,6 +184,28 @@ export class GoogleOAuthService {
     }
   }
 
+  public static async checkGatewayHealthOAuth(
+    cloudGatewayUrl: string,
+    fetchOverride?: GoogleFetchProvider
+  ): Promise<boolean> {
+    const baseUrl = String(cloudGatewayUrl || '').trim().replace(/\/+$/, '');
+    if (!baseUrl) return false;
+    const fetchFn = fetchOverride || this.customFetch || globalThis.fetch;
+    if (typeof fetchFn !== 'function') return false;
+
+    try {
+      const res = await fetchFn(`${baseUrl}/health`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(3_500)
+      });
+      if (!res.ok) return false;
+      const data = (await res.json().catch(() => ({}))) as { googleOAuthConfigured?: boolean };
+      return Boolean(data.googleOAuthConfigured);
+    } catch {
+      return false;
+    }
+  }
+
   public static async fetchGatewayOAuthConfig(
     cloudGatewayUrl: string,
     cloudGatewayToken: string,
