@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/alphaddiction/alphagenesis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.1.3%20Windows-6366f1?style=for-the-badge" alt="Release v0.1.3" />
+    <img src="https://img.shields.io/badge/Release-v0.1.4%20Windows-6366f1?style=for-the-badge" alt="Release v0.1.4" />
   </a>
   <img src="https://img.shields.io/badge/Voz-Bidireccional%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
   <img src="https://img.shields.io/badge/Ofim%C3%A1tica-Excel%20%C2%B7%20Word%20%C2%B7%20PDF-10b981?style=for-the-badge" alt="Suite Ofimática" />
@@ -35,7 +35,10 @@ Todo en una aplicación nativa para **Windows**, con estética limpia, respuesta
 
 ---
 
-## 🚀 Lo que Alpha hace por ti hoy (`v0.1.3`)
+## 🚀 Lo que Alpha hace por ti hoy (`v0.1.4`)
+
+> **Novedad destacada en `v0.1.4` — Clonación visual fiel de presupuestos y documentos PDF:**  
+> Ya no tienes que conformarte con un PDF genérico distinto al de tu empresa. Enséñale a Alpha un presupuesto o factura que ya uses: **conserva tu logotipo real, códigos de barras, colores, rayas, márgenes, pie legal y hasta textos verticales**, cambia solo el cliente, las líneas o los importes que necesites, comprueba visualmente el resultado antes de guardarlo y guarda el diseño como **plantilla reutilizable** para futuros encargos.
 
 ### 🎙️ Voz Bidireccional Natural (y a tu manera)
 - **Manos libres real:** habla por voz o usa escucha activa configurable (`"oye alpha"` / `"para alpha"`), interrúmpelo en mitad de una respuesta (`barge-in`) si quieres cambiar de tema y sigue conversando sin fricción.
@@ -46,7 +49,7 @@ Todo en una aplicación nativa para **Windows**, con estética limpia, respuesta
 ### 📊 Suite Ofimática Real: Excel, Word y PDF (listos para enviar)
 - **Crea carpetas y proyectos sobre la marcha:** pídele *"crea una carpeta para el cliente X en mi Escritorio o workspace y guarda ahí sus informes"* y Alpha organiza la carpeta y guarda los documentos dentro sin fricciones.
 - **Excel (`.xlsx`) de verdad:** tablas con encabezados, formatos de moneda, filas de resumen y **fórmulas reales** (`=SUM`, `=AVERAGE`, `=IF`, con traducción automática desde fórmulas en español como `=SUMA`), además de datos corporativos, logotipo y rellenado de plantillas existentes sin destruir su diseño.
-- **Word (`.docx`) y PDF (`.pdf`) profesionales:** informes paginados, listas, tablas estructuradas o rellenado automático de plantillas `.docx` con variables `{{clave}}`.
+- **Word (`.docx`) y PDF (`.pdf`) profesionales — con clonación visual de diseños:** informes paginados, rellenado de plantillas `.docx` con variables `{{clave}}` y **clonación visual de PDFs reales** respetando logotipos transparentes, cabeceras, tablas alineadas, condiciones, códigos de barras y pie legal sin descuadres ni páginas fantasma.
 - **Apertura en 1 clic desde el chat:** cada documento o carpeta generado aparece directamente en la respuesta con los botones **«Abrir archivo»** y **«Abrir carpeta»**.
 - **Lectura segura y búsqueda inteligente:** arrastra archivos al chat, adjúntalos desde el selector o pídele a Alpha que busque un documento en `Documentos`, `Escritorio` o `Descargas` — sin exponer archivos críticos ni rutas del sistema.
 
@@ -66,6 +69,7 @@ Todo en una aplicación nativa para **Windows**, con estética limpia, respuesta
 
 | Le dices a Alpha... | Qué hace Alpha por ti automáticamente |
 | :--- | :--- |
+| *«Clona el diseño de este presupuesto en PDF con mi logo, pero cámbialo al cliente Norte S.L. con estas 4 líneas»* | Analiza el PDF original, extrae tu logotipo y estructura real, rellena solo los datos nuevos, comprueba que cuadre visualmente y guarda el PDF listo para enviar (y su plantilla). |
 | *«Oye Alpha, créame una carpeta `Clientes_Q1` y dentro hazme un Excel de gastos con totales y logotipo»* | Crea la carpeta autorizada, genera el `.xlsx` con formato, fórmulas `SUM` reales y cabecera, y te deja **Abrir archivo / Abrir carpeta** en el chat. |
 | *«Búscame la factura de enero en Documentos y resúmeme el importe en un PDF limpio»* | Localiza documentos humanos seguros, te pide permiso para leer esa ruta externa, extrae las cifras y maqueta el informe `.pdf`. |
 | *«Apúntame que el jueves a las 10:30 tengo revisión y avísame 15 minutos antes»* | Agenda la cita en tu Google Calendar, activa el recordatorio persistente y te avisa por notificación y voz cuando se acerque la hora. |
@@ -129,7 +133,7 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 > **Alpha Genesis se encuentra en fase activa de acceso anticipado (`Alpha`).**  
 > Las nuevas actualizaciones se publican de forma continua con soporte de actualización automática desde la propia aplicación.
 
-1. Descarga el último instalador **`Alpha-Setup-0.1.3.exe`** desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Descarga el último instalador **`Alpha-Setup-0.1.4.exe`** desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Ejecuta el instalador inteligente **Alpha Genesis** en Windows.
 3. Introduce tu token de acceso, crea tu cuenta y **guarda a buen recaudo tu frase de recuperación de 12 palabras**.
 4. Ajusta tus **consentimientos de privacidad**, elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
@@ -138,5 +142,5 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 
 <p align="center">
   <strong>Alpha Genesis</strong> · Tecnología cercana, productividad real y control en tus manos.<br />
-  <sub>Alpha Genesis Lab · Versión actual v0.1.3</sub>
+  <sub>Alpha Genesis Lab · Versión actual v0.1.4</sub>
 </p>

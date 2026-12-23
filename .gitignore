@@ -55,3 +55,6 @@ backups/
 *.dump
 *.sql.gz
 *.sql.gz.enc
+
+# local AI agent workspace rules (keep private, do not push to public GitHub)
+/AGENTS.md

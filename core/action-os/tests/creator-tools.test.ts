@@ -15,14 +15,17 @@ async function runTests() {
   const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'alpha-creator-test-'));
 
   try {
-    // 1. Por defecto ActionToolBridge expone exactamente las 29 herramientas base de usuario
+    // 1. Por defecto ActionToolBridge expone exactamente las 32 herramientas base de usuario
     const publicTools = ActionToolBridge.getToolDeclarations({
       notionEnabled: false,
       googleEnabled: false
     });
-    assert.strictEqual(publicTools.length, 29);
+    assert.strictEqual(publicTools.length, 32);
     assert.ok(publicTools.some((t) => t.name === 'filesystem_create_folder'));
     assert.ok(publicTools.some((t) => t.name === 'document_find_user_file'));
+    assert.ok(publicTools.some((t) => t.name === 'office_inspect_pdf_design'));
+    assert.ok(publicTools.some((t) => t.name === 'office_preview_pdf_draft'));
+    assert.ok(publicTools.some((t) => t.name === 'office_list_pdf_templates'));
     assert.ok(publicTools.some((t) => t.name === 'clipboard_read'));
     assert.ok(publicTools.some((t) => t.name === 'clipboard_write'));
     assert.ok(publicTools.some((t) => t.name === 'screen_capture_analyze'));
@@ -37,14 +40,14 @@ async function runTests() {
     assert.ok(publicTools.some((t) => t.name === 'diagnostics_get_recent'));
     assert.ok(!publicTools.some((t) => t.name.startsWith('creator_')));
 
-    // Con privilegios de creador expone las 5 herramientas adicionales (34 total)
+    // Con privilegios de creador expone las 5 herramientas adicionales (37 total)
     const creatorTools = ActionToolBridge.getToolDeclarations({
       canPublishGithub: true,
       canIssueCloudTokens: true,
       notionEnabled: false,
       googleEnabled: false
     });
-    assert.strictEqual(creatorTools.length, 34);
+    assert.strictEqual(creatorTools.length, 37);
     assert.ok(creatorTools.some((t) => t.name === 'creator_telemetry_list'));
     assert.ok(creatorTools.some((t) => t.name === 'creator_telemetry_clear'));
     assert.ok(ActionToolBridge.isSensitiveTool('screen_capture_analyze'));

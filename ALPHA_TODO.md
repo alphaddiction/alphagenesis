@@ -1,7 +1,7 @@
 # ALPHA GENESIS LAB — COSAS QUE HACER (ROADMAP Y PENDIENTES)
 
 > **Estado del E-commerce:** PAUSADO por decisión del fundador (su backlog específico permanece preservado en [PENDIENTES.md](./PENDIENTES.md)).  
-> **Última actualización:** 2026-12-11
+> **Última actualización:** 2026-12-23 (`v0.1.4`)
 
 ---
 
@@ -79,8 +79,9 @@
   - Implementado conector real contra la API oficial de Notion (`notion_search`, `notion_read_page`, `notion_query_database`, `notion_create_item`, `notion_update_page`) con mapeo inteligente de columnas, protección de escrituras vía `ApprovalGate` y configuración/validación directa en la pestaña Marketplace (`src/app/alpha/page.tsx`).
 - [x] **Conector `Google Calendar & Gmail Sync` + Vigilante Proactivo de Agenda (`v0.1.x`):**
   - OAuth 2.0 loopback PKCE en Electron (`GoogleOAuthService`), ejecutor `GoogleWorkspaceExecutor` (`google_calendar_*`, `google_gmail_*`) con confirmación vía `ApprovalGate` para crear/modificar/eliminar citas y enviar correos, recordatorios locales persistentes por fecha/hora (`AgendaReminderService`) y avisos automáticos por notificación y voz antes de cada cita.
-- [x] **Suite Ofimática Real (`OfficeExecutor` — Excel, Word y PDF con plantillas):**
-  - Lectura (`office_read_document`) de `.xlsx`, `.xlsm`, `.csv`, `.docx` y `.pdf`, creación y rellenado de libros Excel con fórmulas reales (`office_create_excel`, soporte de `templatePath` y `companyInfo`/logo PNG), documentos Word corporativos o rellenado de plantillas `{{variables}}` (`office_create_word`) e informes PDF paginados (`office_create_pdf`) bajo confirmación `ApprovalGate`.
+- [x] **Suite Ofimática Real (`OfficeExecutor` — Excel, Word, PDF y Clonación Visual al 99 %):**
+  - Lectura (`office_read_document`) de `.xlsx`, `.xlsm`, `.csv`, `.docx` y `.pdf`, creación y rellenado de libros Excel con fórmulas reales (`office_create_excel`, soporte de `templatePath` y `companyInfo`/logo PNG), documentos Word corporativos o rellenado de plantillas `{{variables}}` (`office_create_word`) e informes PDF paginados (`office_create_pdf`).
+  - **Clonado visual fiel de PDFs (`v0.1.4`):** inspección geométrica/vectorial (`office_inspect_pdf_design`), extracción de logos de marca transparentes, códigos de barras y fondo limpio, generación de `htmlBlueprint` en `pt` exactos, plantillas reutilizables (`office_list_pdf_templates`), `printToPDF` aislado a cero márgenes y verificación visual por tinta real (`office_preview_pdf_draft`).
   - [ ] **Vista previa en tiempo real / edición en vivo de Office (futuro):** visor integrado de Excel/Word/PDF en tiempo real dentro de Alpha (para todos los usuarios) y escritura en vivo opcional sobre Microsoft Excel abierto en Windows vía automatización COM.
 - [x] **Caja Negra de Autodiagnóstico y Telemetría Automática hacia el Creador:**
   - Registrador local sanitizado (`core/diagnostics/diagnostics-collector.ts`, herramienta `diagnostics_get_recent`), envío automático deduplicado de fallos hacia Cloudflare Gateway (`POST /v1/telemetry/errors` en KV) respetando `userConsents.errorTelemetry`, y consulta/resolución exclusiva para el Creador (`GET/DELETE /v1/admin/telemetry`, `creator_telemetry_list`/`clear` y panel en Alpha Administrator).
@@ -92,16 +93,17 @@
 ## 🛡️ Autonomía Segura, Anti-Colisión IDE y Endurecimiento de Seguridad (Próximos Parches)
 
 ### 1. Autonomía Acotada y Convivencia sin Colisiones con el IDE (Siguiente Parche)
-- [ ] **Guardia de Núcleo Inmutable:** bloqueo duro en `FilesystemService` / `ActionToolBridge` para impedir que Alpha modifique su constitución/reglas (`core/persona-engine/`), seguridad (`ApprovalGate`, `auth-gate`, `creator/`), pasarela (`cloud/gateway/`) ni archivos `.env*`, incluso si se solicita por chat o mediante *prompt injection*.
-- [ ] **Herramientas de Workspace por Voz/Chat (`workspace_list`, `workspace_open_path`, `workspace_create`):** permitir pedirle a Alpha que abra o cambie de carpeta de trabajo sobre la marcha sin tocar el repositorio central.
-- [ ] **Reglas de Locución en Caliente (`speechPreferences`):** mover ajustes de lectura (p. ej. omitir texto entre `(...)`, leer `/` como `"barra"` fuera de fechas, diccionario de pronunciación) a configuración JSON modificable sin tocar código fuente (válido también en `.exe`).
+- [x] **Guardia de Núcleo Inmutable y Guardado por Capacidad:** protección determinista de rutas (`core/security-os/path-guard.ts`, `CapabilityPolicyEngine`) bloqueando salidas del workspace, symlinks, `..`, `.env*`, núcleo de seguridad (`core/persona-engine/`, `core/security-os/`, `cloud/gateway/`) y exigiendo confirmación al sobrescribir/borrar/compartir mientras permite crear documentos nuevos sin fricción en carpetas autorizadas.
+- [x] **Herramientas de Workspace/Carpetas y Búsqueda Segura:** `filesystem_create_folder` (`projectFolder`) y `document_find_user_file` en carpetas humanas autorizadas sin exponer rutas críticas del sistema.
+- [x] **Reglas de Locución en Caliente (`speechPreferences`):** ajustes modificables en tiempo real desde Ajustes (omitir paréntesis `(...)`, lectura de `/`, limpieza Markdown y diccionario propio de pronunciación).
 - [ ] **Semáforo Anti-Colisión IDE (`.alpha-data/ide-locks.json`) + Parches con `diff` y `tsc`:** bloqueo temporal de archivos en edición desde el IDE y edición parcial verificada (`npx tsc --noEmit`) antes de confirmar cambios en desarrollo.
 
 ### 2. Endurecimiento de Seguridad ("Blindaje Máximo Propio" → Nivel Empresa)
-- [ ] **Cifrado de Secretos en Reposo (`electron.safeStorage` / Windows DPAPI):** cifrar en `config.json` tokens OAuth de Google, Notion, token Gateway y clave Admin (actualmente en JSON plano) para vincularlos al usuario de Windows.
-- [ ] **Escape HTML / Anti-XSS en Burbujas de Chat (`src/app/alpha/page.tsx`):** escapar `<` y `>` antes de `dangerouslySetInnerHTML` en Markdown + CSP estricta en Electron y `nodeIntegration: false` también en `bootWindow`.
-- [ ] **Cuota Persistente y Anti-Fuerza Bruta en `cloud/gateway/src/index.ts`:** mover `tokenDailyUsage` de memoria del isolate a Cloudflare KV/Durable Object y añadir bloqueo temporal por IP/token tras intentos fallidos en `/v1/admin/*` y `/v1/activation/redeem` (+ tope duro de gasto en Google Cloud Billing).
-- [ ] **Restricción Estricta de `ShellExecutor` y Modo Empresa sin Terminal:** sustituir la lista negra básica de 5 palabras en `core/action-os/executors/shell-executor.ts` por lista blanca / bloqueo por defecto en copias de cliente/empresa (`shell_execute` desactivado salvo perfil IT), además de `Audit Log` inmutable y modo 100 % local (Ollama + Whisper + Piper) para datos bancarios/fiscales.
+- [x] **Cifrado de Secretos en Reposo (`apps/desktop/main/secret-vault.js`):** cifrado con `electron.safeStorage` (Windows DPAPI) y migración atómica con saneamiento hacia el renderer.
+- [x] **Escape HTML / Anti-XSS, Hardening Electron y Anti-Prompt Injection:** saneamiento de Markdown/HTML en burbujas y PDFs, `ipc-security.js`, aislamiento en `bootWindow`/`renderWin`, host local fijado a `127.0.0.1` y etiquetado de contenido externo no confiable (`turnTaintRegistry`).
+- [x] **Cuota Persistente, Modo Emergencia y Anti-Fuerza Bruta en `cloud/gateway/src/index.ts`:** cuotas diarias/semanales en Cloudflare KV (`ALPHA_TOKENS_KV`), bloqueo por intentos fallidos, revocación (`/v1/token/self-revoke`) y `emergency-mode.ts` con congelación de herramientas.
+- [x] **Lista Blanca Estricta en `ShellExecutor`:** entorno mínimo sanitizado y validación de ejecutables con política `shell-policy.ts`.
+- [ ] **Modo Empresa sin Terminal + Audit Log inmutable y 100 % Local:** perfil corporativo con `shell_execute` desactivado salvo perfil IT, registro auditable inmutable y modo 100 % offline (Ollama + Whisper + síntesis local).
 
 ---
 

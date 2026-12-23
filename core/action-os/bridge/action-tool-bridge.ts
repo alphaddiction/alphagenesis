@@ -10,6 +10,7 @@ import {
   clearCreatorTelemetryReports
 } from '../creator/creator-tools';
 import { ScreenCaptureExecutor } from '../executors/screen-capture-executor';
+import { PdfDesignInspector } from '../executors/pdf-clone-analyzer';
 import { NotionExecutor } from '../executors/notion-executor';
 import { GoogleOAuthService } from '../executors/google-oauth-service';
 import { desktopTimerService } from '../timers/desktop-timer-service';
@@ -721,7 +722,7 @@ export class ActionToolBridge {
         {
           name: 'office_create_pdf',
           description:
-            'Genera un informe o documento PDF (.pdf) paginado con cabecera, secciones, listas y tablas formateadas listo para compartir o imprimir. Requiere confirmación del usuario.',
+            'Genera un documento PDF (.pdf). Para clonar el diseño exacto de otro PDF (con su logo, colores, cajas, tablas y espaciado), pasa el documento HTML+CSS completo en "html" junto con "assetPaths" (opcionalmente "saveTemplateName" para reutilizarlo) o usa "templateName"/"templatePath" + "templateVariables"/"lineItems". Para informes simples sin plantilla usa "title" y "sections".',
           parameters: {
             type: 'OBJECT',
             properties: {
@@ -730,7 +731,82 @@ export class ActionToolBridge {
                 type: 'STRING',
                 description: 'Opcional: carpeta/proyecto donde guardar el PDF si outputPath es solo el nombre.'
               },
-              title: { type: 'STRING', description: 'Título del documento PDF.' },
+              html: {
+                type: 'STRING',
+                description:
+                  'Modo clonado fiel / diseño libre: documento HTML+CSS completo para renderizar a PDF vectorial exacto. Usa <img src="<relativePath>" /> para logos extraídos y pásalos en assetPaths.'
+              },
+              pageSize: {
+                type: 'STRING',
+                description: 'Opcional en modo HTML/plantilla: "A4" (por defecto), "Letter" o "Custom".'
+              },
+              pageWidthPt: {
+                type: 'NUMBER',
+                description: 'Opcional: ancho exacto en puntos tipográficos (pt) del PDF original (ej. 595.28).'
+              },
+              pageHeightPt: {
+                type: 'NUMBER',
+                description: 'Opcional: alto exacto en puntos tipográficos (pt) del PDF original (ej. 841.89).'
+              },
+              landscape: {
+                type: 'BOOLEAN',
+                description: 'Opcional en modo HTML/plantilla: true para horizontal.'
+              },
+              assetPaths: {
+                type: 'ARRAY',
+                description: 'Lista de rutas de imágenes/logos autorizados a incrustar en el HTML.',
+                items: { type: 'STRING' }
+              },
+              templateName: {
+                type: 'STRING',
+                description: 'Opcional: nombre de una plantilla PDF guardada previamente con saveTemplateName.'
+              },
+              templatePath: {
+                type: 'STRING',
+                description: 'Opcional: ruta de una plantilla .html o .json en el workspace.'
+              },
+              templateVariables: {
+                type: 'ARRAY',
+                description: 'Opcional: pares clave/valor para rellenar {{variables}} en la plantilla HTML.',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    key: { type: 'STRING' },
+                    value: { type: 'STRING' }
+                  },
+                  required: ['key', 'value']
+                }
+              },
+              lineItems: {
+                type: 'ARRAY',
+                description: 'Opcional: filas repetibles para rellenar bloques {{#items}}...{{/items}} en una plantilla.',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    fields: {
+                      type: 'ARRAY',
+                      items: {
+                        type: 'OBJECT',
+                        properties: {
+                          key: { type: 'STRING' },
+                          value: { type: 'STRING' }
+                        },
+                        required: ['key', 'value']
+                      }
+                    }
+                  },
+                  required: ['fields']
+                }
+              },
+              saveTemplateName: {
+                type: 'STRING',
+                description: 'Opcional: guarda este diseño HTML como plantilla reutilizable con este nombre (ej: "presupuesto_taller").'
+              },
+              templateDescription: {
+                type: 'STRING',
+                description: 'Opcional: descripción breve si se usa saveTemplateName.'
+              },
+              title: { type: 'STRING', description: 'Título del documento PDF (obligatorio solo en modo clásico con sections).' },
               subtitle: { type: 'STRING', description: 'Subtítulo opcional en la cabecera.' },
               footerText: { type: 'STRING', description: 'Texto opcional al pie de cada página.' },
               companyInfo: {
@@ -749,7 +825,7 @@ export class ActionToolBridge {
               },
               sections: {
                 type: 'ARRAY',
-                description: 'Secciones de texto, viñetas y tablas del PDF.',
+                description: 'Secciones de texto, viñetas y tablas del PDF (solo modo clásico sin html/template).',
                 items: {
                   type: 'OBJECT',
                   properties: {
@@ -777,7 +853,98 @@ export class ActionToolBridge {
                 }
               }
             },
-            required: ['outputPath', 'title']
+            required: ['outputPath']
+          }
+        },
+        {
+          name: 'office_inspect_pdf_design',
+          description:
+            'Inspecciona visual y geométricamente un PDF existente para clonar su diseño al 99.9%: obtiene imagen visual, fuentes reales, cajas/líneas con #hex, columnas de tabla, logos limpios con placementPt exacto y capa cleanBackgroundAsset (fondo sin texto).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              path: {
+                type: 'STRING',
+                description: 'Ruta del archivo .pdf cuyo diseño/logo quieres inspeccionar y clonar.'
+              },
+              page: {
+                type: 'NUMBER',
+                description: 'Número de página 1-based a analizar (por defecto 1).'
+              },
+              pages: {
+                type: 'ARRAY',
+                description: 'Opcional: lista de páginas a inspeccionar a la vez en documentos multipágina (ej: [1, 2], máx. 4).',
+                items: { type: 'NUMBER' }
+              },
+              saveAssets: {
+                type: 'BOOLEAN',
+                description: 'Extraer y guardar los logos/imágenes embebidas y fondo limpio en el workspace (por defecto true).'
+              }
+            },
+            required: ['path']
+          }
+        },
+        {
+          name: 'office_preview_pdf_draft',
+          description:
+            'Audita un borrador HTML de clonación PDF ANTES de guardar el PDF definitivo: lo renderiza internamente, comprueba si coincide el número de páginas, mide la similitud visual por bandas frente a sourcePdfPath y te devuelve una imagen comparativa Lado-a-Lado (Original | Clon | Rojo donde haya diferencias) para corregir cualquier desajuste.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              sourcePdfPath: {
+                type: 'STRING',
+                description: 'Ruta del PDF original para comparar lado a lado y medir paginación y diferencias.'
+              },
+              html: {
+                type: 'STRING',
+                description: 'Documento HTML+CSS completo del borrador a verificar.'
+              },
+              assetPaths: {
+                type: 'ARRAY',
+                description: 'Rutas de activos/logos/cleanBackground utilizados en html.',
+                items: { type: 'STRING' }
+              },
+              templateName: { type: 'STRING', description: 'Opcional: plantilla guardada a previsualizar.' },
+              templatePath: { type: 'STRING', description: 'Opcional: ruta de plantilla a previsualizar.' },
+              templateVariables: {
+                type: 'ARRAY',
+                items: {
+                  type: 'OBJECT',
+                  properties: { key: { type: 'STRING' }, value: { type: 'STRING' } },
+                  required: ['key', 'value']
+                }
+              },
+              lineItems: {
+                type: 'ARRAY',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    fields: {
+                      type: 'ARRAY',
+                      items: {
+                        type: 'OBJECT',
+                        properties: { key: { type: 'STRING' }, value: { type: 'STRING' } },
+                        required: ['key', 'value']
+                      }
+                    }
+                  },
+                  required: ['fields']
+                }
+              },
+              page: { type: 'NUMBER', description: 'Página 1-based a comparar (por defecto 1).' },
+              pageSize: { type: 'STRING', description: '"A4", "Letter" o "Custom".' },
+              pageWidthPt: { type: 'NUMBER', description: 'Ancho exacto en pt del PDF original.' },
+              pageHeightPt: { type: 'NUMBER', description: 'Alto exacto en pt del PDF original.' },
+              landscape: { type: 'BOOLEAN', description: 'true si el documento es horizontal.' }
+            }
+          }
+        },
+        {
+          name: 'office_list_pdf_templates',
+          description: 'Lista las plantillas PDF clonadas/guardadas disponibles para reutilizar en el workspace.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {}
           }
         },
         {
@@ -2031,6 +2198,79 @@ export class ActionToolBridge {
           break;
         }
 
+        case 'office_inspect_pdf_design': {
+          result = await this.runExecutorAction({
+            executorId: 'office',
+            name: 'office:inspect_pdf_design',
+            description: `Inspeccionar diseño y logo de PDF ${toolArgs?.path || ''}`,
+            workspacePath,
+            parameters: {
+              operation: 'inspect_pdf_design',
+              path: policy.resolvedPaths?.target?.canonicalPath || toolArgs?.path,
+              authorizedRoots,
+              authorizedReadFiles: effectiveAuthorizedReadFiles,
+              page: toolArgs?.page,
+              pages: toolArgs?.pages,
+              saveAssets: toolArgs?.saveAssets
+            },
+            requestId,
+            toolName
+          });
+          if (result?.inspectId) {
+            attachment = PdfDesignInspector.takeAttachment(result.inspectId);
+          }
+          break;
+        }
+
+        case 'office_preview_pdf_draft': {
+          result = await this.runExecutorAction({
+            executorId: 'office',
+            name: 'office:preview_pdf_draft',
+            description: `Auditar vista previa visual del clon PDF`,
+            workspacePath,
+            parameters: {
+              operation: 'preview_pdf_draft',
+              sourcePdfPath: policy.resolvedPaths?.sourcePdfPath?.canonicalPath || toolArgs?.sourcePdfPath,
+              authorizedRoots,
+              authorizedReadFiles: effectiveAuthorizedReadFiles,
+              html: toolArgs?.html,
+              assetPaths: toolArgs?.assetPaths,
+              templateName: toolArgs?.templateName,
+              templatePath: policy.resolvedPaths?.templatePath?.canonicalPath || toolArgs?.templatePath,
+              templateVariables: toolArgs?.templateVariables,
+              templateData: toolArgs?.templateData,
+              lineItems: toolArgs?.lineItems,
+              page: toolArgs?.page,
+              pageSize: toolArgs?.pageSize,
+              pageWidthPt: toolArgs?.pageWidthPt,
+              pageHeightPt: toolArgs?.pageHeightPt,
+              landscape: toolArgs?.landscape
+            },
+            requestId,
+            toolName
+          });
+          if (result?.previewId) {
+            attachment = PdfDesignInspector.takeAttachment(result.previewId);
+          }
+          break;
+        }
+
+        case 'office_list_pdf_templates': {
+          result = await this.runExecutorAction({
+            executorId: 'office',
+            name: 'office:list_pdf_templates',
+            description: 'Listar plantillas PDF guardadas',
+            workspacePath,
+            parameters: {
+              operation: 'list_pdf_templates',
+              authorizedRoots
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
         case 'office_create_excel': {
           result = await this.runExecutorAction({
             executorId: 'office',
@@ -2102,6 +2342,19 @@ export class ActionToolBridge {
               projectFolder: toolArgs?.projectFolder,
               authorizedRoots,
               authorizedReadFiles: effectiveAuthorizedReadFiles,
+              html: toolArgs?.html,
+              pageSize: toolArgs?.pageSize,
+              pageWidthPt: toolArgs?.pageWidthPt,
+              pageHeightPt: toolArgs?.pageHeightPt,
+              landscape: toolArgs?.landscape,
+              assetPaths: toolArgs?.assetPaths,
+              templateName: toolArgs?.templateName,
+              templatePath: policy.resolvedPaths?.templatePath?.canonicalPath || toolArgs?.templatePath,
+              templateVariables: toolArgs?.templateVariables,
+              templateData: toolArgs?.templateData,
+              lineItems: toolArgs?.lineItems,
+              saveTemplateName: toolArgs?.saveTemplateName,
+              templateDescription: toolArgs?.templateDescription,
               companyInfo: toolArgs?.companyInfo,
               title: toolArgs?.title,
               subtitle: toolArgs?.subtitle,

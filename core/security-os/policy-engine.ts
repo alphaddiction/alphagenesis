@@ -52,6 +52,8 @@ const UNTRUSTED_DATA_READ_TOOLS = new Set<string>([
   'notion_read_page',
   'web_read_page',
   'office_read_document',
+  'office_inspect_pdf_design',
+  'office_preview_pdf_draft',
   'filesystem_read',
   'clipboard_read'
 ]);
@@ -399,6 +401,93 @@ export class CapabilityPolicyEngine {
         });
       }
 
+      if (toolName === 'office_inspect_pdf_design') {
+        return evaluateReadablePathPolicy({
+          targetPath: String(args?.path || ''),
+          workspacePath,
+          authorizedRoots,
+          authorizedReadFiles,
+          tainted,
+          allowReason: 'Inspección visual y extracción de diseño/logo de PDF dentro de carpeta autorizada.'
+        });
+      }
+
+      if (toolName === 'office_list_pdf_templates') {
+        return {
+          decision: 'allow',
+          allowSession: true,
+          riskReason: 'Listado seguro de plantillas PDF guardadas en el workspace.',
+          requiresConfirmation: false,
+          taintedTurn: tainted
+        };
+      }
+
+      if (toolName === 'office_preview_pdf_draft') {
+        const resolvedPaths: Record<string, ISafePathResult> = {};
+        let needsExternalConfirm = false;
+
+        if (typeof args?.sourcePdfPath === 'string' && args.sourcePdfPath.trim()) {
+          const srcPolicy = evaluateReadablePathPolicy({
+            targetPath: args.sourcePdfPath.trim(),
+            workspacePath,
+            authorizedRoots,
+            authorizedReadFiles,
+            tainted,
+            allowReason: 'Comparación visual segura de borrador PDF contra original.'
+          });
+          if (srcPolicy.resolvedPaths?.target) {
+            resolvedPaths.sourcePdfPath = srcPolicy.resolvedPaths.target;
+          }
+          if (srcPolicy.decision === 'confirm') {
+            needsExternalConfirm = true;
+          }
+        }
+
+        if (typeof args?.templatePath === 'string' && args.templatePath.trim()) {
+          resolvedPaths.templatePath = resolveSafeWorkspacePath({
+            targetPath: args.templatePath.trim(),
+            workspacePath,
+            authorizedRoots,
+            authorizedReadFiles,
+            operation: 'read'
+          });
+        }
+
+        if (Array.isArray(args?.assetPaths)) {
+          args.assetPaths.forEach((assetCandidate: unknown, idx: number) => {
+            if (typeof assetCandidate === 'string' && assetCandidate.trim()) {
+              resolvedPaths[`asset_${idx}`] = resolveSafeWorkspacePath({
+                targetPath: assetCandidate.trim(),
+                workspacePath,
+                authorizedRoots,
+                authorizedReadFiles,
+                operation: 'read'
+              });
+            }
+          });
+        }
+
+        if (needsExternalConfirm) {
+          return {
+            decision: 'confirm',
+            allowSession: false,
+            riskReason: 'Comparar contra un PDF fuera de las carpetas autorizadas requiere confirmación.',
+            requiresConfirmation: true,
+            taintedTurn: tainted,
+            resolvedPaths
+          };
+        }
+
+        return {
+          decision: 'allow',
+          allowSession: true,
+          riskReason: 'Renderizado de vista previa en borrador dentro del almacén temporal del workspace.',
+          requiresConfirmation: false,
+          taintedTurn: tainted,
+          resolvedPaths
+        };
+      }
+
       if (
         toolName === 'office_create_excel' ||
         toolName === 'office_create_word' ||
@@ -441,6 +530,20 @@ export class CapabilityPolicyEngine {
             authorizedRoots,
             authorizedReadFiles,
             operation: 'read'
+          });
+        }
+
+        if (Array.isArray(args?.assetPaths)) {
+          args.assetPaths.forEach((assetCandidate: unknown, idx: number) => {
+            if (typeof assetCandidate === 'string' && assetCandidate.trim()) {
+              resolvedPaths[`asset_${idx}`] = resolveSafeWorkspacePath({
+                targetPath: assetCandidate.trim(),
+                workspacePath,
+                authorizedRoots,
+                authorizedReadFiles,
+                operation: 'read'
+              });
+            }
           });
         }
 

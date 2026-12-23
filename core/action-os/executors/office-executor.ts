@@ -24,6 +24,9 @@ import Docxtemplater from 'docxtemplater';
 import { PDFParse } from 'pdf-parse';
 import { IAction, IActionExecutor } from '../contracts/types';
 import { resolveOfficeLogoAsset } from './office-logo';
+import { PdfDesignInspector } from './pdf-clone-analyzer';
+import { PdfVisualDiffEngine } from './pdf-visual-diff';
+import { OfficeHtmlPdfRenderer, renderHtmlTemplateWithData } from './pdf-html-renderer';
 import { PathOperation, resolveSafeWorkspacePath, combineProjectFolderAndTargetPath } from '../../security-os';
 
 export interface IOfficeCompanyInfo {
@@ -393,6 +396,12 @@ export class OfficeExecutor implements IActionExecutor {
     switch (operation) {
       case 'read_document':
         return this.readDocument(workspaceRoot, params);
+      case 'inspect_pdf_design':
+        return this.inspectPdfDesign(workspaceRoot, params);
+      case 'preview_pdf_draft':
+        return this.previewPdfDraft(workspaceRoot, params);
+      case 'list_pdf_templates':
+        return this.listPdfTemplates(workspaceRoot, params);
       case 'create_excel':
         return this.createExcel(workspaceRoot, params);
       case 'create_word':
@@ -419,6 +428,173 @@ export class OfficeExecutor implements IActionExecutor {
 
   private extractAuthorizedReadFiles(params: Record<string, unknown>): string[] | undefined {
     return this.extractStringArrayParam(params, 'authorizedReadFiles');
+  }
+
+  private async inspectPdfDesign(workspaceRoot: string, params: Record<string, unknown>): Promise<unknown> {
+    const authorizedRoots = this.extractAuthorizedRoots(params);
+    const authorizedReadFiles = this.extractAuthorizedReadFiles(params);
+    const resolvedPath = resolveOfficeFilePath(workspaceRoot, String(params.path || ''), {
+      operation: 'read',
+      authorizedRoots,
+      authorizedReadFiles
+    });
+    if (!fs.existsSync(resolvedPath)) {
+      throw new Error(`El archivo PDF no existe: ${resolvedPath}`);
+    }
+    if (path.extname(resolvedPath).toLowerCase() !== '.pdf') {
+      throw new Error(`Solo se pueden inspeccionar archivos .pdf (${path.basename(resolvedPath)}).`);
+    }
+    const stat = fs.statSync(resolvedPath);
+    if (!stat.isFile() || stat.size > MAX_READ_FILE_BYTES) {
+      throw new Error(`Archivo PDF inválido o superior a 25 MB.`);
+    }
+
+    const rawPages = Array.isArray(params.pages)
+      ? params.pages.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n >= 1)
+      : params.pages === 'all'
+        ? ('all' as const)
+        : undefined;
+
+    return PdfDesignInspector.inspectPdfDesign({
+      pdfPath: resolvedPath,
+      workspaceRoot,
+      authorizedRoots,
+      page: params.page !== undefined ? Number(params.page) : 1,
+      ...(rawPages ? { pages: rawPages } : {}),
+      saveAssets: params.saveAssets !== false
+    });
+  }
+
+  private async previewPdfDraft(workspaceRoot: string, params: Record<string, unknown>): Promise<unknown> {
+    const authorizedRoots = this.extractAuthorizedRoots(params);
+    const authorizedReadFiles = this.extractAuthorizedReadFiles(params);
+    const rawSourcePdf = typeof params.sourcePdfPath === 'string' ? params.sourcePdfPath.trim() : '';
+    let resolvedSourcePdfPath: string | undefined;
+
+    if (rawSourcePdf) {
+      resolvedSourcePdfPath = resolveOfficeFilePath(workspaceRoot, rawSourcePdf, {
+        operation: 'read',
+        authorizedRoots,
+        authorizedReadFiles
+      });
+      if (!fs.existsSync(resolvedSourcePdfPath)) {
+        throw new Error(`El PDF original de comparación no existe: ${resolvedSourcePdfPath}`);
+      }
+      if (path.extname(resolvedSourcePdfPath).toLowerCase() !== '.pdf') {
+        throw new Error('sourcePdfPath debe apuntar a un archivo .pdf.');
+      }
+    }
+
+    const templatePathRaw = typeof params.templatePath === 'string' ? params.templatePath.trim() : '';
+    const resolvedTemplatePath = templatePathRaw
+      ? resolveOfficeFilePath(workspaceRoot, templatePathRaw, {
+          operation: 'read',
+          authorizedRoots,
+          authorizedReadFiles
+        })
+      : undefined;
+
+    const rawPageWidthPt = Number(params.pageWidthPt || 0);
+    const rawPageHeightPt = Number(params.pageHeightPt || 0);
+
+    return PdfVisualDiffEngine.previewDraftAndCompare({
+      workspaceRoot,
+      authorizedRoots,
+      authorizedReadFiles,
+      html: typeof params.html === 'string' ? params.html : undefined,
+      templateName: typeof params.templateName === 'string' ? params.templateName : undefined,
+      templatePath: resolvedTemplatePath,
+      templateVariables: this.normalizeTemplateVariables(params),
+      lineItems: this.normalizeTemplateLineItems(params),
+      assetPaths: this.extractStringArrayParam(params, 'assetPaths') || [],
+      sourcePdfPath: resolvedSourcePdfPath,
+      page: params.page !== undefined ? Number(params.page) : 1,
+      pageSize:
+        params.pageSize === 'Letter'
+          ? 'Letter'
+          : params.pageSize === 'Custom'
+            ? 'Custom'
+            : undefined,
+      ...(Number.isFinite(rawPageWidthPt) && rawPageWidthPt > 72 ? { pageWidthPt: rawPageWidthPt } : {}),
+      ...(Number.isFinite(rawPageHeightPt) && rawPageHeightPt > 72 ? { pageHeightPt: rawPageHeightPt } : {}),
+      landscape: params.landscape !== undefined ? Boolean(params.landscape) : undefined
+    });
+  }
+
+  private async listPdfTemplates(workspaceRoot: string, params: Record<string, unknown>): Promise<unknown> {
+    const authorizedRoots = this.extractAuthorizedRoots(params);
+    const templates = OfficeHtmlPdfRenderer.listTemplates(workspaceRoot, authorizedRoots);
+    return {
+      count: templates.length,
+      templates
+    };
+  }
+
+  private normalizeTemplateVariables(params: Record<string, unknown>): Record<string, string | number | boolean | null> {
+    const out: Record<string, string | number | boolean | null> = {};
+    if (params.templateData && typeof params.templateData === 'object') {
+      for (const [k, v] of Object.entries(params.templateData as Record<string, unknown>)) {
+        if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          out[k] = v;
+        } else if (v !== undefined) {
+          out[k] = String(v);
+        }
+      }
+    }
+    if (Array.isArray(params.templateVariables)) {
+      for (const item of params.templateVariables as Array<{ key?: string; value?: unknown }>) {
+        if (item && typeof item.key === 'string' && item.key.trim()) {
+          const val = item.value;
+          out[item.key.trim()] =
+            val === null || typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean'
+              ? val
+              : val !== undefined
+                ? String(val)
+                : '';
+        }
+      }
+    }
+    return out;
+  }
+
+  private normalizeTemplateLineItems(
+    params: Record<string, unknown>
+  ): Array<Record<string, string | number | boolean | null>> {
+    const raw = params.lineItems;
+    if (!Array.isArray(raw)) return [];
+    const normalized: Array<Record<string, string | number | boolean | null>> = [];
+
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as Record<string, unknown>;
+      if (Array.isArray(obj.fields)) {
+        const row: Record<string, string | number | boolean | null> = {};
+        for (const pair of obj.fields as Array<{ key?: string; value?: unknown }>) {
+          if (pair && typeof pair.key === 'string' && pair.key.trim()) {
+            const val = pair.value;
+            row[pair.key.trim()] =
+              val === null || typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean'
+                ? val
+                : val !== undefined
+                  ? String(val)
+                  : '';
+          }
+        }
+        normalized.push(row);
+      } else {
+        const row: Record<string, string | number | boolean | null> = {};
+        for (const [k, val] of Object.entries(obj)) {
+          row[k] =
+            val === null || typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean'
+              ? val
+              : val !== undefined
+                ? String(val)
+                : '';
+        }
+        normalized.push(row);
+      }
+    }
+    return normalized;
   }
 
   private async readDocument(workspaceRoot: string, params: Record<string, unknown>): Promise<unknown> {
@@ -1248,6 +1424,106 @@ export class OfficeExecutor implements IActionExecutor {
       authorizedRoots
     });
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
+
+    const rawHtml = typeof params.html === 'string' ? params.html.trim() : '';
+    const templateName = typeof params.templateName === 'string' ? params.templateName.trim() : '';
+    const templatePath = typeof params.templatePath === 'string' ? params.templatePath.trim() : '';
+    const saveTemplateName = typeof params.saveTemplateName === 'string' ? params.saveTemplateName.trim() : '';
+    const assetPaths = this.extractStringArrayParam(params, 'assetPaths') || [];
+    const customLogoPath =
+      params.companyInfo && typeof params.companyInfo === 'object'
+        ? (params.companyInfo as IOfficeCompanyInfo).logoPath
+        : undefined;
+    if (typeof customLogoPath === 'string' && customLogoPath.trim() && !assetPaths.includes(customLogoPath.trim())) {
+      assetPaths.push(customLogoPath.trim());
+    }
+
+    if (rawHtml || templateName || templatePath) {
+      let sourceHtml = rawHtml;
+      let mergedAssets = [...assetPaths];
+      let pageSize: 'A4' | 'Letter' | 'Custom' =
+        params.pageSize === 'Letter' ? 'Letter' : params.pageSize === 'Custom' ? 'Custom' : 'A4';
+      let pageWidthPt =
+        Number.isFinite(Number(params.pageWidthPt)) && Number(params.pageWidthPt) > 72
+          ? Number(params.pageWidthPt)
+          : undefined;
+      let pageHeightPt =
+        Number.isFinite(Number(params.pageHeightPt)) && Number(params.pageHeightPt) > 72
+          ? Number(params.pageHeightPt)
+          : undefined;
+      let landscape = Boolean(params.landscape);
+      let usedTemplate = false;
+
+      if (!sourceHtml && (templateName || templatePath)) {
+        const loaded = OfficeHtmlPdfRenderer.loadTemplate(
+          workspaceRoot,
+          templateName || templatePath,
+          authorizedRoots,
+          authorizedReadFiles
+        );
+        sourceHtml = loaded.html;
+        mergedAssets = Array.from(new Set([...(loaded.assetPaths || []), ...mergedAssets]));
+        if (!params.pageSize && loaded.pageSize) pageSize = loaded.pageSize;
+        if (!pageWidthPt && loaded.pageWidthPt) pageWidthPt = loaded.pageWidthPt;
+        if (!pageHeightPt && loaded.pageHeightPt) pageHeightPt = loaded.pageHeightPt;
+        if (params.landscape === undefined && loaded.landscape !== undefined) {
+          landscape = Boolean(loaded.landscape);
+        }
+        usedTemplate = true;
+      }
+
+      const templateVariables = this.normalizeTemplateVariables(params);
+      const lineItems = this.normalizeTemplateLineItems(params);
+      const hasInterpolationData =
+        Object.keys(templateVariables).length > 0 || lineItems.length > 0;
+
+      if (saveTemplateName && rawHtml) {
+        OfficeHtmlPdfRenderer.saveTemplate(
+          workspaceRoot,
+          saveTemplateName,
+          {
+            html: rawHtml,
+            assetPaths: mergedAssets,
+            pageSize,
+            pageWidthPt,
+            pageHeightPt,
+            landscape,
+            description:
+              typeof params.templateDescription === 'string'
+                ? params.templateDescription
+                : undefined
+          },
+          authorizedRoots
+        );
+      }
+
+      const finalHtml = hasInterpolationData
+        ? renderHtmlTemplateWithData(sourceHtml, { variables: templateVariables, lineItems })
+        : sourceHtml;
+
+      const { pdfBuffer } = await OfficeHtmlPdfRenderer.renderHtmlToPdf(finalHtml, {
+        workspaceRoot,
+        authorizedRoots,
+        authorizedReadFiles,
+        assetPaths: mergedAssets,
+        pageSize,
+        pageWidthPt,
+        pageHeightPt,
+        landscape
+      });
+
+      fs.writeFileSync(outPath, pdfBuffer);
+      const stat = fs.statSync(outPath);
+      return {
+        created: true,
+        format: 'pdf',
+        mode: usedTemplate ? 'html-template' : 'html-clone',
+        usedTemplate,
+        ...(saveTemplateName ? { savedTemplateName: saveTemplateName } : {}),
+        path: outPath,
+        sizeBytes: stat.size
+      };
+    }
 
     const title = String(params.title || 'Informe Alpha Genesis');
     const subtitle = typeof params.subtitle === 'string' ? params.subtitle : '';

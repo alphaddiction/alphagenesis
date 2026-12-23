@@ -1177,6 +1177,107 @@ function ensureNativeDesktopProviders() {
     const { BrowserExecutor } = require('../../core/action-os/executors/browser-executor');
     BrowserExecutor.setExternalOpener((url) => shell.openExternal(url));
 
+    const { OfficeHtmlPdfRenderer } = require('../../core/action-os/executors/pdf-html-renderer');
+    const { pathToFileURL } = require('url');
+    const activePdfTempUrls = new Set();
+    let pdfRenderSessionReady = false;
+    OfficeHtmlPdfRenderer.setPdfRenderer(async (sanitizedHtml, renderOpts = {}) => {
+      const pdfSession = session.fromPartition('alpha-pdf-render-isolated', { cache: false });
+      if (!pdfRenderSessionReady) {
+        pdfRenderSessionReady = true;
+        pdfSession.webRequest.onBeforeRequest((details, callback) => {
+          const reqUrl = String(details.url || '').split('#')[0].split('?')[0].toLowerCase();
+          const allowed =
+            activePdfTempUrls.has(reqUrl) ||
+            /^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(reqUrl);
+          callback({ cancel: !allowed });
+        });
+      }
+
+      const tmpHtmlPath = path.join(
+        app.getPath('temp'),
+        `alpha-pdf-render-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`
+      );
+      fs.writeFileSync(tmpHtmlPath, sanitizedHtml, 'utf8');
+      const expectedFileUrl = pathToFileURL(tmpHtmlPath).href.toLowerCase();
+      activePdfTempUrls.add(expectedFileUrl);
+
+      const rawW = Number(renderOpts.pageWidthPt || 0);
+      const rawH = Number(renderOpts.pageHeightPt || 0);
+      const hasCustomPt = Number.isFinite(rawW) && Number.isFinite(rawH) && rawW > 72 && rawH > 72;
+      const effectiveLandscape = hasCustomPt ? rawW > rawH || Boolean(renderOpts.landscape) : Boolean(renderOpts.landscape);
+      const baseWinW = hasCustomPt
+        ? Math.round((rawW * 96) / 72)
+        : effectiveLandscape
+          ? renderOpts.pageSize === 'Letter'
+            ? 1056
+            : 1123
+          : renderOpts.pageSize === 'Letter'
+            ? 816
+            : 794;
+      const baseWinH = hasCustomPt
+        ? Math.round((rawH * 96) / 72)
+        : effectiveLandscape
+          ? renderOpts.pageSize === 'Letter'
+            ? 816
+            : 794
+          : renderOpts.pageSize === 'Letter'
+            ? 1056
+            : 1123;
+
+      const renderWin = new BrowserWindow({
+        show: false,
+        width: Math.max(200, Math.min(2400, baseWinW)),
+        height: Math.max(200, Math.min(2400, baseWinH)),
+        webPreferences: {
+          session: pdfSession,
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
+          webSecurity: true,
+          javascript: false
+        }
+      });
+
+      try {
+        renderWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        renderWin.webContents.on('will-attach-webview', (ev) => ev.preventDefault());
+        renderWin.webContents.on('will-navigate', (ev, navUrl) => {
+          const cleanNav = String(navUrl || '').split('#')[0].split('?')[0].toLowerCase();
+          if (cleanNav !== expectedFileUrl) {
+            ev.preventDefault();
+          }
+        });
+
+        await renderWin.loadFile(tmpHtmlPath);
+        await new Promise((r) => setTimeout(r, 80));
+        const printPageSize = hasCustomPt
+          ? {
+              width: Math.min(rawW, rawH) / 72,
+              height: Math.max(rawW, rawH) / 72
+            }
+          : renderOpts.pageSize === 'Letter'
+            ? 'Letter'
+            : 'A4';
+        const pdfBuffer = await renderWin.webContents.printToPDF({
+          printBackground: true,
+          preferCSSPageSize: true,
+          margins: { marginType: 'none' },
+          pageSize: printPageSize,
+          landscape: effectiveLandscape
+        });
+        return Buffer.from(pdfBuffer);
+      } finally {
+        activePdfTempUrls.delete(expectedFileUrl);
+        try {
+          if (!renderWin.isDestroyed()) renderWin.destroy();
+        } catch {}
+        try {
+          fs.unlinkSync(tmpHtmlPath);
+        } catch {}
+      }
+    });
+
     const { desktopTimerService } = require('../../core/action-os/timers/desktop-timer-service');
     desktopTimerService.setTriggerHandler((timer) => {
       if (Notification.isSupported()) {
