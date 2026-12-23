@@ -692,6 +692,36 @@ async function runTests() {
     globalThis.fetch = originalFetch;
   }
 
+  // Verificar reenvío ?alt=sse en streamGenerateContent para streaming móvil
+  let capturedUpstreamUrl = '';
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    capturedUpstreamUrl = String(input);
+    return new Response('data: {"candidates":[{"content":{"parts":[{"text":"hola"}]}}]}\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' }
+    });
+  }) as typeof fetch;
+  try {
+    const sseRes = await handleGatewayRequest(
+      new Request('https://gateway.local/v1/gemini/gemini-2.5-flash:streamGenerateContent?alt=sse', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${pulseJson.token}`,
+          'Content-Type': 'application/json',
+          'X-Alpha-Device-Id': 'andr_luis_pixel',
+          'X-Alpha-Platform': 'android'
+        },
+        body: JSON.stringify({ contents: [{ parts: [{ text: 'stream test' }] }] })
+      }),
+      envWithGoogle
+    );
+    assert.strictEqual(sseRes.status, 200);
+    assert.ok(capturedUpstreamUrl.includes(':streamGenerateContent?'));
+    assert.ok(capturedUpstreamUrl.includes('&alt=sse'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
   // Admin desvincula PC viejo -> ahora entra el nuevo dispositivo en ese hueco
   const unlinkRes = await handleGatewayRequest(
     new Request('https://gateway.local/v1/admin/tokens/unlink-device', {

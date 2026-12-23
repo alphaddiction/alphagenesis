@@ -69,9 +69,12 @@ import com.alphagenesis.mobile.ui.theme.TextSecondary
 fun ControlSheet(
   session: SessionConfig,
   emergencyBusy: Boolean,
+  biometricHardwareAvailable: Boolean,
   onDismiss: () -> Unit,
   onRefreshPlan: () -> Unit,
   onUpdateVoicePrefs: ((VoicePreferences) -> VoicePreferences) -> Unit,
+  onToggleBackgroundConsent: (Boolean) -> Unit,
+  onToggleCallsConsent: (Boolean) -> Unit,
   onSetTelemetryEnabled: (Boolean) -> Unit,
   onClearChat: () -> Unit,
   onUnlinkDeviceOnly: () -> Unit,
@@ -101,7 +104,7 @@ fun ControlSheet(
         color = TextPrimary,
       )
 
-      // 1. Cuenta, Plan y Dispositivo
+      // 1. Cuenta y Dispositivo
       val plan = session.planSnapshot
       val devicesSummary =
         when {
@@ -131,11 +134,7 @@ fun ControlSheet(
               fontWeight = FontWeight.SemiBold,
               fontSize = 14.5.sp,
             )
-            Text(
-              text = quotaSummary,
-              color = TextMuted,
-              fontSize = 12.sp,
-            )
+            Text(text = quotaSummary, color = TextMuted, fontSize = 12.sp)
           }
           IconButton(onClick = onRefreshPlan) {
             Icon(
@@ -174,20 +173,88 @@ fun ControlSheet(
         }
       }
 
-      // 2. Voz, Tono y Privacidad
-      SheetSectionCard(title = "VOZ Y ESTILO DE RESPUESTA") {
+      // 2. Voz, Subtítulos, Velocidad y Voz HD
+      SheetSectionCard(title = "VOZ Y CONVERSACIÓN") {
         SheetToggleRow(
-          title = "Leer respuestas en voz alta",
-          subtitle = "Activa o silencia la síntesis de voz de Alpha",
+          title = "Conversación continua (manos libres)",
+          subtitle = "Vuelve a abrir el micrófono cuando Alpha termina de hablar",
+          checked = session.voicePrefs.continuousLoop,
+          onCheckedChange = { checked -> onUpdateVoicePrefs { it.copy(continuousLoop = checked) } },
+        )
+        SheetToggleRow(
+          title = "Subtítulo discreto en Modo Voz",
+          subtitle = "Muestra las últimas líneas bajo el orbe al hablar",
+          checked = session.voicePrefs.showLiveSubtitles,
+          onCheckedChange = { checked -> onUpdateVoicePrefs { it.copy(showLiveSubtitles = checked) } },
+        )
+        SheetToggleRow(
+          title = "Lectura automática en Modo Chat",
+          subtitle = "En Modo Voz siempre habla; esto activa voz también al escribir",
           checked = session.voicePrefs.speakReplies,
           onCheckedChange = { checked -> onUpdateVoicePrefs { it.copy(speakReplies = checked) } },
         )
         SheetToggleRow(
           title = "Omitir texto entre paréntesis en voz",
-          subtitle = "Solo al leer en alto; en pantalla se ve completo",
+          subtitle = "Solo al leer en alto; en texto se ve completo",
           checked = session.voicePrefs.omitParentheses,
           onCheckedChange = { checked -> onUpdateVoicePrefs { it.copy(omitParentheses = checked) } },
         )
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "Velocidad de voz",
+            color = TextPrimary,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            StylePillButton(
+              label = "0.9x Calma",
+              selected = session.voicePrefs.speechRate < 0.98f,
+              onClick = { onUpdateVoicePrefs { it.copy(speechRate = 0.9f) } },
+              modifier = Modifier.weight(1f),
+            )
+            StylePillButton(
+              label = "1.05x Natural",
+              selected = session.voicePrefs.speechRate in 0.98f..1.15f,
+              onClick = { onUpdateVoicePrefs { it.copy(speechRate = 1.05f) } },
+              modifier = Modifier.weight(1f),
+            )
+            StylePillButton(
+              label = "1.25x Ágil",
+              selected = session.voicePrefs.speechRate > 1.15f,
+              onClick = { onUpdateVoicePrefs { it.copy(speechRate = 1.25f) } },
+              modifier = Modifier.weight(1f),
+            )
+          }
+        }
+
+        if (plan?.supportsCloudHdTts() == true) {
+          SheetToggleRow(
+            title = "Voz HD Alpha en la Nube (Gemini)",
+            subtitle = "Voz más humana (añade ~1-2s y consume cuota; si falla usa voz local)",
+            checked = session.voicePrefs.useCloudHdVoice,
+            onCheckedChange = { checked -> onUpdateVoicePrefs { it.copy(useCloudHdVoice = checked) } },
+          )
+          if (session.voicePrefs.useCloudHdVoice) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              listOf("Aoede", "Kore", "Puck", "Fenrir").forEach { voiceName ->
+                StylePillButton(
+                  label = voiceName,
+                  selected = session.voicePrefs.cloudHdVoiceName == voiceName,
+                  onClick = { onUpdateVoicePrefs { it.copy(cloudHdVoiceName = voiceName) } },
+                  modifier = Modifier.weight(1f),
+                )
+              }
+            }
+          }
+        }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Text(
@@ -214,7 +281,40 @@ fun ControlSheet(
             )
           }
         }
+      }
 
+      // 3. Segundo Plano, Dual-SIM, Historial Cifrado & Biometría
+      SheetSectionCard(title = "MÓVIL, DUAL-SIM Y PRIVACIDAD") {
+        SheetToggleRow(
+          title = "Escucha en segundo plano",
+          subtitle = "Mantiene controles en notificación (Pausar / Detener) y botón de auriculares",
+          checked = session.voicePrefs.backgroundListeningConsent,
+          onCheckedChange = onToggleBackgroundConsent,
+        )
+        SheetToggleRow(
+          title = "Llamadas y detección Dual-SIM",
+          subtitle = "Busca contactos, detecta SIM guardada o elegida por voz y confirma antes de marcar",
+          checked = session.voicePrefs.callsModuleEnabled,
+          onCheckedChange = onToggleCallsConsent,
+        )
+        if (biometricHardwareAvailable) {
+          SheetToggleRow(
+            title = "Bloqueo biométrico al abrir",
+            subtitle = "Pide tu huella o rostro al iniciar Alpha en este móvil",
+            checked = session.voicePrefs.biometricLockEnabled,
+            onCheckedChange = { checked ->
+              onUpdateVoicePrefs { it.copy(biometricLockEnabled = checked) }
+            },
+          )
+        }
+        SheetToggleRow(
+          title = "Guardar historial cifrado en el teléfono",
+          subtitle = "Conserva tu charla al cerrar la app usando Android KeyStore",
+          checked = session.voicePrefs.saveHistoryLocally,
+          onCheckedChange = { checked ->
+            onUpdateVoicePrefs { it.copy(saveHistoryLocally = checked) }
+          },
+        )
         SheetToggleRow(
           title = "Diagnóstico anónimo de fallos",
           subtitle = "Reporta errores técnicos sin enviar tus chats ni secretos",
@@ -235,11 +335,11 @@ fun ControlSheet(
             modifier = Modifier.size(16.dp),
           )
           Spacer(modifier = Modifier.size(6.dp))
-          Text("Borrar conversación de pantalla", color = TextSecondary, fontSize = 13.sp)
+          Text("Borrar conversación guardada", color = TextSecondary, fontSize = 13.sp)
         }
       }
 
-      // 3. Modo Emergencia (Kill-Switch Móvil)
+      // 4. Modo Emergencia (Kill-Switch Móvil)
       Column(
         modifier =
           Modifier.fillMaxWidth()
@@ -270,7 +370,7 @@ fun ControlSheet(
         }
         Text(
           text =
-            "Bloquea Alpha al instante, borra las credenciales locales cifradas y solicita la revocación remota de tu token en el Gateway (no apaga tu PC ni servidores externos).",
+            "Detiene escucha y servicio en segundo plano, borra tus datos locales cifrados y solicita revocar tu token en el Gateway (no apaga tu PC ni servidores externos).",
           color = TextSecondary,
           fontSize = 12.sp,
           lineHeight = 17.sp,
@@ -295,11 +395,11 @@ fun ControlSheet(
         }
       }
 
-      // 4. Ayuda y Planes (oculta Core a cuentas no-admin)
+      // 5. Ayuda y Planes (oculta Core a cuentas no-admin)
       SheetSectionCard(title = "QUÉ HACE ALPHA EN MÓVIL Y PLANES") {
         Text(
           text =
-            "Tu asistente de bolsillo para dudas por voz, resumen de fotos o recibos y redacción rápida. En el día a día te escucha y organiza ideas, sin sustituir nunca la atención de profesionales.",
+            "Asistente de bolsillo centrado en voz y uso rápido: charla continua, lectura de fotos y PDFs compartidos, avisos, llamadas Dual-SIM con confirmación y acompañamiento diario sin sustituir a profesionales.",
           color = TextSecondary,
           fontSize = 12.sp,
           lineHeight = 17.sp,
@@ -355,9 +455,9 @@ fun ControlSheet(
         Text(
           text =
             if (isFullRevoke) {
-              "Se cerrará Alpha en este móvil, se limpiará tu token local y se intentará revocar el token completo en Cloudflare Gateway (también bloqueará otros equipos usando ese mismo token)."
+              "Se cerrará Alpha en este móvil, se limpiará tu token e historial local y se intentará revocar el token completo en Cloudflare Gateway."
             } else {
-              "Se eliminará la sesión cifrada de este móvil y se liberará su plaza en tu token para que puedas volver a activarlo o usar otro dispositivo."
+              "Se eliminará la sesión cifrada de este móvil y se liberará su plaza en tu token."
             },
           color = TextSecondary,
           fontSize = 13.sp,
@@ -463,13 +563,14 @@ private fun StylePillButton(
           shape = RoundedCornerShape(10.dp),
         )
         .clickable(onClick = onClick)
-        .padding(vertical = 10.dp, horizontal = 8.dp),
+        .padding(vertical = 10.dp, horizontal = 6.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
     Text(
       text = label,
       color = if (selected) TextPrimary else TextMuted,
-      fontSize = 12.sp,
+      fontSize = 11.5.sp,
+      maxLines = 1,
       fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
     )
   }

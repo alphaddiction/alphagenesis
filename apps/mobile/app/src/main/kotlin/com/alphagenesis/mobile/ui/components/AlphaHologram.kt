@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,7 +33,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -50,7 +50,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alphagenesis.mobile.R
+import com.alphagenesis.mobile.core.VoiceStageState
 import com.alphagenesis.mobile.ui.theme.AlphaBlue
+import com.alphagenesis.mobile.ui.theme.AlphaCyan
+import com.alphagenesis.mobile.ui.theme.AlphaEmerald
 import com.alphagenesis.mobile.ui.theme.AlphaGold
 import com.alphagenesis.mobile.ui.theme.AlphaIndigo
 import com.alphagenesis.mobile.ui.theme.AlphaPurpleSoft
@@ -78,48 +81,74 @@ fun AlphaOrbHologram(
   modifier: Modifier = Modifier,
   showRipples: Boolean = true,
   isEnergized: Boolean = false,
+  stageState: VoiceStageState = VoiceStageState.IDLE,
+  onClick: (() -> Unit)? = null,
 ) {
+  val activeEnergized = isEnergized || stageState != VoiceStageState.IDLE
+  val primaryRingColor =
+    when (stageState) {
+      VoiceStageState.LISTENING -> AlphaCyan
+      VoiceStageState.THINKING -> AlphaEmerald
+      VoiceStageState.SPEAKING -> AlphaViolet
+      VoiceStageState.PAUSED_CALL -> AlphaGold
+      VoiceStageState.IDLE -> AlphaBlue
+    }
+  val secondaryRingColor =
+    when (stageState) {
+      VoiceStageState.LISTENING -> AlphaBlue
+      VoiceStageState.THINKING -> AlphaBlue
+      VoiceStageState.SPEAKING -> AlphaPurpleSoft
+      VoiceStageState.PAUSED_CALL -> AlphaGold
+      VoiceStageState.IDLE -> AlphaViolet
+    }
+
   val transition = rememberInfiniteTransition(label = "alphaOrb")
   val outerAngle by
     transition.animateFloat(
       initialValue = 360f,
       targetValue = 0f,
-      animationSpec = infiniteRepeatable(tween(if (isEnergized) 9000 else 18000, easing = LinearEasing)),
+      animationSpec = infiniteRepeatable(tween(if (activeEnergized) 8500 else 18000, easing = LinearEasing)),
       label = "outerRing",
     )
   val seedAngle by
     transition.animateFloat(
       initialValue = 0f,
       targetValue = 360f,
-      animationSpec = infiniteRepeatable(tween(if (isEnergized) 13000 else 28000, easing = LinearEasing)),
+      animationSpec = infiniteRepeatable(tween(if (activeEnergized) 12000 else 28000, easing = LinearEasing)),
       label = "seedRing",
     )
   val innerAngle by
     transition.animateFloat(
       initialValue = 0f,
       targetValue = 360f,
-      animationSpec = infiniteRepeatable(tween(if (isEnergized) 5500 else 11000, easing = LinearEasing)),
+      animationSpec = infiniteRepeatable(tween(if (activeEnergized) 5000 else 11000, easing = LinearEasing)),
       label = "innerRing",
     )
   val rippleProgress by
     transition.animateFloat(
       initialValue = 0f,
       targetValue = 1f,
-      animationSpec = infiniteRepeatable(tween(3400, easing = FastOutSlowInEasing)),
+      animationSpec = infiniteRepeatable(tween(if (stageState == VoiceStageState.SPEAKING) 2100 else 3400, easing = FastOutSlowInEasing)),
       label = "ripple1",
     )
   val auraPulse by
     transition.animateFloat(
       initialValue = 0.88f,
-      targetValue = 1.08f,
-      animationSpec = infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+      targetValue = if (activeEnergized) 1.12f else 1.06f,
+      animationSpec = infiniteRepeatable(tween(if (activeEnergized) 1600 else 2800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
       label = "auraPulse",
     )
 
-  val logoDiameter = stageSize * 0.42f
+  val logoDiameter = stageSize * 0.43f
+  val containerModifier =
+    modifier
+      .size(stageSize)
+      .then(
+        if (onClick != null) Modifier.clip(CircleShape).clickable(onClick = onClick) else Modifier,
+      )
 
   Box(
-    modifier = modifier.size(stageSize),
+    modifier = containerModifier,
     contentAlignment = Alignment.Center,
   ) {
     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -131,8 +160,8 @@ fun AlphaOrbHologram(
           Brush.radialGradient(
             colors =
               listOf(
-                AlphaBlue.copy(alpha = if (isEnergized) 0.28f else 0.18f),
-                AlphaViolet.copy(alpha = if (isEnergized) 0.22f else 0.14f),
+                primaryRingColor.copy(alpha = if (activeEnergized) 0.34f else 0.18f),
+                secondaryRingColor.copy(alpha = if (activeEnergized) 0.26f else 0.14f),
                 AlphaGold.copy(alpha = 0.05f),
                 Color.Transparent,
               ),
@@ -150,38 +179,43 @@ fun AlphaOrbHologram(
         val spanWaveR = maxRadius * 0.50f
 
         drawCircle(
-          color = AlphaViolet.copy(alpha = (1f - wave1Frac) * 0.42f),
+          color = secondaryRingColor.copy(alpha = (1f - wave1Frac) * if (activeEnergized) 0.58f else 0.38f),
           radius = baseWaveR + spanWaveR * wave1Frac,
           center = center,
-          style = Stroke(width = 1.4.dp.toPx()),
+          style = Stroke(width = 1.6.dp.toPx()),
         )
         drawCircle(
-          color = AlphaBlue.copy(alpha = (1f - wave2Frac) * 0.34f),
+          color = primaryRingColor.copy(alpha = (1f - wave2Frac) * if (activeEnergized) 0.48f else 0.30f),
           radius = baseWaveR + spanWaveR * wave2Frac,
           center = center,
-          style = Stroke(width = 1.2.dp.toPx()),
+          style = Stroke(width = 1.3.dp.toPx()),
         )
       }
 
       rotate(degrees = outerAngle, pivot = center) {
         val outerR = maxRadius * 0.89f
         drawCircle(
-          color = AlphaBlue.copy(alpha = 0.34f),
+          color = primaryRingColor.copy(alpha = if (activeEnergized) 0.52f else 0.34f),
           radius = outerR,
           center = center,
           style =
             Stroke(
-              width = 1.1.dp.toPx(),
+              width = 1.2.dp.toPx(),
               pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 10f, 5f, 10f), 0f),
             ),
         )
-        drawCircle(color = AlphaBlue, radius = 2.8.dp.toPx(), center = Offset(center.x, center.y - outerR))
+        drawCircle(color = primaryRingColor, radius = 3.dp.toPx(), center = Offset(center.x, center.y - outerR))
         drawCircle(color = AlphaGold, radius = 2.4.dp.toPx(), center = Offset(center.x, center.y + outerR))
       }
 
       val seedBrush =
         Brush.linearGradient(
-          colors = listOf(AlphaBlue.copy(alpha = 0.65f), AlphaViolet.copy(alpha = 0.65f), AlphaGold.copy(alpha = 0.55f)),
+          colors =
+            listOf(
+              primaryRingColor.copy(alpha = 0.72f),
+              secondaryRingColor.copy(alpha = 0.72f),
+              AlphaGold.copy(alpha = 0.58f),
+            ),
         )
       rotate(degrees = seedAngle, pivot = center) {
         val petalR = maxRadius * 0.25f
@@ -208,12 +242,12 @@ fun AlphaOrbHologram(
       rotate(degrees = innerAngle, pivot = center) {
         val innerR = maxRadius * 0.66f
         drawCircle(
-          color = AlphaViolet.copy(alpha = 0.45f),
+          color = secondaryRingColor.copy(alpha = if (activeEnergized) 0.62f else 0.44f),
           radius = innerR,
           center = center,
           style =
             Stroke(
-              width = 1.2.dp.toPx(),
+              width = 1.3.dp.toPx(),
               pathEffect = PathEffect.dashPathEffect(floatArrayOf(34f, 14f, 8f, 14f), 0f),
             ),
         )
@@ -227,8 +261,8 @@ fun AlphaOrbHologram(
           .clip(CircleShape)
           .background(
             Brush.sweepGradient(
-              colors = listOf(AlphaBlue, AlphaViolet, AlphaGold, AlphaBlue),
-            )
+              colors = listOf(primaryRingColor, secondaryRingColor, AlphaGold, primaryRingColor),
+            ),
           )
           .padding(2.5.dp),
       contentAlignment = Alignment.Center,

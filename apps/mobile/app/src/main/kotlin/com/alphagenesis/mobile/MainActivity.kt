@@ -1,40 +1,57 @@
 package com.alphagenesis.mobile
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.provider.CalendarContract
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.Crossfade
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.lifecycleScope
+import com.alphagenesis.mobile.core.MobileActionItem
+import com.alphagenesis.mobile.core.VoiceStageState
 import com.alphagenesis.mobile.media.AndroidVoiceController
 import com.alphagenesis.mobile.media.ImageUtils
 import com.alphagenesis.mobile.network.AlphaGatewayClient
+import com.alphagenesis.mobile.phone.DualSimCaller
 import com.alphagenesis.mobile.security.AndroidKeyStoreSessionStorage
+import com.alphagenesis.mobile.service.AlphaReminderScheduler
+import com.alphagenesis.mobile.service.AlphaVoiceService
 import com.alphagenesis.mobile.ui.AlphaAppViewModel
 import com.alphagenesis.mobile.ui.AlphaRoute
+import com.alphagenesis.mobile.ui.MobileUiEffect
 import com.alphagenesis.mobile.ui.activation.ActivationScreen
 import com.alphagenesis.mobile.ui.components.AlphaStartupSplash
 import com.alphagenesis.mobile.ui.hub.AlphaMobileScreen
+import com.alphagenesis.mobile.ui.hub.BiometricLockScreen
 import com.alphagenesis.mobile.ui.theme.AlphaTheme
+import java.net.URLEncoder
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+  private var viewModelRef: AlphaAppViewModel? = null
+  private var pendingShareIntent: Intent? = null
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge(
@@ -47,34 +64,108 @@ class MainActivity : ComponentActivity() {
     val gateway = AlphaGatewayClient()
     val voice = AndroidVoiceController(appContext)
     val deviceLabel = "${Build.MANUFACTURER ?: "Android"} ${Build.MODEL ?: "Phone"}".trim()
+    val startVoiceImmediately =
+      intent?.action == "com.alphagenesis.mobile.ACTION_QUICK_VOICE"
+
+    val factory =
+      AlphaAppViewModel.Factory(
+        storage = storage,
+        gateway = gateway,
+        voice = voice,
+        deviceModelLabel = deviceLabel,
+        appVersion = BuildConfig.VERSION_NAME,
+        startVoiceImmediately = startVoiceImmediately,
+      )
+    val vm = ViewModelProvider(this, factory)[AlphaAppViewModel::class.java]
+    viewModelRef = vm
+    pendingShareIntent = intent
+
+    val biometricAvailable =
+      BiometricManager.from(this).canAuthenticate(
+        BiometricManager.Authenticators.BIOMETRIC_WEAK or
+          BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+      ) == BiometricManager.BIOMETRIC_SUCCESS
 
     setContent {
       AlphaTheme {
-        val vm: AlphaAppViewModel =
-          viewModel(
-            factory =
-              AlphaAppViewModel.Factory(
-                storage = storage,
-                gateway = gateway,
-                voice = voice,
-                deviceModelLabel = deviceLabel,
-                appVersion = BuildConfig.VERSION_NAME,
-              ),
-          )
         val uiState by vm.uiState.collectAsStateWithLifecycle()
         val speakingId by vm.speakingMessageId.collectAsStateWithLifecycle()
         val isListening by vm.isListeningVoice.collectAsStateWithLifecycle()
+        val pausedByCall by vm.pausedByExternalCall.collectAsStateWithLifecycle()
         val scope = rememberCoroutineScope()
 
         var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+        var autoSpeakAfterPhoto by remember { mutableStateOf(false) }
+
+        val voiceStageState =
+          when {
+            pausedByCall -> VoiceStageState.PAUSED_CALL
+            isListening -> VoiceStageState.LISTENING
+            uiState.isSending -> VoiceStageState.THINKING
+            speakingId != null -> VoiceStageState.SPEAKING
+            else -> VoiceStageState.IDLE
+          }
+
+        val micPermissionLauncher =
+          rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+              vm.startDictation(uiState.isVoiceMode)
+            } else {
+              vm.showHubError("Permiso de micrófono necesario para hablar con Alpha.")
+            }
+          }
+
+        val bgPermissionLauncher =
+          rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions(),
+          ) { grants ->
+            val hasMic =
+              ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            val hasNotif =
+              Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (hasMic && hasNotif) {
+              AlphaVoiceService.start(appContext)
+              vm.updateVoicePreferences { it.copy(backgroundListeningConsent = true) }
+            } else if (grants.isNotEmpty()) {
+              vm.updateVoicePreferences { it.copy(backgroundListeningConsent = false) }
+              vm.showHubError("Se necesitan permisos de micrófono y notificación para la escucha en segundo plano.")
+            }
+          }
+
+        val callPermissionLauncher =
+          rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions(),
+          ) { _ ->
+            val granted = DualSimCaller.hasCallingPermissions(appContext)
+            vm.updateVoicePreferences { it.copy(callsModuleEnabled = granted) }
+            if (!granted) {
+              vm.showHubError("Para marcar directamente eligiendo SIM se necesitan permisos de Contactos y Teléfono.")
+            } else {
+              vm.showHubSuccess("Módulo Dual-SIM activado.")
+            }
+          }
 
         val galleryPicker =
           rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
               scope.launch {
                 ImageUtils.loadCompressedAttachment(appContext, uri, "imagen.jpg")
-                  .onSuccess { vm.setAttachment(it) }
+                  .onSuccess { vm.setAttachment(it, autoAskInVoice = uiState.isVoiceMode) }
                   .onFailure { vm.showHubError(it.message ?: "No se pudo leer esa imagen.") }
+              }
+            }
+          }
+
+        val pdfPicker =
+          rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+              scope.launch {
+                ImageUtils.loadPdfAttachment(appContext, uri, "documento.pdf")
+                  .onSuccess { vm.setAttachment(it, autoAskInVoice = uiState.isVoiceMode) }
+                  .onFailure { vm.showHubError(it.message ?: "No se pudo leer ese PDF.") }
               }
             }
           }
@@ -82,24 +173,134 @@ class MainActivity : ComponentActivity() {
         val cameraLauncher =
           rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
             val targetUri = pendingCameraUri
+            val askVoice = autoSpeakAfterPhoto
             pendingCameraUri = null
+            autoSpeakAfterPhoto = false
             if (captured && targetUri != null) {
               scope.launch {
                 ImageUtils.loadCompressedAttachment(appContext, targetUri, "foto_camara.jpg")
-                  .onSuccess { vm.setAttachment(it) }
+                  .onSuccess { vm.setAttachment(it, autoAskInVoice = askVoice) }
                   .onFailure { vm.showHubError(it.message ?: "No se pudo procesar la foto.") }
               }
             }
           }
 
-        val micPermissionLauncher =
-          rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) {
-              vm.startDictation()
-            } else {
-              vm.showHubError("Permiso de micrófono necesario para dictar por voz.")
+        fun ensureMicAndStartVoice() {
+          val hasMic =
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+              PackageManager.PERMISSION_GRANTED
+          if (hasMic) {
+            vm.startDictation(uiState.isVoiceMode)
+          } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+          }
+        }
+
+        fun launchBiometricPrompt() {
+          val executor = ContextCompat.getMainExecutor(this@MainActivity)
+          val prompt =
+            BiometricPrompt(
+              this@MainActivity,
+              executor,
+              object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                  vm.onBiometricUnlockSuccess()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                  vm.onBiometricUnlockError(errString.toString())
+                }
+              },
+            )
+          val info =
+            BiometricPrompt.PromptInfo.Builder()
+              .setTitle("Alpha Móvil")
+              .setSubtitle("Verifica tu identidad para continuar")
+              .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                  BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+              )
+              .build()
+          prompt.authenticate(info)
+        }
+
+        fun triggerMobileAction(action: MobileActionItem) {
+          when (action) {
+            is MobileActionItem.CallAction -> {
+              val resolved = DualSimCaller.resolveCallConfirmation(appContext, action)
+              if (resolved != null) {
+                vm.setPendingCallConfirmation(resolved)
+              } else if (!DualSimCaller.hasCallingPermissions(appContext)) {
+                callPermissionLauncher.launch(
+                  arrayOf(
+                    Manifest.permission.READ_CONTACTS,
+                    Manifest.permission.CALL_PHONE,
+                    Manifest.permission.READ_PHONE_STATE,
+                  ),
+                )
+              } else {
+                vm.showHubError("No encontré ese contacto o teléfono.")
+              }
+            }
+            is MobileActionItem.ReminderAction -> {
+              val summary =
+                AlphaReminderScheduler.scheduleReminder(
+                  appContext,
+                  action.title,
+                  action.minutesFromNow,
+                  action.targetTimeHHmm,
+                )
+              vm.showHubSuccess(summary)
+            }
+            is MobileActionItem.WhatsAppAction -> openWhatsAppDraft(action.phone, action.text)
+            is MobileActionItem.CalendarAction -> openCalendarInsert(action.title, action.notes)
+          }
+        }
+
+        LaunchedEffect(uiState.route) {
+          if (uiState.route == AlphaRoute.BIOMETRIC_LOCK) {
+            launchBiometricPrompt()
+          }
+          if (uiState.route == AlphaRoute.HUB && pendingShareIntent != null) {
+            val shared = pendingShareIntent
+            pendingShareIntent = null
+            if (shared?.action == Intent.ACTION_SEND) {
+              scope.launch { handleIncomingShareIntent(shared, vm) }
             }
           }
+        }
+
+        LaunchedEffect(Unit) {
+          vm.effects.collect { eff ->
+            when (eff) {
+              MobileUiEffect.RequestMicAndStartVoice -> ensureMicAndStartVoice()
+              is MobileUiEffect.ResolveCallAction -> triggerMobileAction(eff.action)
+              is MobileUiEffect.ScheduleReminder -> triggerMobileAction(eff.action)
+              is MobileUiEffect.SetBackgroundService -> {
+                if (eff.enabled) {
+                  val perms =
+                    buildList {
+                      add(Manifest.permission.RECORD_AUDIO)
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        add(Manifest.permission.POST_NOTIFICATIONS)
+                      }
+                    }
+                  val missing =
+                    perms.any {
+                      ContextCompat.checkSelfPermission(appContext, it) != PackageManager.PERMISSION_GRANTED
+                    }
+                  if (missing) {
+                    bgPermissionLauncher.launch(perms.toTypedArray())
+                  } else {
+                    AlphaVoiceService.start(appContext)
+                  }
+                } else {
+                  AlphaVoiceService.stop(appContext)
+                }
+              }
+            }
+          }
+        }
 
         Crossfade(targetState = uiState.route, label = "rootRoute") { route ->
           when (route) {
@@ -120,11 +321,29 @@ class MainActivity : ComponentActivity() {
                 onActivate = vm::activateDevice,
               )
 
+            AlphaRoute.BIOMETRIC_LOCK ->
+              BiometricLockScreen(
+                username = uiState.session.username,
+                errorMessage = uiState.biometricError,
+                onRequestUnlock = { launchBiometricPrompt() },
+              )
+
             AlphaRoute.HUB ->
               AlphaMobileScreen(
                 uiState = uiState,
+                voiceStageState = voiceStageState,
                 speakingMessageId = speakingId,
                 isListeningVoice = isListening,
+                biometricHardwareAvailable = biometricAvailable,
+                onOrbTapped = vm::handleOrbTapped,
+                onToggleVoiceChatMode = vm::toggleVoiceChatMode,
+                onToggleContinuous = {
+                  vm.updateVoicePreferences { it.copy(continuousLoop = !it.continuousLoop) }
+                },
+                onToggleSubtitles = {
+                  vm.updateVoicePreferences { it.copy(showLiveSubtitles = !it.showLiveSubtitles) }
+                },
+                onStopSpeaking = vm::stopSpeaking,
                 onUpdateComposer = vm::updateComposer,
                 onSendMessage = vm::sendMessage,
                 onPickGallery = {
@@ -136,37 +355,57 @@ class MainActivity : ComponentActivity() {
                   runCatching {
                     val uri = ImageUtils.createTempCameraUri(appContext)
                     pendingCameraUri = uri
+                    autoSpeakAfterPhoto = uiState.isVoiceMode
                     cameraLauncher.launch(uri)
                   }.onFailure {
                     vm.showHubError("No se pudo abrir la cámara en este dispositivo.")
                   }
                 },
+                onPickPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
                 onRemoveAttachment = { vm.setAttachment(null) },
                 onToggleListening = {
-                  if (isListening) {
-                    vm.stopDictation()
-                  } else {
-                    val hasMic =
-                      ContextCompat.checkSelfPermission(
-                        appContext,
-                        Manifest.permission.RECORD_AUDIO,
-                      ) == PackageManager.PERMISSION_GRANTED
-                    if (hasMic) {
-                      vm.startDictation()
-                    } else {
-                      micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                  }
+                  if (isListening) vm.stopDictation() else ensureMicAndStartVoice()
                 },
                 onToggleAutoSpeak = {
                   vm.updateVoicePreferences { prefs -> prefs.copy(speakReplies = !prefs.speakReplies) }
                 },
                 onToggleSpeakMessage = vm::toggleSpeakMessage,
+                onExecuteMobileAction = ::triggerMobileAction,
+                onSelectCallSim = vm::updatePendingCallSim,
+                onConfirmPlaceCall = { call ->
+                  vm.setPendingCallConfirmation(null)
+                  val started =
+                    DualSimCaller.placeDirectOrDialCall(
+                      appContext,
+                      call.phoneNumber,
+                      call.selectedAccountHandleId,
+                    )
+                  if (!started) {
+                    vm.showHubError("No se pudo iniciar la llamada en este dispositivo.")
+                  }
+                },
+                onDismissCallConfirmation = { vm.setPendingCallConfirmation(null) },
                 onDismissBanners = vm::dismissHubBanners,
                 onOpenControls = { vm.setControlSheetVisible(true) },
                 onDismissControls = { vm.setControlSheetVisible(false) },
                 onRefreshPlan = vm::refreshPlanStatus,
                 onUpdateVoicePrefs = vm::updateVoicePreferences,
+                onToggleBackgroundConsent = { enable ->
+                  vm.updateVoicePreferences { it.copy(backgroundListeningConsent = enable) }
+                },
+                onToggleCallsConsent = { enable ->
+                  if (enable && !DualSimCaller.hasCallingPermissions(appContext)) {
+                    callPermissionLauncher.launch(
+                      arrayOf(
+                        Manifest.permission.READ_CONTACTS,
+                        Manifest.permission.CALL_PHONE,
+                        Manifest.permission.READ_PHONE_STATE,
+                      ),
+                    )
+                  } else {
+                    vm.updateVoicePreferences { it.copy(callsModuleEnabled = enable) }
+                  }
+                },
                 onSetTelemetryEnabled = vm::setTelemetryEnabled,
                 onClearChat = vm::clearConversation,
                 onUnlinkDeviceOnly = vm::unlinkThisDevice,
@@ -176,5 +415,84 @@ class MainActivity : ComponentActivity() {
         }
       }
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    val vm = viewModelRef ?: return
+    if (intent.action == "com.alphagenesis.mobile.ACTION_QUICK_VOICE") {
+      if (!vm.uiState.value.isVoiceMode) vm.toggleVoiceChatMode()
+      vm.handleOrbTapped()
+      return
+    }
+    if (intent.action == Intent.ACTION_SEND) {
+      pendingShareIntent = intent
+      if (vm.uiState.value.route == AlphaRoute.HUB) {
+        pendingShareIntent = null
+        lifecycleScope.launch {
+          handleIncomingShareIntent(intent, vm)
+        }
+      }
+    }
+  }
+
+  private suspend fun handleIncomingShareIntent(intent: Intent, vm: AlphaAppViewModel) {
+    val mime = intent.type.orEmpty().lowercase()
+    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+    @Suppress("DEPRECATION")
+    val streamUri: Uri? =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+      } else {
+        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+      }
+
+    when {
+      mime.startsWith("image/") && streamUri != null -> {
+        ImageUtils.loadCompressedAttachment(applicationContext, streamUri, "imagen_compartida.jpg")
+          .onSuccess { vm.handleSharedContent(sharedText, it) }
+          .onFailure { vm.showHubError(it.message ?: "No se pudo importar la imagen compartida.") }
+      }
+      mime == "application/pdf" && streamUri != null -> {
+        ImageUtils.loadPdfAttachment(applicationContext, streamUri, "documento_compartido.pdf")
+          .onSuccess { vm.handleSharedContent(sharedText, it) }
+          .onFailure { vm.showHubError(it.message ?: "No se pudo leer el PDF compartido.") }
+      }
+      !sharedText.isNullOrBlank() -> {
+        vm.handleSharedContent(sharedText, null)
+      }
+    }
+  }
+
+  private fun openWhatsAppDraft(phone: String, text: String) {
+    val encodedText = URLEncoder.encode(text, "UTF-8")
+    val cleanPhone = phone.filter { it.isDigit() }
+    val url =
+      if (cleanPhone.isNotBlank()) "https://wa.me/$cleanPhone?text=$encodedText"
+      else "https://wa.me/?text=$encodedText"
+    val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    runCatching { startActivity(waIntent) }
+      .onFailure {
+        val share =
+          Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+          }
+        startActivity(Intent.createChooser(share, "Enviar mensaje"))
+      }
+  }
+
+  private fun openCalendarInsert(title: String, notes: String) {
+    val calIntent =
+      Intent(Intent.ACTION_INSERT).apply {
+        data = CalendarContract.Events.CONTENT_URI
+        putExtra(CalendarContract.Events.TITLE, title)
+        if (notes.isNotBlank()) {
+          putExtra(CalendarContract.Events.DESCRIPTION, notes)
+        }
+      }
+    runCatching { startActivity(calIntent) }
+      .onFailure { viewModelRef?.showHubError("No se encontró aplicación de Calendario en este dispositivo.") }
   }
 }

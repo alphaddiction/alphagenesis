@@ -1,12 +1,14 @@
 # Alpha Genesis · Android Mobile Edition (`apps/mobile`)
 
-Aplicación nativa Android (Kotlin + Jetpack Compose) adaptada para uso de bolsillo con la identidad visual de Alpha Genesis y validación obligatoria de licencia mediante **Alpha Cloud Gateway**.
+Aplicación nativa Android (Kotlin + Jetpack Compose) centrada en el uso por voz de bolsillo con la estética de Alpha Genesis y validación obligatoria de licencia mediante **Alpha Cloud Gateway**.
 
-## Qué incluye esta edición móvil
-- **Arranque Holográfico Semilla de la Vida**: animación Compose Canvas fiel a la edición de escritorio.
-- **Activación obligatoria con Token**: bóveda cifrada con **Android KeyStore (AES-256-GCM)**, vinculación de dispositivo (`X-Alpha-Device-Id`, `platform: "android"`) y control de cuota/dispositivos por plan (`Alpha Seed`: 1, `Alpha Pulse`: 2, `Alpha Enterprise`: 5).
-- **Interfaz mínima sin menús recargados**: un único hub de conversación, voz y cámara/galería más una hoja discreta de control, privacidad de voz y **Modo Emergencia** (desvinculación o auto-revocación remota).
-- **Diseño 100% adaptable**: responde con fluidez a teléfonos compactos (`< 360dp`), pantallas grandes, modo horizontal y teclado virtual (`imePadding`).
+## Capacidades integradas (`v0.1.6`)
+- **Entrada en `Modo Voz` + cambio 1-toque a `Modo Chat`**: orbe interactivo reactivo, interrupción al tocar (*barge-in*), bucle `Continuo` y subtítulo discreto opcional.
+- **Streaming SSE frase a frase y Voz HD opcional**: empieza a hablar en cuanto termina la primera frase, con selector de velocidad, `AudioFocus` ante llamadas reales y opción de voz Gemini HD con respaldo local.
+- **Escucha en segundo plano consentida + acceso rápido Android**: `ForegroundService` de micrófono con notificación visible (`Pausar / Detener`), control por botón de auriculares (`MediaSession`) y mosaico rápido (*Hablar con Alpha*).
+- **Compartir y bolsillo real**: recepción de fotos, texto y **PDFs** desde otras apps (`ACTION_SEND`), cámara directa desde Modo Voz, borradores hacia WhatsApp/Calendario y alarmas de recordatorio.
+- **Llamadas con detección Dual-SIM**: resolución de contactos, detección de tarjeta SIM / preferencia por voz y confirmación previa antes de marcar con `TelecomManager`.
+- **Seguridad local y remota**: activación obligatoria por token cifrada con `AndroidKeyStore` (`AES-256-GCM`), historial cifrado en disco, bloqueo biométrico opcional y Modo Emergencia.
 
 ## Compilar y probar en local (Windows)
 ```powershell

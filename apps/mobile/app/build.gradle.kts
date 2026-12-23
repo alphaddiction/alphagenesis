@@ -11,8 +11,8 @@ android {
     applicationId = "com.alphagenesis.mobile"
     minSdk = 26
     targetSdk = 36
-    versionCode = 2
-    versionName = "0.1.5"
+    versionCode = 3
+    versionName = "0.1.6"
     buildConfigField(
       "String",
       "DEFAULT_GATEWAY_URL",
@@ -55,6 +55,7 @@ dependencies {
 
   // Core Android dependencies
   implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.biometric)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)
 

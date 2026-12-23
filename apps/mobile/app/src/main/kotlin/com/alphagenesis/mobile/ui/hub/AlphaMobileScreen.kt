@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -36,24 +35,35 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -82,14 +92,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.MessageRole
-import com.alphagenesis.mobile.core.PendingImageAttachment
+import com.alphagenesis.mobile.core.MobileActionItem
+import com.alphagenesis.mobile.core.PendingAttachment
+import com.alphagenesis.mobile.core.PendingCallConfirmation
+import com.alphagenesis.mobile.core.VoicePreferences
+import com.alphagenesis.mobile.core.VoiceStageState
 import com.alphagenesis.mobile.ui.AlphaUiState
 import com.alphagenesis.mobile.ui.components.AlphaOrbHologram
 import com.alphagenesis.mobile.ui.components.SmallAlphaAvatar
 import com.alphagenesis.mobile.ui.theme.AlphaBlue
 import com.alphagenesis.mobile.ui.theme.AlphaCoral
 import com.alphagenesis.mobile.ui.theme.AlphaCoralContainer
+import com.alphagenesis.mobile.ui.theme.AlphaCyan
 import com.alphagenesis.mobile.ui.theme.AlphaEmerald
+import com.alphagenesis.mobile.ui.theme.AlphaGold
 import com.alphagenesis.mobile.ui.theme.AlphaIndigo
 import com.alphagenesis.mobile.ui.theme.AlphaPurpleSoft
 import com.alphagenesis.mobile.ui.theme.AlphaViolet
@@ -102,25 +118,89 @@ import com.alphagenesis.mobile.ui.theme.ObsidianVoid
 import com.alphagenesis.mobile.ui.theme.TextMuted
 import com.alphagenesis.mobile.ui.theme.TextPrimary
 import com.alphagenesis.mobile.ui.theme.TextSecondary
+import kotlin.math.min
+
+@Composable
+fun BiometricLockScreen(
+  username: String,
+  errorMessage: String?,
+  onRequestUnlock: () -> Unit,
+) {
+  Column(
+    modifier =
+      Modifier.fillMaxSize()
+        .background(ObsidianVoid)
+        .statusBarsPadding()
+        .navigationBarsPadding()
+        .padding(24.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.Center,
+  ) {
+    AlphaOrbHologram(stageSize = 156.dp, showRipples = false, isEnergized = false)
+    Spacer(modifier = Modifier.height(16.dp))
+    Text(
+      text = "Hola, ${username.trim().substringBefore(' ').ifBlank { "Alpha" }}",
+      style = MaterialTheme.typography.headlineMedium,
+      textAlign = TextAlign.Center,
+    )
+    Spacer(modifier = Modifier.height(6.dp))
+    Text(
+      text = "Desbloquea con tu huella o biometría para acceder a Alpha Móvil.",
+      color = TextMuted,
+      fontSize = 13.5.sp,
+      textAlign = TextAlign.Center,
+      modifier = Modifier.widthIn(max = 320.dp),
+    )
+    if (!errorMessage.isNullOrBlank()) {
+      Spacer(modifier = Modifier.height(12.dp))
+      Text(text = errorMessage, color = AlphaCoral, fontSize = 12.5.sp, textAlign = TextAlign.Center)
+    }
+    Spacer(modifier = Modifier.height(24.dp))
+    Button(
+      onClick = onRequestUnlock,
+      shape = RoundedCornerShape(14.dp),
+      colors = ButtonDefaults.buttonColors(containerColor = AlphaIndigo),
+      contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+    ) {
+      Icon(Icons.Rounded.Fingerprint, contentDescription = null, tint = TextPrimary)
+      Spacer(modifier = Modifier.size(8.dp))
+      Text("Desbloquear Alpha", color = TextPrimary, fontWeight = FontWeight.Bold)
+    }
+  }
+}
 
 @Composable
 fun AlphaMobileScreen(
   uiState: AlphaUiState,
+  voiceStageState: VoiceStageState,
   speakingMessageId: String?,
   isListeningVoice: Boolean,
+  biometricHardwareAvailable: Boolean,
+  onOrbTapped: () -> Unit,
+  onToggleVoiceChatMode: () -> Unit,
+  onToggleContinuous: () -> Unit,
+  onToggleSubtitles: () -> Unit,
+  onStopSpeaking: () -> Unit,
   onUpdateComposer: (String) -> Unit,
   onSendMessage: (String?) -> Unit,
   onPickGallery: () -> Unit,
   onTakePhoto: () -> Unit,
+  onPickPdf: () -> Unit,
   onRemoveAttachment: () -> Unit,
   onToggleListening: () -> Unit,
   onToggleAutoSpeak: () -> Unit,
   onToggleSpeakMessage: (ChatMessage) -> Unit,
+  onExecuteMobileAction: (MobileActionItem) -> Unit,
+  onSelectCallSim: (String?, String) -> Unit,
+  onConfirmPlaceCall: (PendingCallConfirmation) -> Unit,
+  onDismissCallConfirmation: () -> Unit,
   onDismissBanners: () -> Unit,
   onOpenControls: () -> Unit,
   onDismissControls: () -> Unit,
   onRefreshPlan: () -> Unit,
-  onUpdateVoicePrefs: ((com.alphagenesis.mobile.core.VoicePreferences) -> com.alphagenesis.mobile.core.VoicePreferences) -> Unit,
+  onUpdateVoicePrefs: ((VoicePreferences) -> VoicePreferences) -> Unit,
+  onToggleBackgroundConsent: (Boolean) -> Unit,
+  onToggleCallsConsent: (Boolean) -> Unit,
   onSetTelemetryEnabled: (Boolean) -> Unit,
   onClearChat: () -> Unit,
   onUnlinkDeviceOnly: () -> Unit,
@@ -130,8 +210,8 @@ fun AlphaMobileScreen(
   @Suppress("DEPRECATION")
   val clipboard = LocalClipboardManager.current
 
-  LaunchedEffect(uiState.messages.size, uiState.isSending) {
-    if (uiState.messages.isNotEmpty()) {
+  LaunchedEffect(uiState.messages.size, uiState.messages.lastOrNull()?.text?.length, uiState.isSending) {
+    if (!uiState.isVoiceMode && uiState.messages.isNotEmpty()) {
       listState.animateScrollToItem(uiState.messages.lastIndex)
     }
   }
@@ -147,7 +227,8 @@ fun AlphaMobileScreen(
     val isCompactWidth = maxWidth < 360.dp
     val isLandscapeShort = maxHeight < 480.dp
     val horizontalPad = if (isCompactWidth) 12.dp else 16.dp
-    val maxBubbleWidth = (maxWidth * 0.84f).coerceAtMost(520.dp)
+    val maxBubbleWidth = (maxWidth * 0.85f).coerceAtMost(540.dp)
+    val shortestSide = min(maxWidth.value, maxHeight.value)
 
     Column(
       modifier = Modifier.fillMaxSize(),
@@ -157,6 +238,7 @@ fun AlphaMobileScreen(
         uiState = uiState,
         isCompactWidth = isCompactWidth,
         isSpeaking = speakingMessageId != null,
+        onToggleVoiceChatMode = onToggleVoiceChatMode,
         onToggleAutoSpeak = onToggleAutoSpeak,
         onOpenControls = onOpenControls,
       )
@@ -190,10 +272,7 @@ fun AlphaMobileScreen(
             fontSize = 12.sp,
             modifier = Modifier.weight(1f),
           )
-          IconButton(
-            onClick = onDismissBanners,
-            modifier = Modifier.size(28.dp),
-          ) {
+          IconButton(onClick = onDismissBanners, modifier = Modifier.size(28.dp)) {
             Icon(
               imageVector = Icons.Rounded.Close,
               contentDescription = "Cerrar aviso",
@@ -204,68 +283,102 @@ fun AlphaMobileScreen(
         }
       }
 
-      Box(
-        modifier = Modifier.weight(1f).fillMaxWidth().widthIn(max = 720.dp),
-        contentAlignment = Alignment.Center,
-      ) {
-        if (uiState.messages.isEmpty()) {
-          MobileEmptyStage(
-            username = uiState.session.username,
-            isCompactWidth = isCompactWidth,
-            isLandscapeShort = isLandscapeShort,
-            isEnergized = uiState.isSending || isListeningVoice,
-            onQuickPrompt = { promptText -> onSendMessage(promptText) },
-            onQuickPhotoPrompt = onTakePhoto,
-          )
-        } else {
-          LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            items(uiState.messages, key = { it.id }) { msg ->
-              MessageBubbleRow(
-                message = msg,
-                maxBubbleWidth = maxBubbleWidth,
-                isSpeaking = speakingMessageId == msg.id,
-                onToggleSpeak = { onToggleSpeakMessage(msg) },
-                onCopy = { clipboard.setText(AnnotatedString(msg.text)) },
-              )
-            }
+      if (uiState.pendingCallConfirmation != null) {
+        CallConfirmationCard(
+          confirmation = uiState.pendingCallConfirmation,
+          horizontalPad = horizontalPad,
+          onSelectSim = onSelectCallSim,
+          onConfirm = { onConfirmPlaceCall(uiState.pendingCallConfirmation) },
+          onCancel = onDismissCallConfirmation,
+        )
+      }
 
-            if (uiState.isSending) {
-              item(key = "thinking") {
-                ThinkingBubble()
+      if (uiState.isVoiceMode) {
+        VoiceModeStage(
+          modifier = Modifier.weight(1f).fillMaxWidth().widthIn(max = 720.dp),
+          uiState = uiState,
+          voiceStageState = voiceStageState,
+          orbSize =
+            if (isLandscapeShort) (shortestSide * 0.42f).coerceIn(110f, 160f).dp
+            else (shortestSide * 0.54f).coerceIn(168f, 240f).dp,
+          isCompactWidth = isCompactWidth,
+          isLandscapeShort = isLandscapeShort,
+          horizontalPad = horizontalPad,
+          onOrbTapped = onOrbTapped,
+          onToggleContinuous = onToggleContinuous,
+          onToggleSubtitles = onToggleSubtitles,
+          onStopSpeaking = onStopSpeaking,
+          onTakePhoto = onTakePhoto,
+          onPickGallery = onPickGallery,
+          onPickPdf = onPickPdf,
+          onRemoveAttachment = onRemoveAttachment,
+          onSwitchToChat = onToggleVoiceChatMode,
+          onExecuteAction = onExecuteMobileAction,
+        )
+      } else {
+        Box(
+          modifier = Modifier.weight(1f).fillMaxWidth().widthIn(max = 720.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          if (uiState.messages.isEmpty()) {
+            ChatEmptyStage(
+              username = uiState.session.username,
+              isCompactWidth = isCompactWidth,
+              isLandscapeShort = isLandscapeShort,
+              voiceStageState = voiceStageState,
+              onQuickPrompt = { promptText -> onSendMessage(promptText) },
+              onQuickPhotoPrompt = onTakePhoto,
+            )
+          } else {
+            LazyColumn(
+              state = listState,
+              modifier = Modifier.fillMaxSize(),
+              contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              items(uiState.messages, key = { it.id }) { msg ->
+                MessageBubbleRow(
+                  message = msg,
+                  maxBubbleWidth = maxBubbleWidth,
+                  isSpeaking = speakingMessageId == msg.id,
+                  isStreamingMsg = uiState.isSending && msg.id == uiState.messages.lastOrNull()?.id,
+                  onToggleSpeak = { onToggleSpeakMessage(msg) },
+                  onCopy = { clipboard.setText(AnnotatedString(msg.text)) },
+                  onExecuteAction = onExecuteMobileAction,
+                )
               }
             }
           }
         }
-      }
 
-      MobileBottomComposer(
-        composerText = uiState.composerText,
-        pendingAttachment = uiState.pendingAttachment,
-        isSending = uiState.isSending,
-        isListening = isListeningVoice,
-        isCompactWidth = isCompactWidth,
-        horizontalPad = horizontalPad,
-        onUpdateComposer = onUpdateComposer,
-        onSend = { onSendMessage(null) },
-        onPickGallery = onPickGallery,
-        onTakePhoto = onTakePhoto,
-        onRemoveAttachment = onRemoveAttachment,
-        onToggleListening = onToggleListening,
-      )
+        MobileBottomComposer(
+          composerText = uiState.composerText,
+          pendingAttachment = uiState.pendingAttachment,
+          isSending = uiState.isSending,
+          isListening = isListeningVoice,
+          isCompactWidth = isCompactWidth,
+          horizontalPad = horizontalPad,
+          onUpdateComposer = onUpdateComposer,
+          onSend = { onSendMessage(null) },
+          onPickGallery = onPickGallery,
+          onTakePhoto = onTakePhoto,
+          onPickPdf = onPickPdf,
+          onRemoveAttachment = onRemoveAttachment,
+          onToggleListening = onToggleListening,
+        )
+      }
     }
 
     if (uiState.showControlSheet) {
       ControlSheet(
         session = uiState.session,
         emergencyBusy = uiState.emergencyBusy,
+        biometricHardwareAvailable = biometricHardwareAvailable,
         onDismiss = onDismissControls,
         onRefreshPlan = onRefreshPlan,
         onUpdateVoicePrefs = onUpdateVoicePrefs,
+        onToggleBackgroundConsent = onToggleBackgroundConsent,
+        onToggleCallsConsent = onToggleCallsConsent,
         onSetTelemetryEnabled = onSetTelemetryEnabled,
         onClearChat = onClearChat,
         onUnlinkDeviceOnly = onUnlinkDeviceOnly,
@@ -280,6 +393,7 @@ private fun MobileTopBar(
   uiState: AlphaUiState,
   isCompactWidth: Boolean,
   isSpeaking: Boolean,
+  onToggleVoiceChatMode: () -> Unit,
   onToggleAutoSpeak: () -> Unit,
   onOpenControls: () -> Unit,
 ) {
@@ -301,41 +415,39 @@ private fun MobileTopBar(
     modifier =
       Modifier.fillMaxWidth()
         .widthIn(max = 720.dp)
-        .padding(horizontal = if (isCompactWidth) 12.dp else 16.dp, vertical = 10.dp),
+        .padding(horizontal = if (isCompactWidth) 10.dp else 14.dp, vertical = 9.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
     Row(
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      horizontalArrangement = Arrangement.spacedBy(7.dp),
       modifier = Modifier.weight(1f),
     ) {
-      SmallAlphaAvatar(size = if (isCompactWidth) 30.dp else 34.dp)
-      Text(
-        text = "ALPHA",
-        color = TextPrimary,
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = if (isCompactWidth) 14.sp else 15.sp,
-        letterSpacing = 2.6.sp,
-      )
+      SmallAlphaAvatar(size = if (isCompactWidth) 28.dp else 32.dp)
+      if (!isCompactWidth) {
+        Text(
+          text = "ALPHA",
+          color = TextPrimary,
+          fontFamily = FontFamily.Monospace,
+          fontWeight = FontWeight.ExtraBold,
+          fontSize = 14.sp,
+          letterSpacing = 2.sp,
+        )
+      }
 
+      // Píldora del Plan
       Row(
         modifier =
           Modifier.clip(RoundedCornerShape(999.dp))
             .background(ObsidianCard)
             .border(1.dp, ObsidianBorder, RoundedCornerShape(999.dp))
             .clickable(onClick = onOpenControls)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        Box(
-          modifier =
-            Modifier.size(6.dp)
-              .clip(CircleShape)
-              .background(AlphaEmerald),
-        )
+        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(AlphaEmerald))
         Text(
           text = if (quotaTag.isNotBlank()) "$shortPlanName · $quotaTag" else shortPlanName,
           color = AlphaPurpleSoft,
@@ -345,40 +457,73 @@ private fun MobileTopBar(
           overflow = TextOverflow.Ellipsis,
         )
       }
+
+      // Botón Modo Chat / Modo Voz justo al lado del plan (como en PC)
+      Row(
+        modifier =
+          Modifier.clip(RoundedCornerShape(999.dp))
+            .background(
+              if (uiState.isVoiceMode)
+                Brush.horizontalGradient(listOf(AlphaIndigo.copy(alpha = 0.25f), AlphaCyan.copy(alpha = 0.22f)))
+              else Brush.horizontalGradient(listOf(ObsidianCard, ObsidianElevated)),
+            )
+            .border(
+              1.dp,
+              if (uiState.isVoiceMode) AlphaCyan.copy(alpha = 0.65f) else AlphaViolet.copy(alpha = 0.55f),
+              RoundedCornerShape(999.dp),
+            )
+            .clickable(onClick = onToggleVoiceChatMode)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+      ) {
+        Icon(
+          imageVector =
+            if (uiState.isVoiceMode) Icons.AutoMirrored.Rounded.Chat else Icons.Rounded.GraphicEq,
+          contentDescription = null,
+          tint = if (uiState.isVoiceMode) AlphaCyan else AlphaPurpleSoft,
+          modifier = Modifier.size(13.dp),
+        )
+        Text(
+          text = if (uiState.isVoiceMode) "Modo Chat" else "Modo Voz",
+          color = TextPrimary,
+          fontFamily = FontFamily.Monospace,
+          fontWeight = FontWeight.Bold,
+          fontSize = 10.5.sp,
+          maxLines = 1,
+        )
+      }
     }
 
     Row(
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(4.dp),
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
       val autoSpeakOn = uiState.session.voicePrefs.speakReplies
-      IconButton(
-        onClick = onToggleAutoSpeak,
-        modifier = Modifier.size(38.dp),
-      ) {
+      IconButton(onClick = onToggleAutoSpeak, modifier = Modifier.size(36.dp)) {
         Icon(
           imageVector =
             if (autoSpeakOn || isSpeaking) Icons.AutoMirrored.Rounded.VolumeUp
             else Icons.AutoMirrored.Rounded.VolumeOff,
-          contentDescription = if (autoSpeakOn) "Silenciar voz de Alpha" else "Activar voz automática",
+          contentDescription = "Audio de respuesta",
           tint = if (autoSpeakOn || isSpeaking) AlphaBlue else TextMuted,
-          modifier = Modifier.size(21.dp),
+          modifier = Modifier.size(19.dp),
         )
       }
 
       IconButton(
         onClick = onOpenControls,
         modifier =
-          Modifier.size(38.dp)
+          Modifier.size(36.dp)
             .clip(CircleShape)
             .background(ObsidianCard)
             .border(1.dp, ObsidianBorder, CircleShape),
       ) {
         Icon(
           imageVector = Icons.Rounded.Tune,
-          contentDescription = "Ajustes y control",
+          contentDescription = "Control y privacidad",
           tint = TextPrimary,
-          modifier = Modifier.size(19.dp),
+          modifier = Modifier.size(18.dp),
         )
       }
     }
@@ -387,11 +532,350 @@ private fun MobileTopBar(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MobileEmptyStage(
+private fun VoiceModeStage(
+  modifier: Modifier,
+  uiState: AlphaUiState,
+  voiceStageState: VoiceStageState,
+  orbSize: Dp,
+  isCompactWidth: Boolean,
+  isLandscapeShort: Boolean,
+  horizontalPad: Dp,
+  onOrbTapped: () -> Unit,
+  onToggleContinuous: () -> Unit,
+  onToggleSubtitles: () -> Unit,
+  onStopSpeaking: () -> Unit,
+  onTakePhoto: () -> Unit,
+  onPickGallery: () -> Unit,
+  onPickPdf: () -> Unit,
+  onRemoveAttachment: () -> Unit,
+  onSwitchToChat: () -> Unit,
+  onExecuteAction: (MobileActionItem) -> Unit,
+) {
+  var showMediaMenu by remember { mutableStateOf(false) }
+  val firstName = uiState.session.username.trim().substringBefore(' ').ifBlank { "Alpha" }
+
+  val statusCaption =
+    when (voiceStageState) {
+      VoiceStageState.LISTENING -> "ESCUCHANDO TU VOZ..."
+      VoiceStageState.THINKING -> "ALPHA ESTÁ PENSANDO..."
+      VoiceStageState.SPEAKING -> "RESPONDIENDO · TOCA EL ORBE PARA INTERRUMPIR"
+      VoiceStageState.PAUSED_CALL -> "PAUSADO POR LLAMADA EN CURSO"
+      VoiceStageState.IDLE -> "PULSA EL ORBE PARA HABLAR, $firstName".uppercase()
+    }
+
+  val statusColor =
+    when (voiceStageState) {
+      VoiceStageState.LISTENING -> AlphaCyan
+      VoiceStageState.THINKING -> AlphaEmerald
+      VoiceStageState.SPEAKING -> AlphaPurpleSoft
+      VoiceStageState.PAUSED_CALL -> AlphaGold
+      VoiceStageState.IDLE -> TextSecondary
+    }
+
+  val lastAssistantActions =
+    uiState.messages.lastOrNull { it.role == MessageRole.ASSISTANT && !it.isError }?.actions.orEmpty()
+
+  Column(
+    modifier = modifier.padding(horizontal = horizontalPad, vertical = 10.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.SpaceBetween,
+  ) {
+    // Área central del Orbe
+    Column(
+      modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.Center,
+    ) {
+      AlphaOrbHologram(
+        stageSize = orbSize,
+        showRipples = true,
+        stageState = voiceStageState,
+        onClick = onOrbTapped,
+      )
+
+      Spacer(modifier = Modifier.height(if (isLandscapeShort) 8.dp else 14.dp))
+
+      Text(
+        text = statusCaption,
+        color = statusColor,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Bold,
+        fontSize = if (isCompactWidth) 10.5.sp else 11.5.sp,
+        letterSpacing = 1.2.sp,
+        textAlign = TextAlign.Center,
+      )
+
+      if (uiState.session.voicePrefs.showLiveSubtitles && uiState.liveSubtitleText.isNotBlank()) {
+        Spacer(modifier = Modifier.height(10.dp))
+        Box(
+          modifier =
+            Modifier.fillMaxWidth()
+              .widthIn(max = 460.dp)
+              .clip(RoundedCornerShape(14.dp))
+              .background(ObsidianSurface.copy(alpha = 0.85f))
+              .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+              .clickable(onClick = onSwitchToChat)
+              .padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+          Text(
+            text = uiState.liveSubtitleText,
+            color = TextSecondary,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+      }
+
+      if (lastAssistantActions.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(10.dp))
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          lastAssistantActions.forEach { act ->
+            ActionQuickButton(action = act, onClick = { onExecuteAction(act) })
+          }
+        }
+      }
+    }
+
+    // Adjunto pendiente en Modo Voz (foto o PDF compartido)
+    if (uiState.pendingAttachment != null) {
+      AttachmentPreviewStrip(
+        attachment = uiState.pendingAttachment,
+        onRemove = onRemoveAttachment,
+      )
+      Spacer(modifier = Modifier.height(8.dp))
+    }
+
+    // Barra mínima de controles vocales
+    FlowRow(
+      modifier =
+        Modifier.fillMaxWidth()
+          .widthIn(max = 480.dp)
+          .clip(RoundedCornerShape(22.dp))
+          .background(ObsidianSurface)
+          .border(1.dp, ObsidianBorder, RoundedCornerShape(22.dp))
+          .padding(horizontal = 10.dp, vertical = 8.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Box {
+        VoiceControlChip(
+          icon = Icons.Rounded.CameraAlt,
+          label = "Foto / PDF",
+          active = uiState.pendingAttachment != null,
+          activeColor = AlphaBlue,
+          onClick = { showMediaMenu = true },
+        )
+        DropdownMenu(
+          expanded = showMediaMenu,
+          onDismissRequest = { showMediaMenu = false },
+          containerColor = ObsidianCard,
+        ) {
+          DropdownMenuItem(
+            text = { Text("Hacer foto con cámara", color = TextPrimary, fontSize = 13.5.sp) },
+            leadingIcon = { Icon(Icons.Rounded.CameraAlt, null, tint = AlphaBlue) },
+            onClick = {
+              showMediaMenu = false
+              onTakePhoto()
+            },
+          )
+          DropdownMenuItem(
+            text = { Text("Imagen de galería", color = TextPrimary, fontSize = 13.5.sp) },
+            leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null, tint = AlphaPurpleSoft) },
+            onClick = {
+              showMediaMenu = false
+              onPickGallery()
+            },
+          )
+          DropdownMenuItem(
+            text = { Text("Documento PDF", color = TextPrimary, fontSize = 13.5.sp) },
+            leadingIcon = { Icon(Icons.Rounded.Description, null, tint = AlphaGold) },
+            onClick = {
+              showMediaMenu = false
+              onPickPdf()
+            },
+          )
+        }
+      }
+
+      val isListening = voiceStageState == VoiceStageState.LISTENING
+      VoiceControlChip(
+        icon = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+        label = if (isListening) "Detener" else "Hablar",
+        active = isListening,
+        activeColor = AlphaCoral,
+        onClick = onOrbTapped,
+      )
+
+      if (voiceStageState == VoiceStageState.SPEAKING) {
+        VoiceControlChip(
+          icon = Icons.Rounded.Stop,
+          label = "Silenciar",
+          active = true,
+          activeColor = AlphaViolet,
+          onClick = onStopSpeaking,
+        )
+      }
+
+      VoiceControlChip(
+        icon = Icons.Rounded.AllInclusive,
+        label = "Continuo",
+        active = uiState.session.voicePrefs.continuousLoop,
+        activeColor = AlphaEmerald,
+        onClick = onToggleContinuous,
+      )
+
+      VoiceControlChip(
+        icon = Icons.Rounded.Subtitles,
+        label = "Texto",
+        active = uiState.session.voicePrefs.showLiveSubtitles,
+        activeColor = AlphaPurpleSoft,
+        onClick = onToggleSubtitles,
+      )
+    }
+  }
+}
+
+@Composable
+private fun VoiceControlChip(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  label: String,
+  active: Boolean,
+  activeColor: Color,
+  onClick: () -> Unit,
+) {
+  Row(
+    modifier =
+      Modifier.clip(RoundedCornerShape(14.dp))
+        .background(if (active) activeColor.copy(alpha = 0.20f) else ObsidianCard)
+        .border(
+          1.dp,
+          if (active) activeColor.copy(alpha = 0.65f) else ObsidianBorder,
+          RoundedCornerShape(14.dp),
+        )
+        .clickable(onClick = onClick)
+        .padding(horizontal = 11.dp, vertical = 9.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(5.dp),
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = label,
+      tint = if (active) activeColor else TextSecondary,
+      modifier = Modifier.size(16.dp),
+    )
+    Text(
+      text = label,
+      color = if (active) TextPrimary else TextSecondary,
+      fontSize = 11.5.sp,
+      fontWeight = FontWeight.SemiBold,
+    )
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CallConfirmationCard(
+  confirmation: PendingCallConfirmation,
+  horizontalPad: Dp,
+  onSelectSim: (String?, String) -> Unit,
+  onConfirm: () -> Unit,
+  onCancel: () -> Unit,
+) {
+  Column(
+    modifier =
+      Modifier.fillMaxWidth()
+        .widthIn(max = 720.dp)
+        .padding(horizontal = horizontalPad, vertical = 6.dp)
+        .clip(RoundedCornerShape(16.dp))
+        .background(ObsidianCard)
+        .border(1.dp, AlphaCyan.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+        .padding(14.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Icon(Icons.Rounded.Call, contentDescription = null, tint = AlphaCyan, modifier = Modifier.size(18.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = "Llamar a ${confirmation.displayName}",
+          color = TextPrimary,
+          fontWeight = FontWeight.Bold,
+          fontSize = 14.sp,
+        )
+        Text(
+          text = "${confirmation.phoneNumber} · ${confirmation.detectedSimLabel} (${confirmation.detectionSource})",
+          color = TextMuted,
+          fontSize = 11.5.sp,
+        )
+      }
+    }
+
+    if (confirmation.availableSims.size > 1) {
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        confirmation.availableSims.forEach { sim ->
+          val selected = sim.accountHandleId == confirmation.selectedAccountHandleId
+          Box(
+            modifier =
+              Modifier.clip(RoundedCornerShape(10.dp))
+                .background(if (selected) AlphaCyan.copy(alpha = 0.22f) else ObsidianElevated)
+                .border(
+                  1.dp,
+                  if (selected) AlphaCyan else ObsidianBorder,
+                  RoundedCornerShape(10.dp),
+                )
+                .clickable { onSelectSim(sim.accountHandleId, sim.displayLabel) }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+          ) {
+            Text(
+              text = sim.displayLabel,
+              color = if (selected) TextPrimary else TextMuted,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.Medium,
+            )
+          }
+        }
+      }
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Button(
+        onClick = onConfirm,
+        modifier = Modifier.weight(1f),
+        shape = RoundedCornerShape(10.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = AlphaEmerald),
+      ) {
+        Text("Confirmar llamada", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+      }
+      OutlinedButton(
+        onClick = onCancel,
+        shape = RoundedCornerShape(10.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder),
+      ) {
+        Text("Cancelar", color = TextMuted, fontSize = 12.5.sp)
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChatEmptyStage(
   username: String,
   isCompactWidth: Boolean,
   isLandscapeShort: Boolean,
-  isEnergized: Boolean,
+  voiceStageState: VoiceStageState,
   onQuickPrompt: (String) -> Unit,
   onQuickPhotoPrompt: () -> Unit,
 ) {
@@ -407,47 +891,42 @@ private fun MobileEmptyStage(
   ) {
     if (!isLandscapeShort) {
       AlphaOrbHologram(
-        stageSize = if (isCompactWidth) 136.dp else 166.dp,
+        stageSize = if (isCompactWidth) 128.dp else 154.dp,
         showRipples = true,
-        isEnergized = isEnergized,
+        stageState = voiceStageState,
       )
-      Spacer(modifier = Modifier.height(14.dp))
+      Spacer(modifier = Modifier.height(12.dp))
     }
 
     Text(
-      text = "Hola, $firstName",
+      text = "Modo Chat · $firstName",
       style = MaterialTheme.typography.headlineMedium,
-      fontSize = if (isCompactWidth) 20.sp else 22.sp,
+      fontSize = if (isCompactWidth) 19.sp else 21.sp,
       textAlign = TextAlign.Center,
     )
     Spacer(modifier = Modifier.height(6.dp))
     Text(
-      text = "Tu asistente de bolsillo por voz, texto o cámara. Pregunta directo o haz una foto a cualquier nota o ticket.",
+      text = "Aquí puedes leer, copiar mensajes largos, compartir PDFs/fotos o escribir en silencio.",
       style = MaterialTheme.typography.bodyMedium,
       color = TextMuted,
       textAlign = TextAlign.Center,
       modifier = Modifier.widthIn(max = 380.dp),
     )
 
-    Spacer(modifier = Modifier.height(18.dp))
+    Spacer(modifier = Modifier.height(16.dp))
 
     FlowRow(
       horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
       verticalArrangement = Arrangement.spacedBy(8.dp),
       modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
     ) {
-      PocketActionChip(
-        label = "Resumir foto o recibo",
-        onClick = onQuickPhotoPrompt,
-      )
-      PocketActionChip(
-        label = "Redactar WhatsApp rápido",
-        onClick = { onQuickPrompt("Ayúdame a redactar un mensaje breve y amable para avisar de un cambio de hora.") },
-      )
-      PocketActionChip(
-        label = "Organizar mi tarde",
-        onClick = { onQuickPrompt("Ayúdame a ordenar 3 prioridades rápidas para aprovechar bien la tarde.") },
-      )
+      PocketActionChip("Resumir foto o recibo", onQuickPhotoPrompt)
+      PocketActionChip("Redactar WhatsApp rápido") {
+        onQuickPrompt("Ayúdame a redactar un WhatsApp breve para confirmar una cita.")
+      }
+      PocketActionChip("Organizar mi tarde") {
+        onQuickPrompt("Organízame 3 prioridades breves para la tarde.")
+      }
     }
   }
 }
@@ -465,22 +944,20 @@ private fun PocketActionChip(
         .clickable(onClick = onClick)
         .padding(horizontal = 14.dp, vertical = 9.dp),
   ) {
-    Text(
-      text = label,
-      color = TextSecondary,
-      fontSize = 12.5.sp,
-      fontWeight = FontWeight.Medium,
-    )
+    Text(text = label, color = TextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MessageBubbleRow(
   message: ChatMessage,
   maxBubbleWidth: Dp,
   isSpeaking: Boolean,
+  isStreamingMsg: Boolean,
   onToggleSpeak: () -> Unit,
   onCopy: () -> Unit,
+  onExecuteAction: (MobileActionItem) -> Unit,
 ) {
   val isUser = message.role == MessageRole.USER
   Row(
@@ -535,14 +1012,10 @@ private fun MessageBubbleRow(
           fontWeight = FontWeight.Bold,
           fontSize = 11.sp,
         )
-        Text(
-          text = "· ${message.timestampLabel}",
-          color = TextMuted,
-          fontSize = 11.sp,
-        )
+        Text(text = "· ${message.timestampLabel}", color = TextMuted, fontSize = 11.sp)
       }
 
-      if (!message.attachedImageName.isNullOrBlank()) {
+      if (!message.attachedFileName.isNullOrBlank()) {
         Row(
           modifier =
             Modifier.clip(RoundedCornerShape(8.dp))
@@ -558,7 +1031,7 @@ private fun MessageBubbleRow(
             modifier = Modifier.size(14.dp),
           )
           Text(
-            text = message.attachedImageName,
+            text = message.attachedFileName,
             color = TextSecondary,
             fontSize = 11.sp,
             maxLines = 1,
@@ -569,13 +1042,24 @@ private fun MessageBubbleRow(
 
       SelectionContainer {
         Text(
-          text = message.text,
-          color = TextPrimary,
+          text = if (message.text.isBlank() && isStreamingMsg) "Escribiendo..." else message.text,
+          color = if (message.text.isBlank() && isStreamingMsg) TextMuted else TextPrimary,
           style = MaterialTheme.typography.bodyLarge,
         )
       }
 
-      if (!isUser && !message.isError) {
+      if (message.actions.isNotEmpty()) {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          message.actions.forEach { act ->
+            ActionQuickButton(action = act, onClick = { onExecuteAction(act) })
+          }
+        }
+      }
+
+      if (!isUser && !message.isError && message.text.isNotBlank()) {
         Row(
           horizontalArrangement = Arrangement.spacedBy(10.dp),
           verticalAlignment = Alignment.CenterVertically,
@@ -620,11 +1104,7 @@ private fun MessageBubbleRow(
               tint = TextMuted,
               modifier = Modifier.size(12.dp),
             )
-            Text(
-              text = "Copiar",
-              color = TextMuted,
-              fontSize = 11.sp,
-            )
+            Text(text = "Copiar", color = TextMuted, fontSize = 11.sp)
           }
         }
       }
@@ -633,29 +1113,87 @@ private fun MessageBubbleRow(
 }
 
 @Composable
-private fun ThinkingBubble() {
+private fun ActionQuickButton(
+  action: MobileActionItem,
+  onClick: () -> Unit,
+) {
+  val (label, icon, accent) =
+    when (action) {
+      is MobileActionItem.CallAction ->
+        Triple("Llamar a ${action.contactName.ifBlank { action.phoneNumber }}", Icons.Rounded.Call, AlphaEmerald)
+      is MobileActionItem.WhatsAppAction ->
+        Triple("Abrir WhatsApp", Icons.AutoMirrored.Rounded.Chat, AlphaEmerald)
+      is MobileActionItem.CalendarAction ->
+        Triple("Añadir al Calendario", Icons.Rounded.CalendarMonth, AlphaBlue)
+      is MobileActionItem.ReminderAction ->
+        Triple("Recordatorio: ${action.title}", Icons.Rounded.CalendarMonth, AlphaGold)
+    }
+
   Row(
     modifier =
-      Modifier.clip(RoundedCornerShape(16.dp))
-        .background(ObsidianSurface)
-        .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
-        .padding(horizontal = 14.dp, vertical = 10.dp),
+      Modifier.clip(RoundedCornerShape(10.dp))
+        .background(accent.copy(alpha = 0.16f))
+        .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+        .clickable(onClick = onClick)
+        .padding(horizontal = 10.dp, vertical = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    horizontalArrangement = Arrangement.spacedBy(5.dp),
   ) {
-    SmallAlphaAvatar(size = 20.dp)
+    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
+    Text(text = label, color = TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+  }
+}
+
+@Composable
+private fun AttachmentPreviewStrip(
+  attachment: PendingAttachment,
+  onRemove: () -> Unit,
+) {
+  val previewBmp =
+    remember(attachment.previewBytes) {
+      attachment.previewBytes?.let { bytes ->
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+      }
+    }
+  Row(
+    modifier =
+      Modifier.fillMaxWidth()
+        .widthIn(max = 720.dp)
+        .clip(RoundedCornerShape(14.dp))
+        .background(ObsidianCard)
+        .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+        .padding(horizontal = 10.dp, vertical = 7.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    if (previewBmp != null) {
+      Image(
+        bitmap = previewBmp,
+        contentDescription = "Vista previa",
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)),
+      )
+    } else {
+      Icon(Icons.Rounded.Description, contentDescription = null, tint = AlphaGold, modifier = Modifier.size(26.dp))
+    }
     Text(
-      text = "Alpha está pensando...",
-      color = TextMuted,
-      fontSize = 12.5.sp,
+      text = attachment.displayName,
+      color = TextSecondary,
+      fontSize = 12.sp,
+      modifier = Modifier.weight(1f),
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
     )
+    IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
+      Icon(Icons.Rounded.Close, contentDescription = "Quitar adjunto", tint = TextMuted, modifier = Modifier.size(16.dp))
+    }
   }
 }
 
 @Composable
 private fun MobileBottomComposer(
   composerText: String,
-  pendingAttachment: PendingImageAttachment?,
+  pendingAttachment: PendingAttachment?,
   isSending: Boolean,
   isListening: Boolean,
   isCompactWidth: Boolean,
@@ -664,6 +1202,7 @@ private fun MobileBottomComposer(
   onSend: () -> Unit,
   onPickGallery: () -> Unit,
   onTakePhoto: () -> Unit,
+  onPickPdf: () -> Unit,
   onRemoveAttachment: () -> Unit,
   onToggleListening: () -> Unit,
 ) {
@@ -678,48 +1217,7 @@ private fun MobileBottomComposer(
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     if (pendingAttachment != null) {
-      val previewBmp =
-        remember(pendingAttachment.previewBytes) {
-          BitmapFactory.decodeByteArray(
-            pendingAttachment.previewBytes,
-            0,
-            pendingAttachment.previewBytes.size,
-          )?.asImageBitmap()
-        }
-      Row(
-        modifier =
-          Modifier.clip(RoundedCornerShape(14.dp))
-            .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        if (previewBmp != null) {
-          Image(
-            bitmap = previewBmp,
-            contentDescription = "Vista previa",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)),
-          )
-        }
-        Text(
-          text = pendingAttachment.displayName,
-          color = TextSecondary,
-          fontSize = 12.sp,
-          modifier = Modifier.weight(1f),
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        IconButton(onClick = onRemoveAttachment, modifier = Modifier.size(28.dp)) {
-          Icon(
-            imageVector = Icons.Rounded.Close,
-            contentDescription = "Quitar foto",
-            tint = TextMuted,
-            modifier = Modifier.size(16.dp),
-          )
-        }
-      }
+      AttachmentPreviewStrip(attachment = pendingAttachment, onRemove = onRemoveAttachment)
     }
 
     Row(
@@ -739,7 +1237,7 @@ private fun MobileBottomComposer(
         ) {
           Icon(
             imageVector = Icons.Rounded.AddPhotoAlternate,
-            contentDescription = "Adjuntar foto o cámara",
+            contentDescription = "Adjuntar foto o PDF",
             tint = AlphaBlue,
             modifier = Modifier.size(21.dp),
           )
@@ -752,9 +1250,7 @@ private fun MobileBottomComposer(
         ) {
           DropdownMenuItem(
             text = { Text("Hacer foto con cámara", color = TextPrimary, fontSize = 13.5.sp) },
-            leadingIcon = {
-              Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = AlphaBlue)
-            },
+            leadingIcon = { Icon(Icons.Rounded.CameraAlt, null, tint = AlphaBlue) },
             onClick = {
               showAttachmentMenu = false
               onTakePhoto()
@@ -762,12 +1258,18 @@ private fun MobileBottomComposer(
           )
           DropdownMenuItem(
             text = { Text("Elegir imagen de galería", color = TextPrimary, fontSize = 13.5.sp) },
-            leadingIcon = {
-              Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = AlphaPurpleSoft)
-            },
+            leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null, tint = AlphaPurpleSoft) },
             onClick = {
               showAttachmentMenu = false
               onPickGallery()
+            },
+          )
+          DropdownMenuItem(
+            text = { Text("Adjuntar documento PDF", color = TextPrimary, fontSize = 13.5.sp) },
+            leadingIcon = { Icon(Icons.Rounded.Description, null, tint = AlphaGold) },
+            onClick = {
+              showAttachmentMenu = false
+              onPickPdf()
             },
           )
         }

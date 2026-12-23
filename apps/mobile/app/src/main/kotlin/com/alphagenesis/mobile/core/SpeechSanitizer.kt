@@ -6,6 +6,7 @@ package com.alphagenesis.mobile.core
  */
 object SpeechSanitizer {
   private val actionOsLineRegex = Regex("""⚙️.*?(\r?\n|$)""")
+  private val mobileActionTagRegex = Regex("""\[ACTION_[A-Z]+\|[^\]]*]""")
   private val fencedCodeRegex = Regex("""```[\s\S]*?```""")
   private val inlineCodeRegex = Regex("""`([^`]+)`""")
   private val markdownLinkRegex = Regex("""\[([^\]]+)\]\([^)]+\)""")
@@ -65,6 +66,7 @@ object SpeechSanitizer {
     if (rawText.isBlank()) return ""
 
     var cleaned = actionOsLineRegex.replace(rawText, " ")
+    cleaned = mobileActionTagRegex.replace(cleaned, " ")
     cleaned = fencedCodeRegex.replace(cleaned, codeBlockPlaceholder)
     cleaned = inlineCodeRegex.replace(cleaned, "$1")
     cleaned = markdownLinkRegex.replace(cleaned, "$1")

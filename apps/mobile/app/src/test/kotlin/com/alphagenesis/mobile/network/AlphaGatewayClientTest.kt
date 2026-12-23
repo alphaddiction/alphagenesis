@@ -2,6 +2,7 @@ package com.alphagenesis.mobile.network
 
 import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.MessageRole
+import com.alphagenesis.mobile.core.PendingAttachment
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import kotlinx.coroutines.test.runTest
@@ -15,6 +16,7 @@ class AlphaGatewayClientTest {
   private lateinit var server: HttpServer
   private lateinit var baseUrl: String
   private var lastPath: String = ""
+  private var lastQuery: String = ""
   private var lastDeviceHeader: String? = null
   private var lastPlatformHeader: String? = null
   private var lastAuthHeader: String? = null
@@ -41,7 +43,7 @@ class AlphaGatewayClientTest {
   }
 
   @Test
-  fun redeemVerifyChatAndRevokeWorkWithAndroidHeaders() = runTest {
+  fun redeemVerifyStreamAndPdfChatWorkWithAndroidHeaders() = runTest {
     server.createContext("/v1/activation/redeem") { exchange ->
       lastPath = exchange.requestURI.path
       lastDeviceHeader = exchange.requestHeaders.getFirst("X-Alpha-Device-Id")
@@ -54,14 +56,22 @@ class AlphaGatewayClientTest {
       exchange.responseBody.use { it.write(body) }
     }
 
-    server.createContext("/v1/gemini/gemini-2.5-flash:generateContent") { exchange ->
+    server.createContext("/v1/gemini/gemini-2.5-flash:streamGenerateContent") { exchange ->
+      lastPath = exchange.requestURI.path
+      lastQuery = exchange.requestURI.query.orEmpty()
       lastDeviceHeader = exchange.requestHeaders.getFirst("X-Alpha-Device-Id")
-      exchange.responseHeaders.add("X-Alpha-Remaining-Today", "249")
-      val body =
-        """{"candidates":[{"content":{"parts":[{"text":"Sí, Alberto. Todo listo."}]}}]}"""
-          .toByteArray()
-      exchange.sendResponseHeaders(200, body.size.toLong())
-      exchange.responseBody.use { it.write(body) }
+      exchange.responseHeaders.add("X-Alpha-Remaining-Today", "248")
+      val sse =
+        """
+        data: {"candidates":[{"content":{"parts":[{"text":"Sí, Alberto. "}]}}]}
+
+        data: {"candidates":[{"content":{"parts":[{"text":"Todo en orden."}]}}]}
+
+        data: [DONE]
+
+        """.trimIndent().toByteArray()
+      exchange.sendResponseHeaders(200, sse.size.toLong())
+      exchange.responseBody.use { it.write(sse) }
     }
 
     server.createContext("/v1/verify") { exchange ->
@@ -95,23 +105,24 @@ class AlphaGatewayClientTest {
     assertEquals("Bearer ALPHA-1234-ABCD", lastAuthHeader)
     assertEquals(2, redeemed.getOrThrow().maxDevices)
 
-    val chat =
-      client.sendChat(
+    val partialUpdates = mutableListOf<String>()
+    val streamed =
+      client.streamChat(
         gatewayUrl = baseUrl,
         token = "ALPHA-1234-ABCD",
         deviceId = "andr_pixel9",
         model = "gemini-2.5-flash",
         systemPrompt = "Test",
-        history =
-          listOf(
-            ChatMessage("1", MessageRole.USER, "Hola", "10:00"),
-          ),
-        userText = "Oye Alpha",
-        attachment = null,
+        history = listOf(ChatMessage("1", MessageRole.USER, "Hola", "10:00")),
+        userText = "Resume PDF",
+        attachment = PendingAttachment("doc.pdf", "application/pdf", "JVBERi0x"),
+        onPartialText = { partialUpdates += it },
       )
-    assertTrue(chat.isSuccess)
-    assertEquals("Sí, Alberto. Todo listo.", chat.getOrThrow().text)
-    assertEquals(249, chat.getOrThrow().remainingToday)
+    assertTrue(streamed.isSuccess)
+    assertEquals("alt=sse", lastQuery)
+    assertEquals("Sí, Alberto. Todo en orden.", streamed.getOrThrow().text)
+    assertEquals(248, streamed.getOrThrow().remainingToday)
+    assertEquals(2, partialUpdates.size)
 
     val revokedVerify = client.verifyToken(baseUrl, "ALPHA-1234-ABCD", "andr_pixel9")
     assertTrue(revokedVerify.isFailure)

@@ -6,9 +6,10 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.core.content.FileProvider
-import com.alphagenesis.mobile.core.PendingImageAttachment
+import com.alphagenesis.mobile.core.PendingAttachment
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.max
@@ -19,6 +20,7 @@ import kotlinx.coroutines.withContext
 object ImageUtils {
   private const val MAX_DIMENSION_PX = 1024
   private const val JPEG_QUALITY = 82
+  private const val MAX_PDF_BYTES = 3_500_000
 
   fun createTempCameraUri(context: Context): Uri {
     val dir = File(context.cacheDir, "camera").apply { mkdirs() }
@@ -34,7 +36,7 @@ object ImageUtils {
     context: Context,
     uri: Uri,
     fallbackName: String = "captura.jpg",
-  ): Result<PendingImageAttachment> =
+  ): Result<PendingAttachment> =
     withContext(Dispatchers.IO) {
       runCatching {
         val rawBitmap = decodeScaledBitmap(context, uri)
@@ -48,17 +50,67 @@ object ImageUtils {
         scaled.recycle()
 
         val bytes = output.toByteArray()
-        require(bytes.size <= 1_400_000) { "La imagen es demasiado pesada para enviarse desde el móvil." }
+        require(bytes.size <= 1_500_000) { "La imagen es demasiado pesada para enviarse desde el móvil." }
 
         val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        PendingImageAttachment(
-          displayName = fallbackName,
+        val display = resolveFileName(context, uri) ?: fallbackName
+        PendingAttachment(
+          displayName = display,
           mimeType = "image/jpeg",
           base64Data = b64,
           previewBytes = bytes,
+          sizeBytes = bytes.size,
         )
       }
     }
+
+  suspend fun loadPdfAttachment(
+    context: Context,
+    uri: Uri,
+    fallbackName: String = "documento.pdf",
+  ): Result<PendingAttachment> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val stream =
+          context.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("No se pudo leer el archivo PDF compartido.")
+        val bytes =
+          stream.use { input ->
+            val buf = ByteArrayOutputStream()
+            val tmp = ByteArray(16_384)
+            var total = 0
+            while (true) {
+              val read = input.read(buf = tmp)
+              if (read < 0) break
+              total += read
+              require(total <= MAX_PDF_BYTES) {
+                "El PDF supera los 3,5 MB permitidos en móvil."
+              }
+              buf.write(tmp, 0, read)
+            }
+            buf.toByteArray()
+          }
+        require(bytes.isNotEmpty()) { "El archivo PDF está vacío." }
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        PendingAttachment(
+          displayName = resolveFileName(context, uri) ?: fallbackName,
+          mimeType = "application/pdf",
+          base64Data = b64,
+          previewBytes = null,
+          sizeBytes = bytes.size,
+        )
+      }
+    }
+
+  private fun java.io.InputStream.read(buf: ByteArray): Int = this.read(buf, 0, buf.size)
+
+  private fun resolveFileName(context: Context, uri: Uri): String? {
+    return runCatching {
+      context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+      }
+    }.getOrNull()
+  }
 
   private fun decodeScaledBitmap(context: Context, uri: Uri): Bitmap? {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

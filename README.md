@@ -10,16 +10,16 @@
 
 <p align="center">
   <a href="https://github.com/alphaddiction/alphagenesis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.1.5%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.5" />
+    <img src="https://img.shields.io/badge/Release-v0.1.6%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.6" />
   </a>
-  <img src="https://img.shields.io/badge/Android-Edici%C3%B3n%20M%C3%B3vil-8b5cf6?style=for-the-badge" alt="Android Edición Móvil" />
-  <img src="https://img.shields.io/badge/Voz-Bidireccional%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
+  <img src="https://img.shields.io/badge/Android-Modo%20Voz%20%2B%20Dual%20SIM-8b5cf6?style=for-the-badge" alt="Android Modo Voz y Dual SIM" />
+  <img src="https://img.shields.io/badge/Voz-Streaming%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
   <img src="https://img.shields.io/badge/Ofim%C3%A1tica-Excel%20%C2%B7%20Word%20%C2%B7%20PDF-10b981?style=for-the-badge" alt="Suite Ofimática" />
   <img src="https://img.shields.io/badge/Seguridad-Zero%20Blind%20Trust-f59e0b?style=for-the-badge" alt="Seguridad" />
 </p>
 
 <p align="center">
-  <em>Windows + Android · Voz natural · Excel/Word/PDF en 1 clic · Google Calendar &amp; Gmail · Notion · Seguridad Zero Blind Trust</em>
+  <em>Windows + Android · Modo Voz al abrir · Streaming frase a frase · Excel/Word/PDF en 1 clic · Seguridad Zero Blind Trust</em>
 </p>
 
 ---
@@ -30,22 +30,24 @@ Casi todas las herramientas de inteligencia artificial actuales hacen lo mismo: 
 
 **Alpha Genesis cambia las reglas del juego:**
 
-> Hablas con él como con un compañero de equipo en tu ordenador o desde el bolsillo. Alpha **crea las carpetas, prepara los documentos reales, organiza tu agenda, te lee notas o fotos fuera de la oficina y te pide permiso antes de cualquier acción delicada.**
+> Hablas con él como con un compañero de equipo en tu ordenador o desde el bolsillo. Alpha **crea las carpetas, prepara los documentos reales, organiza tu agenda, te lee PDFs o fotos compartidas desde cualquier app, te prepara llamadas o mensajes con confirmación y te pide permiso antes de cualquier acción delicada.**
 
 Disponible como aplicación nativa para **Windows** y **Android**, con estética limpia, respuesta rápida (breve cuando le pides algo puntual, completa cuando necesitas detalle) y **diseñada para respetar a la persona que hay detrás de la pantalla**.
 
 ---
 
-## 🚀 Lo que Alpha hace por ti hoy (`v0.1.5`)
+## 🚀 Lo que Alpha hace por ti hoy (`v0.1.6`)
 
-> **Novedad destacada en `v0.1.5` — Alpha Móvil para Android y Licencia Multi-Dispositivo:**  
-> Alpha da el salto a tu bolsillo con una app nativa en **Android** diseñada específicamente para usarse en movimiento: **arranque holográfico fiel al escritorio, interfaz limpia sin menús recargados, dictado por voz, lectura por cámara o galería de recibos/notas y Modo Emergencia propio**. Además, las cuentas compatibles pueden vincular PC y móvil bajo un mismo token con control automático de dispositivos.
+> **Novedad destacada en `v0.1.6` — Alpha Móvil con `Modo Voz` principal, Streaming y Dual-SIM:**  
+> Al abrir Alpha en Android entras directamente a tu **Orbe interactivo en Modo Voz** *(igual que en PC)* con acceso en 1 toque a **`Modo Chat`** arriba junto a tu plan. Incluye **streaming frase a frase**, interrupción al tocar el orbe (*barge-in*), conversación **`Continuo`**, **escucha en segundo plano con botón Pausar/Detener**, auto-pausa en llamadas, **compartir fotos o PDFs directo a Alpha**, **llamadas con detección de SIM** bajo confirmación, **huella biométrica** y **Voz HD opcional**.
 
-### 📱 Alpha Móvil (Android · Acceso Anticipado)
-- **Diseñada para una mano y cualquier pantalla:** sin barras infinitas ni paneles técnicos; un espacio claro con tu asistente por voz/texto, cámara o galería y una única hoja discreta de control.
-- **Cámara y dictado de bolsillo:** haz una foto a un ticket, factura o apunte escrito o dicta un mensaje mientras caminas; Alpha lo resume o te redacta la respuesta en segundos.
-- **Voz limpia y tono adaptativo:** omite emojis, símbolos de formato y aclaraciones entre paréntesis al hablar, respondiendo en 1–3 líneas ante dudas rápidas o con detalle cuando lo pidas.
-- **Activación obligatoria con token cifrado:** cada teléfono se vincula de forma individual, almacena la sesión cifrada en **Android KeyStore** y permite desvincular el dispositivo o ejecutar el **Modo Emergencia** al instante.
+### 📱 Alpha Móvil (Android · Voz Principal y Manos Libres)
+- **Entrada directa a `Modo Voz` + cambio instantáneo a `Modo Chat`:** conversación fluida centrada en el orbe (Escuchando / Pensando / Respondiendo) con subtítulo discreto opcional y cambio sin perder el hilo para leer o copiar textos.
+- **Interrupción natural (*barge-in*) y `Continuo`:** toca el orbe en mitad de una respuesta para cortarla y hablar al momento, o deja el modo continuo encendido para hablar seguido sin ir pulsando botones.
+- **Respuesta en streaming y Voz HD opcional:** habla desde la primera frase sin esperar al texto entero, con ajuste de velocidad (`0.9x` / `1.05x` / `1.25x`), manejo de foco de audio para coche/Bluetooth (`AudioFocus`) y selector de voz neural en la nube opcional.
+- **Comparte desde WhatsApp, Correo o Cámara:** comparte cualquier imagen, texto o **documento PDF** directamente hacia Alpha o saca una foto desde el propio Modo Voz para resumirlo al vuelo.
+- **Acciones cotidianas de móvil con confirmación:** detección inteligente de tarjetas **Dual-SIM** (contactos en SIM o indicación por voz *"por la SIM 2"*) antes de marcar con confirmación, borradores listos para abrir WhatsApp o Calendario y recordatorios con alarma local.
+- **Privacidad en el bolsillo:** historial guardado cifrado en disco con **Android KeyStore (AES-256-GCM)**, desbloqueo opcional por **huella/biometría**, mosaico rápido en barra de notificaciones (*Hablar con Alpha*) y servicio en segundo plano siempre visible con controles **Pausar / Detener**.
 
 ### 🎙️ Voz Bidireccional Natural en Escritorio (y a tu manera)
 - **Manos libres real:** habla por voz o usa escucha activa configurable (`"oye alpha"` / `"para alpha"`), interrúmpelo en mitad de una respuesta (`barge-in`) si quieres cambiar de tema y sigue conversando sin fricción.
@@ -74,13 +76,13 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 ## ⚡ Casos reales en 10 segundos
 
-| Le dices o le enseñas a Alpha... | Qué hace Alpha por ti automáticamente |
+| Le dices o le compartes a Alpha... | Qué hace Alpha por ti automáticamente |
 | :--- | :--- |
+| *Recibes un PDF por WhatsApp en la calle -> Compartir → Alpha* *(Android)* | Lee el documento de forma segura sin copiar nada y te resume por voz los importes o cláusulas importantes en el modo manos libres. |
+| *«Alpha, llama a Carlos por la SIM 2 y recuérdame en 20 minutos enviarle los datos»* *(Android)* | Localiza el contacto, selecciona la línea SIM correspondiente y te muestra la tarjeta de confirmación antes de marcar, programando además la alarma de aviso. |
 | *«Clona el diseño de este presupuesto en PDF con mi logo, pero cámbialo al cliente Norte S.L. con estas 4 líneas»* *(Windows)* | Analiza el PDF original, extrae tu logotipo y estructura real, rellena solo los datos nuevos, comprueba que cuadre visualmente y guarda el PDF listo para enviar (y su plantilla). |
-| *Sacas el móvil, haces foto a un recibo o apunte y le preguntas por voz qué dice lo importante* *(Android)* | Comprime la foto de forma segura, extrae importes o puntos clave y te responde breve en pantalla o en voz limpia sin leer símbolos. |
 | *«Oye Alpha, créame una carpeta `Clientes_Q1` y dentro hazme un Excel de gastos con totales y logotipo»* *(Windows)* | Crea la carpeta autorizada, genera el `.xlsx` con formato, fórmulas `SUM` reales y cabecera, y te deja **Abrir archivo / Abrir carpeta** en el chat. |
 | *«Apúntame que el jueves a las 10:30 tengo revisión y avísame 15 minutos antes»* *(Windows)* | Agenda la cita en tu Google Calendar, activa el recordatorio persistente y te avisa por notificación y voz cuando se acerque la hora. |
-| *«Revisa los últimos correos del proveedor y prepárame un borrador de respuesta»* *(Windows)* | Lee los correos marcados como contenido externo no confiable, redacta el borrador y nunca lo envía sin tu confirmación explícita. |
 
 ---
 
@@ -90,12 +92,12 @@ Alpha no confía ciegamente en ninguna orden ni en ningún texto externo que lea
 
 - **Regla inteligente de permisos (`Zero Friction + Zero Blind Trust`):**
   - Crear archivos nuevos o carpetas dentro de tu workspace autorizado es **fluido y sin interrupciones**.
-  - **Sobrescribir, borrar, enviar correos, abrir enlaces externos, crear carpetas fuera del workspace o ejecutar terminal** requiere confirmación humana explícita en el momento (sin permisos amplios de sesión sobre la terminal).
-- **Cifrado nativo en cada dispositivo:** tokens y secretos protegidos mediante la bóveda del sistema operativo (**Windows DPAPI / `safeStorage`** en PC y **Android KeyStore AES-256-GCM** en móvil), nunca expuestos en claro al renderizador ni incluidos en copias de seguridad automáticas.
+  - **Sobrescribir, borrar, enviar correos, abrir enlaces externos, crear carpetas fuera del workspace, ejecutar terminal o lanzar una llamada telefónica** requiere confirmación humana explícita.
+- **Cifrado nativo en cada dispositivo:** tokens, claves e historial local protegidos mediante la bóveda del sistema operativo (**Windows DPAPI / `safeStorage`** en PC y **Android KeyStore AES-256-GCM** con bloqueo biométrico opcional en móvil), nunca expuestos en claro ni en copias de seguridad automáticas.
 - **Control estricto de dispositivos por token:** cada instalación móvil y de escritorio se identifica para respetar el límite de dispositivos de tu plan y permitir desvinculación individual sin exponer cuentas.
 - **Núcleo Inmutable y Anti Prompt-Injection:** arquitectura protegida con validación determinista de rutas (bloqueo de symlinks, `..`, archivos `.env*`, credenciales y módulos internos de seguridad) y etiquetado de fuentes externas no confiables.
-- **Botón de Emergencia (`Kill-Switch`):** congela en un clic todas las herramientas, borra la sesión local y solicita la revocación remota del token en el servidor cuando hay conexión.
-- **Consentimientos granulares:** interruptores independientes y revocables para escucha continua, lectura por voz, memoria persistente y telemetría anónima de fallos.
+- **Botón de Emergencia (`Kill-Switch`):** congela en un clic todas las herramientas, detiene escucha y servicios activos, borra la sesión local y solicita la revocación remota del token en el servidor cuando hay conexión.
+- **Consentimientos granulares:** interruptores independientes y revocables para escucha en segundo plano (con notificación persistente visible), módulo de llamadas, lectura por voz, memoria persistente y telemetría anónima de fallos.
 
 ---
 
@@ -121,14 +123,14 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 - **Vista previa y edición en vivo de Office:** previsualizar documentos Excel, Word y PDF en tiempo real dentro de Alpha (con sincronización opcional en vivo sobre Microsoft Excel abierto en Windows).
 - **Activación de Creación Visual de Imágenes y Clonación Vocal en la Nube:** generación gráfica integrada y perfiles vocales de alta naturalidad sin necesidad de GPUs ni instalaciones locales pesadas.
 - **Marketplace dinámico de Plugins y Servidores MCP:** catálogo extensible para activar conectores por demanda (oficina, desarrollo, finanzas personales, automatizaciones) con permisos aislados por extensión.
-- **Instalador Windows con firma comercial (Authenticode) y build firmada Play Store en móvil.**
+- **Instalador Windows con firma comercial (Authenticode) y distribución Play Store en móvil.**
 
 ### 🏢 Fase `v0.3.x` — Blindaje Empresa y Modo 100 % Offline
 - **Modo Privacidad Absoluta Offline:** inferencia 100 % local (Ollama + Whisper + síntesis local) pensada para despachos, datos fiscales o bancarios donde ningún byte sale del equipo.
 - **Perfiles corporativos y Audit Log inmutable:** control de políticas por equipo, historial auditable de acciones y bloqueo completo de consola en puestos no técnicos.
 
 ### 📱 Fase `v1.x` — iOS, Reuniones y Cuidado Humano Real
-- **Alpha en iOS + `Modo Reuniones` multi-plataforma:** captura de reuniones en segundo plano con extracción automática de acuerdos, tareas y resúmenes directos a Notion o tu agenda.
+- **Alpha en iOS + `Modo Reuniones` multi-plataforma:** captura de reuniones con extracción automática de acuerdos, tareas y resúmenes directos a Notion o tu agenda.
 - **Módulo opcional de Bienestar y Rutinas *(«tecnología que cuida sin sustituir a las personas»)*:**
   - Activación 100 % voluntaria y apagable al instante con una frase (*"Alpha, no me controles"*).
   - Pensado para aliviar carga mental, recordar pausas o mediciones cotidianas y conectar a futuro con wearables compatibles (**Health Connect**, **Apple HealthKit**).
@@ -142,19 +144,20 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 > Las nuevas actualizaciones se publican de forma continua desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 
 ### En Windows (PC)
-1. Descarga **`Alpha-Setup-0.1.5.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Descarga **`Alpha-Setup-0.1.6.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Ejecuta el instalador inteligente **Alpha Genesis**.
 3. Introduce tu token de acceso, crea tu cuenta y **guarda a buen recaudo tu frase de recuperación de 12 palabras**.
 4. Ajusta tus **consentimientos de privacidad**, elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
 
 ### En Android (Móvil)
-1. Descarga **`Alpha-Mobile-0.1.5.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)** directamente desde tu teléfono.
+1. Descarga **`Alpha-Mobile-0.1.6.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)** directamente desde tu teléfono.
 2. Ábrelo y autoriza la instalación de aplicaciones desde tu navegador o gestor de archivos si Android te lo solicita.
-3. Escribe tu nombre y activa la aplicación con tu **token Alpha** (el acceso móvil requiere token válido; según tu plan puedes compartirlo entre PC y móvil).
+3. Escribe tu nombre y activa la aplicación con tu **token Alpha** *(el acceso móvil requiere token válido; según tu plan puedes compartirlo entre PC y móvil)*.
+4. Empieza hablando directamente con el orbe en **Modo Voz** o toca **`Modo Chat`** arriba para alternar cuando lo necesites.
 
 ---
 
 <p align="center">
   <strong>Alpha Genesis</strong> · Tecnología cercana, productividad real y control en tus manos.<br />
-  <sub>Alpha Genesis Lab · Versión actual v0.1.5</sub>
+  <sub>Alpha Genesis Lab · Versión actual v0.1.6</sub>
 </p>

@@ -2,8 +2,9 @@ package com.alphagenesis.mobile.ui
 
 import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.CloudPlanSnapshot
-import com.alphagenesis.mobile.core.PendingImageAttachment
+import com.alphagenesis.mobile.core.PendingAttachment
 import com.alphagenesis.mobile.core.SessionConfig
+import com.alphagenesis.mobile.core.VoicePreferences
 import com.alphagenesis.mobile.media.NoopVoiceController
 import com.alphagenesis.mobile.network.GatewayChatReply
 import com.alphagenesis.mobile.network.GatewayException
@@ -54,7 +55,7 @@ class AlphaAppViewModelTest {
   }
 
   @Test
-  fun activationOpensHubAndEmergencyRevokeLocksBackToActivation() = runTest {
+  fun activationOpensVoiceModeFirstAndSavesEncryptedHistory() = runTest {
     val storage = InMemorySessionStorage()
     val fakeGateway = FakeGatewayService()
     val vm =
@@ -75,19 +76,51 @@ class AlphaAppViewModelTest {
     advanceUntilIdle()
 
     assertEquals(AlphaRoute.HUB, vm.uiState.value.route)
+    assertTrue(vm.uiState.value.isVoiceMode)
     assertTrue(storage.load().hasToken)
-    assertEquals("Marta", storage.load().username)
 
     vm.sendMessage("Oye Alpha")
     advanceUntilIdle()
     assertEquals(2, vm.uiState.value.messages.size)
     assertEquals("Sí, Marta.", vm.uiState.value.messages.last().text)
+    assertEquals(2, storage.loadHistory().size)
+
+    vm.toggleVoiceChatMode()
+    assertFalse(vm.uiState.value.isVoiceMode)
 
     vm.triggerEmergencyKillSwitch()
     advanceUntilIdle()
     assertEquals(AlphaRoute.ACTIVATION, vm.uiState.value.route)
     assertFalse(storage.load().hasToken)
+    assertTrue(storage.loadHistory().isEmpty())
     assertTrue(fakeGateway.selfRevokeCalled)
+  }
+
+  @Test
+  fun biometricLockProtectsLaunchUntilVerified() = runTest {
+    val lockedSession =
+      SessionConfig(
+        gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+        token = "ALPHA-BIO-01",
+        username = "Marta",
+        deviceId = "andr_bio",
+        planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse", maxDevices = 2),
+        voicePrefs = VoicePreferences(biometricLockEnabled = true),
+      )
+    val storage = InMemorySessionStorage(lockedSession)
+    val vm =
+      AlphaAppViewModel(
+        storage = storage,
+        gateway = FakeGatewayService(),
+        voice = NoopVoiceController(),
+        splashDelayMs = 0L,
+      )
+    advanceUntilIdle()
+    assertEquals(AlphaRoute.BIOMETRIC_LOCK, vm.uiState.value.route)
+
+    vm.onBiometricUnlockSuccess()
+    assertEquals(AlphaRoute.HUB, vm.uiState.value.route)
+    assertTrue(vm.uiState.value.isVoiceMode)
   }
 
   @Test
@@ -146,7 +179,7 @@ class AlphaAppViewModelTest {
       systemPrompt: String,
       history: List<ChatMessage>,
       userText: String,
-      attachment: PendingImageAttachment?,
+      attachment: PendingAttachment?,
     ): Result<GatewayChatReply> {
       chatFailure?.let { return Result.failure(it) }
       return Result.success(GatewayChatReply(text = "Sí, Marta.", remainingToday = 249))

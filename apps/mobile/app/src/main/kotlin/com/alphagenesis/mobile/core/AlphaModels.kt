@@ -17,10 +17,20 @@ enum class ResponseStyle {
 
 @Serializable
 data class VoicePreferences(
-  val speakReplies: Boolean = false,
+  val speakReplies: Boolean = true,
   val omitParentheses: Boolean = true,
   val slashMode: SpeechSlashMode = SpeechSlashMode.BARRA,
   val responseStyle: ResponseStyle = ResponseStyle.ADAPTIVE,
+  val speechRate: Float = 1.05f,
+  val useCloudHdVoice: Boolean = false,
+  val cloudHdVoiceName: String = "Aoede",
+  val showLiveSubtitles: Boolean = true,
+  val continuousLoop: Boolean = true,
+  val backgroundListeningConsent: Boolean = false,
+  val preferSpeakerphone: Boolean = true,
+  val saveHistoryLocally: Boolean = true,
+  val biometricLockEnabled: Boolean = false,
+  val callsModuleEnabled: Boolean = false,
 )
 
 @Serializable
@@ -46,8 +56,12 @@ data class CloudPlanSnapshot(
       planId.equals("owner", ignoreCase = true)
 
   fun preferredChatModel(): String =
-    allowedModels.firstOrNull { !it.contains("-image", ignoreCase = true) }
-      ?: "gemini-2.5-flash"
+    allowedModels.firstOrNull {
+      !it.contains("-image", ignoreCase = true) && !it.contains("-tts", ignoreCase = true)
+    } ?: "gemini-2.5-flash"
+
+  fun supportsCloudHdTts(): Boolean =
+    allowedModels.any { it.equals("gemini-2.5-flash-preview-tts", ignoreCase = true) }
 }
 
 data class PublicPlanSummary(
@@ -92,24 +106,85 @@ data class SessionConfig(
     get() = token.isNotBlank() && gatewayUrl.isNotBlank()
 }
 
+@Serializable
 enum class MessageRole {
   USER,
   ASSISTANT,
   SYSTEM_NOTICE,
 }
 
-data class PendingImageAttachment(
+@Serializable
+sealed interface MobileActionItem {
+  @Serializable
+  data class CallAction(
+    val contactName: String = "",
+    val phoneNumber: String = "",
+    val simPreference: String = "auto",
+  ) : MobileActionItem
+
+  @Serializable
+  data class ReminderAction(
+    val title: String,
+    val minutesFromNow: Int? = null,
+    val targetTimeHHmm: String? = null,
+  ) : MobileActionItem
+
+  @Serializable
+  data class WhatsAppAction(
+    val phone: String = "",
+    val text: String,
+  ) : MobileActionItem
+
+  @Serializable
+  data class CalendarAction(
+    val title: String,
+    val startIso: String = "",
+    val notes: String = "",
+  ) : MobileActionItem
+}
+
+data class SimSlotInfo(
+  val slotIndex: Int,
+  val displayLabel: String,
+  val accountHandleId: String,
+  val subscriptionId: Int,
+)
+
+data class PendingCallConfirmation(
+  val displayName: String,
+  val phoneNumber: String,
+  val detectedSimLabel: String,
+  val detectionSource: String,
+  val selectedAccountHandleId: String?,
+  val availableSims: List<SimSlotInfo>,
+)
+
+data class PendingAttachment(
   val displayName: String,
   val mimeType: String,
   val base64Data: String,
-  val previewBytes: ByteArray,
-)
+  val previewBytes: ByteArray? = null,
+  val sizeBytes: Int = 0,
+) {
+  val isPdf: Boolean
+    get() = mimeType.equals("application/pdf", ignoreCase = true)
+}
 
+@Serializable
 data class ChatMessage(
   val id: String,
   val role: MessageRole,
   val text: String,
   val timestampLabel: String,
-  val attachedImageName: String? = null,
+  val attachedFileName: String? = null,
   val isError: Boolean = false,
+  val actions: List<MobileActionItem> = emptyList(),
 )
+
+enum class VoiceStageState {
+  IDLE,
+  LISTENING,
+  THINKING,
+  SPEAKING,
+  PAUSED_CALL,
+}

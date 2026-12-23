@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.alphagenesis.mobile.BuildConfig
+import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.SessionConfig
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
@@ -13,6 +14,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
 interface SessionStorage {
@@ -21,6 +23,9 @@ interface SessionStorage {
   fun clearToken(): SessionConfig
   fun wipeAll(): SessionConfig
   fun getOrCreateDeviceId(): String
+  fun loadHistory(): List<ChatMessage>
+  fun saveHistory(messages: List<ChatMessage>)
+  fun clearHistory()
 }
 
 class InMemorySessionStorage(
@@ -31,6 +36,7 @@ class InMemorySessionStorage(
     )
 ) : SessionStorage {
   private var current: SessionConfig = initial
+  private var history: List<ChatMessage> = emptyList()
 
   override fun load(): SessionConfig = current
 
@@ -40,11 +46,13 @@ class InMemorySessionStorage(
 
   override fun clearToken(): SessionConfig {
     current = current.copy(token = "", planSnapshot = null)
+    history = emptyList()
     return current
   }
 
   override fun wipeAll(): SessionConfig {
     current = SessionConfig(gatewayUrl = current.gatewayUrl, deviceId = current.deviceId)
+    history = emptyList()
     return current
   }
 
@@ -54,10 +62,20 @@ class InMemorySessionStorage(
     }
     return current.deviceId
   }
+
+  override fun loadHistory(): List<ChatMessage> = history
+
+  override fun saveHistory(messages: List<ChatMessage>) {
+    history = messages.takeLast(60)
+  }
+
+  override fun clearHistory() {
+    history = emptyList()
+  }
 }
 
 /**
- * Almacena la configuración y token cifrados en AndroidKeyStore (AES-256-GCM) dentro de
+ * Almacena sesión, token e historial cifrados en AndroidKeyStore (AES-256-GCM) dentro de
  * SharedPreferences privadas excluidas de copias de seguridad.
  */
 class AndroidKeyStoreSessionStorage(context: Context) : SessionStorage {
@@ -86,13 +104,12 @@ class AndroidKeyStoreSessionStorage(context: Context) : SessionStorage {
     val encoded = prefs.getString(KEY_ENCRYPTED_SESSION, null) ?: return fallback
     return try {
       val decrypted = decrypt(encoded)
-      val decoded = json.decodeFromString<SessionConfig>(decrypted)
+      val decoded = json.decodeFromString(SessionConfig.serializer(), decrypted)
       decoded.copy(
         gatewayUrl = decoded.gatewayUrl.ifBlank { BuildConfig.DEFAULT_GATEWAY_URL },
         deviceId = deviceId,
       )
     } catch (_: Exception) {
-      // Si la clave de AndroidKeyStore quedó invalidada o los bytes corruptos, limpiar para re-activar con seguridad.
       prefs.edit().remove(KEY_ENCRYPTED_SESSION).apply()
       fallback
     }
@@ -114,6 +131,7 @@ class AndroidKeyStoreSessionStorage(context: Context) : SessionStorage {
   override fun clearToken(): SessionConfig {
     val cleared = load().copy(token = "", planSnapshot = null)
     save(cleared)
+    clearHistory()
     return cleared
   }
 
@@ -125,7 +143,38 @@ class AndroidKeyStoreSessionStorage(context: Context) : SessionStorage {
         deviceId = deviceId,
       )
     save(clean)
+    clearHistory()
     return clean
+  }
+
+  override fun loadHistory(): List<ChatMessage> {
+    val encoded = prefs.getString(KEY_ENCRYPTED_HISTORY, null) ?: return emptyList()
+    return try {
+      val decrypted = decrypt(encoded)
+      json.decodeFromString(ListSerializer(ChatMessage.serializer()), decrypted)
+    } catch (_: Exception) {
+      prefs.edit().remove(KEY_ENCRYPTED_HISTORY).apply()
+      emptyList()
+    }
+  }
+
+  override fun saveHistory(messages: List<ChatMessage>) {
+    val capped = messages.takeLast(60)
+    if (capped.isEmpty()) {
+      clearHistory()
+      return
+    }
+    try {
+      val serialized = json.encodeToString(ListSerializer(ChatMessage.serializer()), capped)
+      val encrypted = encrypt(serialized)
+      prefs.edit().putString(KEY_ENCRYPTED_HISTORY, encrypted).apply()
+    } catch (_: Exception) {
+      // No bloquear conversación si el almacenamiento cifrado falla puntualmente.
+    }
+  }
+
+  override fun clearHistory() {
+    prefs.edit().remove(KEY_ENCRYPTED_HISTORY).apply()
   }
 
   private fun getOrCreateKey(): SecretKey {
@@ -177,6 +226,7 @@ class AndroidKeyStoreSessionStorage(context: Context) : SessionStorage {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val PREFS_NAME = "alpha_secure_vault"
     private const val KEY_ENCRYPTED_SESSION = "session_v1"
+    private const val KEY_ENCRYPTED_HISTORY = "history_v1"
     private const val KEY_DEVICE_ID = "device_id_v1"
   }
 }

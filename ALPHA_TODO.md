@@ -1,7 +1,7 @@
 # ALPHA GENESIS LAB — COSAS QUE HACER (ROADMAP Y PENDIENTES)
 
 > **Estado del E-commerce:** PAUSADO por decisión del fundador (su backlog específico permanece preservado en [PENDIENTES.md](./PENDIENTES.md)).  
-> **Última actualización:** 2026-12-23 (`v0.1.5`)
+> **Última actualización:** 2026-12-23 (`v0.1.6`)
 
 ---
 
@@ -102,7 +102,7 @@
 - [x] **Cifrado de Secretos en Reposo (`apps/desktop/main/secret-vault.js`):** cifrado con `electron.safeStorage` (Windows DPAPI) y migración atómica con saneamiento hacia el renderer.
 - [x] **Escape HTML / Anti-XSS, Hardening Electron y Anti-Prompt Injection:** saneamiento de Markdown/HTML en burbujas y PDFs, `ipc-security.js`, aislamiento en `bootWindow`/`renderWin`, host local fijado a `127.0.0.1` y etiquetado de contenido externo no confiable (`turnTaintRegistry`).
 - [x] **Cuota Persistente, Multi-Dispositivo por Plan, Modo Emergencia y Anti-Fuerza Bruta en `cloud/gateway/src/index.ts`:** límites de dispositivos vinculados en `shared/plans-config.ts` (`Seed`: 1, `Pulse`: 2, `Enterprise`: 5, `Core`: ilimitado), comprobación `X-Alpha-Device-Id`, cuotas diarias/semanales en Cloudflare KV (`ALPHA_TOKENS_KV`), bloqueo por intentos fallidos, revocación/desvinculación (`/v1/token/self-revoke`, `/v1/admin/tokens/unlink-device`) y `emergency-mode.ts` con congelación de herramientas.
-- [x] **Alpha Móvil Nativo en Android (`apps/mobile`, `v0.1.5`):** app Kotlin + Jetpack Compose con arranque holográfico Semilla de la Vida, activación obligatoria por token cifrada en `AndroidKeyStore`, dictado por voz, cámara/galería optimizada, diseño adaptable sin menús recargados, hoja única de privacidad de voz y Modo Emergencia móvil.
+- [x] **Alpha Móvil Nativo en Android (`apps/mobile`, `v0.1.6`):** entrada directa en `Modo Voz` con botón `Modo Chat` arriba junto al plan, orbe reactivo con interrupción (*barge-in*), bucle `Continuo`, streaming SSE frase a frase, servicio en segundo plano con controles `Pausar / Detener` + `MediaSession`, `AudioFocus` en llamadas reales, detección y llamada **Dual-SIM** bajo confirmación, *Share Sheet* de fotos/texto/PDFs, Voz HD en nube opcional, bloqueo biométrico por huella, mosaico rápido, historial cifrado en `AndroidKeyStore`, recordatorios locales y Modo Emergencia móvil.
 - [x] **Lista Blanca Estricta en `ShellExecutor`:** entorno mínimo sanitizado y validación de ejecutables con política `shell-policy.ts`.
 - [ ] **Modo Empresa sin Terminal + Audit Log inmutable y 100 % Local:** perfil corporativo con `shell_execute` desactivado salvo perfil IT, registro auditable inmutable y modo 100 % offline (Ollama + Whisper + síntesis local).
 

@@ -1,9 +1,10 @@
 package com.alphagenesis.mobile.network
 
+import android.util.Base64
 import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.CloudPlanSnapshot
 import com.alphagenesis.mobile.core.MessageRole
-import com.alphagenesis.mobile.core.PendingImageAttachment
+import com.alphagenesis.mobile.core.PendingAttachment
 import java.io.IOException
 import java.net.URI
 import java.util.concurrent.TimeUnit
@@ -39,6 +40,11 @@ data class GatewayChatReply(
   val remainingToday: Int?,
 )
 
+data class CloudTtsAudio(
+  val pcmBytes: ByteArray,
+  val sampleRateHz: Int,
+)
+
 data class SelfRevokeOutcome(
   val ok: Boolean,
   val revoked: Boolean,
@@ -66,8 +72,32 @@ interface GatewayService {
     systemPrompt: String,
     history: List<ChatMessage>,
     userText: String,
-    attachment: PendingImageAttachment?,
+    attachment: PendingAttachment?,
   ): Result<GatewayChatReply>
+
+  suspend fun streamChat(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    model: String,
+    systemPrompt: String,
+    history: List<ChatMessage>,
+    userText: String,
+    attachment: PendingAttachment?,
+    onPartialText: suspend (String) -> Unit,
+  ): Result<GatewayChatReply> =
+    sendChat(gatewayUrl, token, deviceId, model, systemPrompt, history, userText, attachment).also { res ->
+      res.getOrNull()?.let { onPartialText(it.text) }
+    }
+
+  suspend fun synthesizeCloudTts(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    text: String,
+    voiceName: String = "Aoede",
+  ): Result<CloudTtsAudio> =
+    Result.failure(UnsupportedOperationException("TTS nube no disponible"))
 
   suspend fun selfRevoke(
     gatewayUrl: String,
@@ -91,8 +121,8 @@ class AlphaGatewayClient(
   private val httpClient: OkHttpClient =
     OkHttpClient.Builder()
       .connectTimeout(15, TimeUnit.SECONDS)
-      .readTimeout(45, TimeUnit.SECONDS)
-      .writeTimeout(25, TimeUnit.SECONDS)
+      .readTimeout(60, TimeUnit.SECONDS)
+      .writeTimeout(30, TimeUnit.SECONDS)
       .build()
 ) : GatewayService {
   private val json = Json { ignoreUnknownKeys = true }
@@ -184,6 +214,80 @@ class AlphaGatewayClient(
       }
     }
 
+  private fun buildChatPayload(
+    systemPrompt: String,
+    history: List<ChatMessage>,
+    userText: String,
+    attachment: PendingAttachment?,
+  ): String {
+    val recentHistory =
+      history
+        .filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
+        .takeLast(14)
+
+    val contentsArray = buildJsonArray {
+      for (msg in recentHistory) {
+        add(
+          buildJsonObject {
+            put("role", JsonPrimitive(if (msg.role == MessageRole.ASSISTANT) "model" else "user"))
+            put(
+              "parts",
+              buildJsonArray { add(buildJsonObject { put("text", JsonPrimitive(msg.text)) }) },
+            )
+          }
+        )
+      }
+
+      val currentParts = buildJsonArray {
+        val defaultPrompt =
+          if (attachment?.isPdf == true) "Resume brevemente este documento PDF."
+          else "Analiza esta imagen brevemente."
+        val cleanUserText = userText.trim().ifBlank { defaultPrompt }
+        add(buildJsonObject { put("text", JsonPrimitive(cleanUserText)) })
+        if (attachment != null) {
+          add(
+            buildJsonObject {
+              put(
+                "inlineData",
+                buildJsonObject {
+                  put("mimeType", JsonPrimitive(attachment.mimeType))
+                  put("data", JsonPrimitive(attachment.base64Data))
+                },
+              )
+            }
+          )
+        }
+      }
+
+      add(
+        buildJsonObject {
+          put("role", JsonPrimitive("user"))
+          put("parts", currentParts)
+        }
+      )
+    }
+
+    return buildJsonObject {
+      put(
+        "systemInstruction",
+        buildJsonObject {
+          put(
+            "parts",
+            buildJsonArray { add(buildJsonObject { put("text", JsonPrimitive(systemPrompt)) }) },
+          )
+        },
+      )
+      put("contents", contentsArray)
+      put(
+        "generationConfig",
+        buildJsonObject {
+          put("temperature", JsonPrimitive(0.65))
+          put("maxOutputTokens", JsonPrimitive(1200))
+        },
+      )
+    }.toString()
+  }
+
   override suspend fun sendChat(
     gatewayUrl: String,
     token: String,
@@ -192,100 +296,201 @@ class AlphaGatewayClient(
     systemPrompt: String,
     history: List<ChatMessage>,
     userText: String,
-    attachment: PendingImageAttachment?,
+    attachment: PendingAttachment?,
   ): Result<GatewayChatReply> =
     withContext(Dispatchers.IO) {
       runCatching {
         val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
         val cleanModel = model.trim().ifBlank { "gemini-2.5-flash" }
-
-        val recentHistory =
-          history
-            .filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
-            .takeLast(14)
-
-        val contentsArray = buildJsonArray {
-          for (msg in recentHistory) {
-            add(
-              buildJsonObject {
-                put(
-                  "role",
-                  JsonPrimitive(if (msg.role == MessageRole.ASSISTANT) "model" else "user"),
-                )
-                put(
-                  "parts",
-                  buildJsonArray {
-                    add(buildJsonObject { put("text", JsonPrimitive(msg.text)) })
-                  },
-                )
-              }
-            )
-          }
-
-          val currentParts = buildJsonArray {
-            val cleanUserText = userText.trim().ifBlank { "Analiza esta imagen brevemente." }
-            add(buildJsonObject { put("text", JsonPrimitive(cleanUserText)) })
-            if (attachment != null) {
-              add(
-                buildJsonObject {
-                  put(
-                    "inlineData",
-                    buildJsonObject {
-                      put("mimeType", JsonPrimitive(attachment.mimeType))
-                      put("data", JsonPrimitive(attachment.base64Data))
-                    },
-                  )
-                }
-              )
-            }
-          }
-
-          add(
-            buildJsonObject {
-              put("role", JsonPrimitive("user"))
-              put("parts", currentParts)
-            }
-          )
-        }
-
-        val payload =
-          buildJsonObject {
-            put(
-              "systemInstruction",
-              buildJsonObject {
-                put(
-                  "parts",
-                  buildJsonArray {
-                    add(buildJsonObject { put("text", JsonPrimitive(systemPrompt)) })
-                  },
-                )
-              },
-            )
-            put("contents", contentsArray)
-            put(
-              "generationConfig",
-              buildJsonObject {
-                put("temperature", JsonPrimitive(0.65))
-                put("maxOutputTokens", JsonPrimitive(1024))
-              },
-            )
-          }
+        val payload = buildChatPayload(systemPrompt, history, userText, attachment)
 
         val request =
           Request.Builder()
             .url("$baseUrl/v1/gemini/$cleanModel:generateContent")
-            .post(payload.toString().toRequestBody(jsonMediaType))
+            .post(payload.toRequestBody(jsonMediaType))
             .addHeader("Authorization", "Bearer ${token.trim()}")
             .addHeader("X-Alpha-Device-Id", deviceId)
             .addHeader("X-Alpha-Platform", "android")
             .build()
 
         executeJson(request) { body, remainingHeader ->
-          val replyText = extractGeminiText(body)
           GatewayChatReply(
-            text = replyText,
+            text = extractGeminiText(body),
             remainingToday = remainingHeader?.toIntOrNull(),
           )
+        }
+      }
+    }
+
+  override suspend fun streamChat(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    model: String,
+    systemPrompt: String,
+    history: List<ChatMessage>,
+    userText: String,
+    attachment: PendingAttachment?,
+    onPartialText: suspend (String) -> Unit,
+  ): Result<GatewayChatReply> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        val cleanModel = model.trim().ifBlank { "gemini-2.5-flash" }
+        val payload = buildChatPayload(systemPrompt, history, userText, attachment)
+
+        val request =
+          Request.Builder()
+            .url("$baseUrl/v1/gemini/$cleanModel:streamGenerateContent?alt=sse")
+            .post(payload.toRequestBody(jsonMediaType))
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+
+        val response =
+          try {
+            httpClient.newCall(request).execute()
+          } catch (io: IOException) {
+            throw GatewayException(0, "NETWORK_ERROR", "Sin conexión con el servidor (${io.message ?: "red"}).")
+          }
+
+        response.use { res ->
+          if (!res.isSuccessful) {
+            val rawErr = res.body?.string().orEmpty()
+            val parsedErr =
+              try {
+                if (rawErr.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(rawErr).jsonObject
+              } catch (_: Exception) {
+                JsonObject(emptyMap())
+              }
+            val code = parsedErr["code"]?.jsonPrimitive?.contentOrNull
+            val errorMsg =
+              parsedErr["error"]?.jsonPrimitive?.contentOrNull
+                ?: parsedErr["message"]?.jsonPrimitive?.contentOrNull
+                ?: extractNestedErrorMessage(parsedErr)
+                ?: "Error del servidor (HTTP ${res.code})."
+            throw GatewayException(res.code, code, errorMsg, res.code == 401 || res.code == 403)
+          }
+
+          val remainingToday = res.header("X-Alpha-Remaining-Today")?.toIntOrNull()
+          val source = res.body?.byteStream()
+            ?: throw GatewayException(502, "EMPTY_RESPONSE", "Stream vacío del Gateway.")
+          val accumulated = StringBuilder()
+
+          source.bufferedReader(Charsets.UTF_8).use { reader ->
+            while (true) {
+              val rawLine = reader.readLine() ?: break
+              val trimmed = rawLine.trim()
+              if (trimmed.isEmpty()) continue
+              val jsonText =
+                if (trimmed.startsWith("data:")) trimmed.removePrefix("data:").trim()
+                else trimmed
+              if (jsonText == "[DONE]" || !jsonText.startsWith("{")) continue
+
+              val chunkObj =
+                try {
+                  json.parseToJsonElement(jsonText).jsonObject
+                } catch (_: Exception) {
+                  null
+                } ?: continue
+
+              val piece = extractOptionalGeminiText(chunkObj)
+              if (piece.isNotEmpty()) {
+                accumulated.append(piece)
+                onPartialText(accumulated.toString())
+              }
+            }
+          }
+
+          val finalText = accumulated.toString().trim()
+          if (finalText.isBlank()) {
+            throw GatewayException(502, "EMPTY_RESPONSE", "Alpha no devolvió texto en esta respuesta.")
+          }
+          GatewayChatReply(text = finalText, remainingToday = remainingToday)
+        }
+      }
+    }
+
+  override suspend fun synthesizeCloudTts(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    text: String,
+    voiceName: String,
+  ): Result<CloudTtsAudio> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        val cleanText = text.trim()
+        require(cleanText.isNotEmpty()) { "Texto vacío para voz HD" }
+
+        val payload =
+          buildJsonObject {
+            put(
+              "contents",
+              buildJsonArray {
+                add(
+                  buildJsonObject {
+                    put("parts", buildJsonArray { add(buildJsonObject { put("text", JsonPrimitive(cleanText)) }) })
+                  }
+                )
+              },
+            )
+            put(
+              "generationConfig",
+              buildJsonObject {
+                put("responseModalities", buildJsonArray { add(JsonPrimitive("AUDIO")) })
+                put(
+                  "speechConfig",
+                  buildJsonObject {
+                    put(
+                      "voiceConfig",
+                      buildJsonObject {
+                        put(
+                          "prebuiltVoiceConfig",
+                          buildJsonObject { put("voiceName", JsonPrimitive(voiceName.ifBlank { "Aoede" })) },
+                        )
+                      },
+                    )
+                  },
+                )
+              },
+            )
+          }
+
+        val request =
+          Request.Builder()
+            .url("$baseUrl/v1/gemini/gemini-2.5-flash-preview-tts:generateContent")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+
+        executeJson(request) { body, _ ->
+          val parts =
+            (body["candidates"] as? JsonArray)
+              ?.firstOrNull()
+              ?.jsonObject
+              ?.get("content")
+              ?.jsonObject
+              ?.get("parts")
+              ?.jsonArray
+              ?: JsonArray(emptyList())
+
+          val audioPart =
+            parts
+              .mapNotNull { it.jsonObject["inlineData"]?.jsonObject }
+              .firstOrNull { !it["data"]?.jsonPrimitive?.contentOrNull.isNullOrBlank() }
+              ?: throw GatewayException(502, "NO_AUDIO", "Voz HD no devolvió audio.")
+
+          val rawB64 = audioPart["data"]!!.jsonPrimitive.content
+          val mime = audioPart["mimeType"]?.jsonPrimitive?.contentOrNull ?: "audio/L16;rate=24000"
+          val rateMatch = Regex("""rate=(\d+)""").find(mime)
+          val sampleRate = rateMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 24000
+          val pcmBytes = Base64.decode(rawB64, Base64.DEFAULT)
+          CloudTtsAudio(pcmBytes = pcmBytes, sampleRateHz = sampleRate)
         }
       }
     }
@@ -428,15 +633,15 @@ class AlphaGatewayClient(
     )
   }
 
-  private fun extractGeminiText(obj: JsonObject): String {
+  private fun extractOptionalGeminiText(obj: JsonObject): String {
     val candidates = obj["candidates"] as? JsonArray ?: JsonArray(emptyList())
-    val first = candidates.firstOrNull()?.jsonObject
-    val parts = first?.get("content")?.jsonObject?.get("parts")?.jsonArray ?: JsonArray(emptyList())
-    val joined =
-      parts
-        .mapNotNull { part -> part.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-        .joinToString("\n")
-        .trim()
+    val first = candidates.firstOrNull()?.jsonObject ?: return ""
+    val parts = first["content"]?.jsonObject?.get("parts")?.jsonArray ?: JsonArray(emptyList())
+    return parts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }.joinToString("")
+  }
+
+  private fun extractGeminiText(obj: JsonObject): String {
+    val joined = extractOptionalGeminiText(obj).trim()
     if (joined.isNotBlank()) return joined
     throw GatewayException(502, "EMPTY_RESPONSE", "Alpha no devolvió texto en esta respuesta.")
   }

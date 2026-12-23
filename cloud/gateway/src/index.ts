@@ -1586,7 +1586,9 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       }
     }
 
-    const upstreamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${action}?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+    const altParam =
+      action === 'streamGenerateContent' && url.searchParams.get('alt') === 'sse' ? '&alt=sse' : '';
+    const upstreamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${action}?key=${encodeURIComponent(env.GEMINI_API_KEY)}${altParam}`;
 
     const upstream = await fetch(upstreamUrl, {
       method: 'POST',
