@@ -6,14 +6,27 @@ import com.alphagenesis.mobile.core.PendingAttachment
 import com.alphagenesis.mobile.core.SessionConfig
 import com.alphagenesis.mobile.core.VoicePreferences
 import com.alphagenesis.mobile.media.NoopVoiceController
+import com.alphagenesis.mobile.media.VoiceController
 import com.alphagenesis.mobile.network.GatewayChatReply
 import com.alphagenesis.mobile.network.GatewayException
 import com.alphagenesis.mobile.network.GatewayService
 import com.alphagenesis.mobile.network.SelfRevokeOutcome
 import com.alphagenesis.mobile.security.InMemorySessionStorage
+import com.alphagenesis.mobile.service.AlphaBackgroundBridge
+import com.alphagenesis.mobile.update.InstallLaunchOutcome
+import com.alphagenesis.mobile.update.ReleaseUpdateInfo
+import com.alphagenesis.mobile.update.UpdateCheckOutcome
+import com.alphagenesis.mobile.update.UpdateController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -180,6 +193,191 @@ class AlphaAppViewModelTest {
 
     assertTrue(fakeGateway.lastTelemetrySource == "android-crash-box")
     assertTrue(vm.uiState.value.hubBannerError?.contains("Test crash") == true)
+  }
+
+  @Test
+  fun backgroundLoopFiltersNoiseRearmsOnSilenceAndAnswersWakeWord() = runTest {
+    val active =
+      SessionConfig(
+        gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+        token = "ALPHA-BG-01",
+        username = "Alberto",
+        deviceId = "andr_bg",
+        planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse", maxDevices = 2),
+        voicePrefs = VoicePreferences(backgroundListeningConsent = true, wakeWordInBackground = true),
+      )
+    val fakeVoice = FakeControllableVoiceController()
+    AlphaBackgroundBridge.setRunning(running = true, paused = false)
+    val vm =
+      AlphaAppViewModel(
+        storage = InMemorySessionStorage(active),
+        gateway = FakeGatewayService(),
+        voice = fakeVoice,
+        splashDelayMs = 0L,
+      )
+    advanceUntilIdle()
+
+    vm.setAppRuntimeState(inForeground = true, micGranted = true)
+    vm.setAppRuntimeState(inForeground = false, micGranted = true)
+    advanceTimeBy(400L)
+    advanceUntilIdle()
+    assertEquals(1, fakeVoice.startListeningCalls)
+
+    // Silencio normal -> NO muestra banner de error y vuelve a armarse en 2o plano
+    fakeVoice.triggerSilenceTimeout()
+    assertEquals(null, vm.uiState.value.hubBannerError)
+    advanceTimeBy(750L)
+    advanceUntilIdle()
+    assertEquals(2, fakeVoice.startListeningCalls)
+
+    // Frase de fondo sin decir "Alpha" -> ignorada sin llamar al Gateway, re-armando micro
+    fakeVoice.triggerResult("hola buenas tardes qué calor hace hoy")
+    assertTrue(vm.uiState.value.messages.isEmpty())
+    advanceTimeBy(400L)
+    advanceUntilIdle()
+    assertEquals(3, fakeVoice.startListeningCalls)
+
+    // Con palabra "Alpha" + orden -> limpia prefijo y responde en voz
+    fakeVoice.triggerResult("Oye Alpha dime el resumen de hoy")
+    advanceUntilIdle()
+    assertEquals(2, vm.uiState.value.messages.size)
+    assertEquals("dime el resumen de hoy", vm.uiState.value.messages.first().text)
+    assertTrue(fakeVoice.spokenTexts.isNotEmpty())
+  }
+
+  @Test
+  fun updaterDetectsAvailableVersionAndKeepsSessionOnInstall() = runTest {
+    val active =
+      SessionConfig(
+        gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+        token = "ALPHA-UPD-01",
+        username = "Marta",
+        deviceId = "andr_upd",
+        planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse", maxDevices = 2),
+      )
+    val fakeUpdater =
+      FakeUpdateController(
+        available =
+          ReleaseUpdateInfo(
+            versionName = "0.1.9",
+            releaseTag = "v0.1.9",
+            downloadUrl = "https://github.com/alphaddiction/alphagenesis/releases/download/v0.1.9/Alpha-Mobile-0.1.9.apk",
+            assetName = "Alpha-Mobile-0.1.9.apk",
+            sizeBytes = 21_500_000L,
+          ),
+      )
+    val vm =
+      AlphaAppViewModel(
+        storage = InMemorySessionStorage(active),
+        gateway = FakeGatewayService(),
+        voice = NoopVoiceController(),
+        updater = fakeUpdater,
+        appVersion = "0.1.8",
+        splashDelayMs = 0L,
+      )
+    advanceUntilIdle()
+
+    assertEquals("0.1.9", vm.uiState.value.availableUpdate?.versionName)
+    vm.installAvailableUpdate()
+    advanceUntilIdle()
+    assertTrue(fakeUpdater.installCalled)
+    assertEquals(AlphaRoute.HUB, vm.uiState.value.route)
+  }
+
+  private class FakeControllableVoiceController : VoiceController {
+    private val _speaking = MutableStateFlow<String?>(null)
+    private val _listening = MutableStateFlow(false)
+    private val _paused = MutableStateFlow(false)
+    private val _notice = MutableStateFlow<String?>(null)
+    private val _completed = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+
+    override val speakingMessageId: StateFlow<String?> = _speaking.asStateFlow()
+    override val isListening: StateFlow<Boolean> = _listening.asStateFlow()
+    override val pausedByExternalCall: StateFlow<Boolean> = _paused.asStateFlow()
+    override val voiceNotice: StateFlow<String?> = _notice.asStateFlow()
+    override val speechTurnCompleted: SharedFlow<Unit> = _completed.asSharedFlow()
+
+    var startListeningCalls = 0
+    val spokenTexts = mutableListOf<String>()
+    private var lastOnResult: ((String) -> Unit)? = null
+    private var lastOnSilence: (() -> Unit)? = null
+
+    override fun speak(messageId: String, rawText: String, prefs: VoicePreferences, flush: Boolean) {
+      spokenTexts.add(rawText)
+      _speaking.value = messageId
+      _speaking.value = null
+      _completed.tryEmit(Unit)
+    }
+
+    override fun enqueueStreamChunk(messageId: String, chunkText: String, prefs: VoicePreferences) {
+      spokenTexts.add(chunkText)
+      _speaking.value = messageId
+      _speaking.value = null
+    }
+
+    override fun speakCloudPcm(messageId: String, pcmBytes: ByteArray, sampleRateHz: Int) {
+      _completed.tryEmit(Unit)
+    }
+
+    override fun stopSpeaking() {
+      _speaking.value = null
+    }
+
+    override fun startListening(
+      onResult: (String) -> Unit,
+      onError: (String) -> Unit,
+      onSilenceTimeout: () -> Unit,
+    ) {
+      startListeningCalls += 1
+      _listening.value = true
+      lastOnResult = onResult
+      lastOnSilence = onSilenceTimeout
+    }
+
+    fun triggerResult(text: String) {
+      _listening.value = false
+      lastOnResult?.invoke(text)
+    }
+
+    fun triggerSilenceTimeout() {
+      _listening.value = false
+      lastOnSilence?.invoke()
+    }
+
+    override fun stopListening() {
+      _listening.value = false
+    }
+
+    override fun clearExternalPause() {
+      _paused.value = false
+    }
+
+    override fun clearNotice() {
+      _notice.value = null
+    }
+
+    override fun release() {}
+  }
+
+  private class FakeUpdateController(
+    private val available: ReleaseUpdateInfo?,
+  ) : UpdateController {
+    var installCalled = false
+
+    override suspend fun checkLatest(currentVersion: String): Result<UpdateCheckOutcome> =
+      Result.success(
+        if (available != null) UpdateCheckOutcome.Available(available)
+        else UpdateCheckOutcome.UpToDate(currentVersion, "v$currentVersion"),
+      )
+
+    override suspend fun downloadAndInstall(
+      info: ReleaseUpdateInfo,
+      onProgress: (Int) -> Unit,
+    ): Result<InstallLaunchOutcome> {
+      installCalled = true
+      onProgress(100)
+      return Result.success(InstallLaunchOutcome.InstallerOpened)
+    }
   }
 
   private class FakeGatewayService(

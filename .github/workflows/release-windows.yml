@@ -69,17 +69,46 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
 
+      - name: Decode Android Release Keystore (if configured)
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "${RUNNER_TEMP}/alpha-release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Test & Assemble Android APK
         working-directory: apps/mobile
+        env:
+          ALPHA_KEYSTORE_PATH: ${{ steps.signing.outputs.signed == 'true' && format('{0}/alpha-release.jks', runner.temp) || '' }}
+          ALPHA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ALPHA_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ALPHA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            ./gradlew --no-daemon testDebugUnitTest assembleRelease
+          else
+            ./gradlew --no-daemon testDebugUnitTest assembleDebug
+          fi
 
       - name: Stage Versioned Android APK
         run: |
           VERSION=$(node -p "require('./package.json').version")
           mkdir -p release-android
-          cp apps/mobile/app/build/outputs/apk/debug/app-debug.apk "release-android/Alpha-Mobile-${VERSION}.apk"
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            cp apps/mobile/app/build/outputs/apk/release/app-release.apk "release-android/Alpha-Mobile-${VERSION}.apk"
+          else
+            cp apps/mobile/app/build/outputs/apk/debug/app-debug.apk "release-android/Alpha-Mobile-${VERSION}.apk"
+          fi
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4

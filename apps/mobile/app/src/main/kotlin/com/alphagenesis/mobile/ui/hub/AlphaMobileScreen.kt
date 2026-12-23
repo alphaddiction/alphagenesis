@@ -54,9 +54,11 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -202,6 +204,9 @@ fun AlphaMobileScreen(
   onToggleBackgroundConsent: (Boolean) -> Unit,
   onToggleCallsConsent: (Boolean) -> Unit,
   onSetTelemetryEnabled: (Boolean) -> Unit,
+  onCheckAppUpdate: () -> Unit,
+  onInstallAppUpdate: () -> Unit,
+  onDismissUpdateBanner: () -> Unit,
   onClearChat: () -> Unit,
   onUnlinkDeviceOnly: () -> Unit,
   onEmergencyRevokeToken: () -> Unit,
@@ -279,6 +284,60 @@ fun AlphaMobileScreen(
               tint = TextSecondary,
               modifier = Modifier.size(16.dp),
             )
+          }
+        }
+      }
+
+      if (uiState.availableUpdate != null) {
+        val upd = uiState.availableUpdate
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .widthIn(max = 720.dp)
+              .padding(horizontal = horizontalPad, vertical = 4.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(AlphaIndigo.copy(alpha = 0.16f))
+              .border(1.dp, AlphaCyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.SystemUpdateAlt,
+            contentDescription = null,
+            tint = AlphaCyan,
+            modifier = Modifier.size(18.dp),
+          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Nueva versión Alpha v${upd.versionName}",
+              color = TextPrimary,
+              fontSize = 12.5.sp,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+              text =
+                if (uiState.updateDownloadProgress != null) "Descargando (${uiState.updateDownloadProgress}%)..."
+                else "Actualiza manteniendo tu sesión e historial.",
+              color = TextSecondary,
+              fontSize = 11.sp,
+            )
+          }
+          Button(
+            onClick = onInstallAppUpdate,
+            enabled = !uiState.updateBusy,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AlphaIndigo),
+          ) {
+            if (uiState.updateBusy) {
+              CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = TextPrimary)
+            } else {
+              Text("Instalar", color = TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            }
+          }
+          IconButton(onClick = onDismissUpdateBanner, modifier = Modifier.size(26.dp)) {
+            Icon(Icons.Rounded.Close, contentDescription = "Ocultar aviso", tint = TextMuted, modifier = Modifier.size(15.dp))
           }
         }
       }
@@ -372,6 +431,11 @@ fun AlphaMobileScreen(
     if (uiState.showControlSheet) {
       ControlSheet(
         session = uiState.session,
+        currentAppVersion = uiState.currentAppVersion,
+        availableUpdate = uiState.availableUpdate,
+        updateBusy = uiState.updateBusy,
+        updateDownloadProgress = uiState.updateDownloadProgress,
+        updateStatusMessage = uiState.updateStatusMessage,
         emergencyBusy = uiState.emergencyBusy,
         biometricHardwareAvailable = biometricHardwareAvailable,
         onDismiss = onDismissControls,
@@ -380,6 +444,8 @@ fun AlphaMobileScreen(
         onToggleBackgroundConsent = onToggleBackgroundConsent,
         onToggleCallsConsent = onToggleCallsConsent,
         onSetTelemetryEnabled = onSetTelemetryEnabled,
+        onCheckAppUpdate = onCheckAppUpdate,
+        onInstallAppUpdate = onInstallAppUpdate,
         onClearChat = onClearChat,
         onUnlinkDeviceOnly = onUnlinkDeviceOnly,
         onEmergencyRevokeToken = onEmergencyRevokeToken,
@@ -604,6 +670,19 @@ private fun VoiceModeStage(
         letterSpacing = 1.2.sp,
         textAlign = TextAlign.Center,
       )
+
+      if (uiState.session.voicePrefs.backgroundListeningConsent) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+          text =
+            if (uiState.session.voicePrefs.wakeWordInBackground) "2º plano activo · Di \"Alpha...\" cuando quieras"
+            else "2º plano abierto · Micrófono siempre atento",
+          color = AlphaEmerald,
+          fontFamily = FontFamily.Monospace,
+          fontSize = 10.5.sp,
+          textAlign = TextAlign.Center,
+        )
+      }
 
       if (uiState.session.voicePrefs.showLiveSubtitles && uiState.liveSubtitleText.isNotBlank()) {
         Spacer(modifier = Modifier.height(10.dp))

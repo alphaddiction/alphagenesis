@@ -11,8 +11,8 @@ android {
     applicationId = "com.alphagenesis.mobile"
     minSdk = 26
     targetSdk = 36
-    versionCode = 4
-    versionName = "0.1.7"
+    versionCode = 5
+    versionName = "0.1.8"
     buildConfigField(
       "String",
       "DEFAULT_GATEWAY_URL",
@@ -20,8 +20,35 @@ android {
     )
   }
 
+  val keystorePath = System.getenv("ALPHA_KEYSTORE_PATH")
+  val keystorePassword = System.getenv("ALPHA_KEYSTORE_PASSWORD")
+  val keystoreAlias = System.getenv("ALPHA_KEY_ALIAS")
+  val keyPasswordValue = System.getenv("ALPHA_KEY_PASSWORD")
+  val hasReleaseSigning =
+    !keystorePath.isNullOrBlank() &&
+      !keystorePassword.isNullOrBlank() &&
+      !keystoreAlias.isNullOrBlank() &&
+      !keyPasswordValue.isNullOrBlank() &&
+      file(keystorePath).exists()
+
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = file(keystorePath!!)
+        storePassword = keystorePassword
+        keyAlias = keystoreAlias
+        keyPassword = keyPasswordValue
+        enableV1Signing = true
+        enableV2Signing = true
+      }
+    }
+  }
+
   buildTypes {
     release {
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }

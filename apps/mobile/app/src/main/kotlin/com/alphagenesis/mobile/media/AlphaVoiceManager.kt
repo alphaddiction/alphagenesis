@@ -44,7 +44,11 @@ interface VoiceController {
   fun enqueueStreamChunk(messageId: String, chunkText: String, prefs: VoicePreferences)
   fun speakCloudPcm(messageId: String, pcmBytes: ByteArray, sampleRateHz: Int)
   fun stopSpeaking()
-  fun startListening(onResult: (String) -> Unit, onError: (String) -> Unit)
+  fun startListening(
+    onResult: (String) -> Unit,
+    onError: (String) -> Unit,
+    onSilenceTimeout: () -> Unit = {},
+  )
   fun stopListening()
   fun clearExternalPause()
   fun clearNotice()
@@ -84,7 +88,11 @@ class NoopVoiceController : VoiceController {
     _speaking.value = null
   }
 
-  override fun startListening(onResult: (String) -> Unit, onError: (String) -> Unit) {
+  override fun startListening(
+    onResult: (String) -> Unit,
+    onError: (String) -> Unit,
+    onSilenceTimeout: () -> Unit,
+  ) {
     _listening.value = true
   }
 
@@ -129,17 +137,23 @@ class AndroidVoiceController(context: Context) : VoiceController {
   private var activeQueuedCount = 0
   private var tts: TextToSpeech? = null
   private var recognizer: SpeechRecognizer? = null
+  private var listeningGeneration = 0L
+  private var pendingListenRunnable: Runnable? = null
   private var activePcmJob: Job? = null
   private var activeTrack: AudioTrack? = null
   private val pcmStopFlag = AtomicBoolean(false)
 
   private val focusListener =
     AudioManager.OnAudioFocusChangeListener { change ->
-      if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-        // Llamada telefónica / WhatsApp entrante o audio exclusivo: Alpha se silencia al instante.
+      val currentAudioMode = runCatching { audioManager?.mode }.getOrNull() ?: AudioManager.MODE_NORMAL
+      if (classifyAudioFocusLossAsCall(currentAudioMode, change)) {
+        // Llamada telefónica o VoIP real (WhatsApp/Telegram): Alpha se pausa al instante.
         _pausedByExternalCall.value = true
         stopSpeakingInternal(emitTurnComplete = false)
         stopListening()
+      } else if (change == AudioManager.AUDIOFOCUS_LOSS && _speakingMessageId.value != null) {
+        // Otra app de multimedia pidió audio permanente: callamos la locución sin marcar llamada falsa.
+        stopSpeakingInternal(emitTurnComplete = false)
       } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
         _pausedByExternalCall.value = false
       }
@@ -346,101 +360,233 @@ class AndroidVoiceController(context: Context) : VoiceController {
     }
   }
 
-  override fun startListening(onResult: (String) -> Unit, onError: (String) -> Unit) {
+  override fun startListening(
+    onResult: (String) -> Unit,
+    onError: (String) -> Unit,
+    onSilenceTimeout: () -> Unit,
+  ) {
     mainHandler.post {
-      val available = runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }.getOrDefault(false)
-      if (!available) {
-        _isListening.value = false
-        onError("Este móvil no tiene activo el servicio de dictado de Google.")
-        return@post
-      }
+      pendingListenRunnable?.let { mainHandler.removeCallbacks(it) }
+      pendingListenRunnable = null
+      val generation = ++listeningGeneration
 
       _pausedByExternalCall.value = false
       stopSpeakingInternal(emitTurnComplete = false)
-      requestAudioFocusSafe()
-      runCatching { recognizer?.destroy() }
-      val activeRecognizer =
-        runCatching { SpeechRecognizer.createSpeechRecognizer(appContext) }
-          .onFailure {
-            _isListening.value = false
-            abandonAudioFocusSafe()
-            onError("No se pudo iniciar el micrófono de dictado.")
-          }
-          .getOrNull() ?: return@post
-      recognizer = activeRecognizer
 
-      activeRecognizer.setRecognitionListener(
-        object : RecognitionListener {
-          override fun onReadyForSpeech(params: Bundle?) {
-            _isListening.value = true
-          }
-
-          override fun onBeginningOfSpeech() {}
-
-          override fun onRmsChanged(rmsdB: Float) {}
-
-          override fun onBufferReceived(buffer: ByteArray?) {}
-
-          override fun onEndOfSpeech() {
-            _isListening.value = false
-          }
-
-          override fun onError(error: Int) {
-            _isListening.value = false
-            abandonAudioFocusSafe()
-            val friendly =
-              when (error) {
-                SpeechRecognizer.ERROR_AUDIO -> "No se pudo acceder al micrófono."
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Falta permiso de micrófono."
-                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                  "No se detectó voz clara. Pulsa el orbe para hablar."
-                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                  "El reconocimiento de voz necesita conexión."
-                else -> "Error de micrófono ($error)."
-              }
-            onError(friendly)
-          }
-
-          override fun onResults(results: Bundle?) {
-            _isListening.value = false
-            abandonAudioFocusSafe()
-            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            val best = matches?.firstOrNull()?.trim().orEmpty()
-            if (best.isNotBlank()) {
-              onResult(best)
-            } else {
-              onError("No se entendió el dictado.")
-            }
-          }
-
-          override fun onPartialResults(partialResults: Bundle?) {}
-
-          override fun onEvent(eventType: Int, params: Bundle?) {}
-        }
+      startRecognizerAttempt(
+        generation = generation,
+        retryAttempt = 0,
+        languageTag = "es-ES",
+        onResult = onResult,
+        onError = onError,
+        onSilenceTimeout = onSilenceTimeout,
       )
+    }
+  }
 
-      val intent =
-        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-          putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-          putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-ES")
-          putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-          putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+  private fun startRecognizerAttempt(
+    generation: Long,
+    retryAttempt: Int,
+    languageTag: String,
+    onResult: (String) -> Unit,
+    onError: (String) -> Unit,
+    onSilenceTimeout: () -> Unit,
+  ) {
+    if (generation != listeningGeneration) return
+
+    val serviceAvailable =
+      runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }.getOrDefault(false)
+
+    val existing = recognizer
+    if (existing != null) {
+      runCatching { existing.cancel() }
+    }
+
+    val activeRecognizer =
+      existing ?: runCatching { SpeechRecognizer.createSpeechRecognizer(appContext) }.getOrNull()
+
+    if (activeRecognizer == null) {
+      _isListening.value = false
+      onError(
+        if (!serviceAvailable) {
+          "Este móvil no tiene activo el servicio de dictado de Google."
+        } else {
+          "No se pudo iniciar el micrófono de dictado."
+        },
+      )
+      return
+    }
+    recognizer = activeRecognizer
+
+    activeRecognizer.setRecognitionListener(
+      object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {
+          if (generation != listeningGeneration) return
+          _isListening.value = true
         }
-      _isListening.value = true
-      runCatching { activeRecognizer.startListening(intent) }
-        .onFailure {
+
+        override fun onBeginningOfSpeech() {}
+
+        override fun onRmsChanged(rmsdB: Float) {}
+
+        override fun onBufferReceived(buffer: ByteArray?) {}
+
+        override fun onEndOfSpeech() {
+          if (generation != listeningGeneration) return
           _isListening.value = false
-          abandonAudioFocusSafe()
+        }
+
+        override fun onError(error: Int) {
+          if (generation != listeningGeneration) return
+          _isListening.value = false
+
+          if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+            onSilenceTimeout()
+            return
+          }
+
+          if (
+            retryAttempt == 0 &&
+              (error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
+                error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED)
+          ) {
+            scheduleRetry(
+              generation = generation,
+              retryAttempt = 1,
+              delayMs = 150L,
+              languageTag = Locale.getDefault().toLanguageTag().ifBlank { "es-ES" },
+              destroyFirst = false,
+              onResult = onResult,
+              onError = onError,
+              onSilenceTimeout = onSilenceTimeout,
+            )
+            return
+          }
+
+          val isRecoverableBinderError =
+            error == SpeechRecognizer.ERROR_CLIENT ||
+              error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED ||
+              error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+              error == SpeechRecognizer.ERROR_AUDIO
+
+          if (isRecoverableBinderError && retryAttempt < 1) {
+            scheduleRetry(
+              generation = generation,
+              retryAttempt = retryAttempt + 1,
+              delayMs = 320L,
+              languageTag = languageTag,
+              destroyFirst = true,
+              onResult = onResult,
+              onError = onError,
+              onSilenceTimeout = onSilenceTimeout,
+            )
+            return
+          }
+
+          if (isRecoverableBinderError) {
+            runCatching { recognizer?.destroy() }
+            recognizer = null
+          }
+
+          val friendly =
+            when (error) {
+              SpeechRecognizer.ERROR_AUDIO -> "No se pudo acceder al micrófono."
+              SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Falta permiso de micrófono."
+              SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                "El reconocimiento de voz necesita conexión."
+              SpeechRecognizer.ERROR_CLIENT, 11 ->
+                "El servicio de voz del teléfono tardó en responder ($error). Toca el orbe de nuevo."
+              else -> "Error de micrófono ($error)."
+            }
+          onError(friendly)
+        }
+
+        override fun onResults(results: Bundle?) {
+          if (generation != listeningGeneration) return
+          _isListening.value = false
+          val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+          val best = matches?.firstOrNull()?.trim().orEmpty()
+          if (best.isNotBlank()) {
+            onResult(best)
+          } else {
+            onSilenceTimeout()
+          }
+        }
+
+        override fun onPartialResults(partialResults: Bundle?) {}
+
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+      },
+    )
+
+    val intent =
+      Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+        putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+      }
+    _isListening.value = true
+    runCatching { activeRecognizer.startListening(intent) }
+      .onFailure {
+        if (generation != listeningGeneration) return@onFailure
+        _isListening.value = false
+        if (retryAttempt < 1) {
+          scheduleRetry(
+            generation = generation,
+            retryAttempt = retryAttempt + 1,
+            delayMs = 320L,
+            languageTag = languageTag,
+            destroyFirst = true,
+            onResult = onResult,
+            onError = onError,
+            onSilenceTimeout = onSilenceTimeout,
+          )
+        } else {
           onError("No se pudo abrir el reconocimiento de voz en este momento.")
         }
+      }
+  }
+
+  private fun scheduleRetry(
+    generation: Long,
+    retryAttempt: Int,
+    delayMs: Long,
+    languageTag: String,
+    destroyFirst: Boolean,
+    onResult: (String) -> Unit,
+    onError: (String) -> Unit,
+    onSilenceTimeout: () -> Unit,
+  ) {
+    if (destroyFirst) {
+      runCatching { recognizer?.destroy() }
+      recognizer = null
     }
+    pendingListenRunnable?.let { mainHandler.removeCallbacks(it) }
+    val runnable =
+      Runnable {
+        pendingListenRunnable = null
+        startRecognizerAttempt(
+          generation = generation,
+          retryAttempt = retryAttempt,
+          languageTag = languageTag,
+          onResult = onResult,
+          onError = onError,
+          onSilenceTimeout = onSilenceTimeout,
+        )
+      }
+    pendingListenRunnable = runnable
+    mainHandler.postDelayed(runnable, delayMs)
   }
 
   override fun stopListening() {
     mainHandler.post {
+      listeningGeneration += 1
+      pendingListenRunnable?.let { mainHandler.removeCallbacks(it) }
+      pendingListenRunnable = null
       _isListening.value = false
-      recognizer?.stopListening()
-      abandonAudioFocusSafe()
+      runCatching { recognizer?.cancel() }
     }
   }
 
@@ -468,8 +614,21 @@ class AndroidVoiceController(context: Context) : VoiceController {
     tts = null
     audioScope.cancel()
     mainHandler.post {
+      listeningGeneration += 1
+      pendingListenRunnable?.let { mainHandler.removeCallbacks(it) }
+      pendingListenRunnable = null
       recognizer?.destroy()
       recognizer = null
     }
   }
+}
+
+internal fun classifyAudioFocusLossAsCall(audioMode: Int, focusChange: Int): Boolean {
+  val isFocusLost =
+    focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+      focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+  if (!isFocusLost) return false
+  return audioMode == AudioManager.MODE_IN_CALL ||
+    audioMode == AudioManager.MODE_RINGTONE ||
+    audioMode == AudioManager.MODE_IN_COMMUNICATION
 }

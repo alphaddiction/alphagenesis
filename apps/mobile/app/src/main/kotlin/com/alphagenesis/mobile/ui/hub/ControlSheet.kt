@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -28,6 +29,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -53,6 +55,7 @@ import com.alphagenesis.mobile.core.SessionConfig
 import com.alphagenesis.mobile.core.VoicePreferences
 import com.alphagenesis.mobile.ui.theme.AlphaCoral
 import com.alphagenesis.mobile.ui.theme.AlphaCoralContainer
+import com.alphagenesis.mobile.ui.theme.AlphaCyan
 import com.alphagenesis.mobile.ui.theme.AlphaIndigo
 import com.alphagenesis.mobile.ui.theme.AlphaPurpleSoft
 import com.alphagenesis.mobile.ui.theme.AlphaViolet
@@ -63,11 +66,17 @@ import com.alphagenesis.mobile.ui.theme.ObsidianSurface
 import com.alphagenesis.mobile.ui.theme.TextMuted
 import com.alphagenesis.mobile.ui.theme.TextPrimary
 import com.alphagenesis.mobile.ui.theme.TextSecondary
+import com.alphagenesis.mobile.update.ReleaseUpdateInfo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ControlSheet(
   session: SessionConfig,
+  currentAppVersion: String,
+  availableUpdate: ReleaseUpdateInfo?,
+  updateBusy: Boolean,
+  updateDownloadProgress: Int?,
+  updateStatusMessage: String?,
   emergencyBusy: Boolean,
   biometricHardwareAvailable: Boolean,
   onDismiss: () -> Unit,
@@ -76,6 +85,8 @@ fun ControlSheet(
   onToggleBackgroundConsent: (Boolean) -> Unit,
   onToggleCallsConsent: (Boolean) -> Unit,
   onSetTelemetryEnabled: (Boolean) -> Unit,
+  onCheckAppUpdate: () -> Unit,
+  onInstallAppUpdate: () -> Unit,
   onClearChat: () -> Unit,
   onUnlinkDeviceOnly: () -> Unit,
   onEmergencyRevokeToken: () -> Unit,
@@ -287,10 +298,20 @@ fun ControlSheet(
       SheetSectionCard(title = "MÓVIL, DUAL-SIM Y PRIVACIDAD") {
         SheetToggleRow(
           title = "Escucha en segundo plano",
-          subtitle = "Mantiene controles en notificación (Pausar / Detener) y botón de auriculares",
+          subtitle = "Sigue escuchando aunque salgas al menú del móvil (pausable desde la notificación)",
           checked = session.voicePrefs.backgroundListeningConsent,
           onCheckedChange = onToggleBackgroundConsent,
         )
+        if (session.voicePrefs.backgroundListeningConsent) {
+          SheetToggleRow(
+            title = "Responder solo al decir \"Alpha\"",
+            subtitle = "Recomendado para evitar envíos accidentales cuando Alpha está minimizada",
+            checked = session.voicePrefs.wakeWordInBackground,
+            onCheckedChange = { checked ->
+              onUpdateVoicePrefs { it.copy(wakeWordInBackground = checked) }
+            },
+          )
+        }
         SheetToggleRow(
           title = "Llamadas y detección Dual-SIM",
           subtitle = "Busca contactos, detecta SIM guardada o elegida por voz y confirma antes de marcar",
@@ -339,7 +360,76 @@ fun ControlSheet(
         }
       }
 
-      // 4. Modo Emergencia (Kill-Switch Móvil)
+      // 4. Actualizaciones de la App (Auto-Updater)
+      SheetSectionCard(title = "ACTUALIZACIONES DE LA APP") {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Versión instalada: v$currentAppVersion",
+              color = TextPrimary,
+              fontSize = 13.5.sp,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+              text = updateStatusMessage ?: "Se instala sobre tu versión actual sin borrar tus datos.",
+              color = TextMuted,
+              fontSize = 11.5.sp,
+            )
+          }
+          Icon(
+            imageVector = Icons.Rounded.SystemUpdateAlt,
+            contentDescription = null,
+            tint = AlphaCyan,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+
+        if (updateDownloadProgress != null) {
+          LinearProgressIndicator(
+            progress = { (updateDownloadProgress.coerceIn(0, 100) / 100f) },
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)),
+            color = AlphaCyan,
+            trackColor = ObsidianElevated,
+          )
+        }
+
+        if (availableUpdate != null) {
+          Button(
+            onClick = onInstallAppUpdate,
+            enabled = !updateBusy,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AlphaIndigo),
+          ) {
+            if (updateBusy) {
+              CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = TextPrimary)
+            } else {
+              Text(
+                text = "Descargar e instalar v${availableUpdate.versionName}",
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.5.sp,
+              )
+            }
+          }
+        }
+
+        OutlinedButton(
+          onClick = onCheckAppUpdate,
+          enabled = !updateBusy,
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(12.dp),
+          border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder),
+        ) {
+          Text("Buscar actualización", color = TextSecondary, fontSize = 13.sp)
+        }
+      }
+
+      // 5. Modo Emergencia (Kill-Switch Móvil)
       Column(
         modifier =
           Modifier.fillMaxWidth()

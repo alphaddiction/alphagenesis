@@ -27,6 +27,7 @@ data class VoicePreferences(
   val showLiveSubtitles: Boolean = true,
   val continuousLoop: Boolean = true,
   val backgroundListeningConsent: Boolean = false,
+  val wakeWordInBackground: Boolean = true,
   val preferSpeakerphone: Boolean = true,
   val saveHistoryLocally: Boolean = true,
   val biometricLockEnabled: Boolean = false,

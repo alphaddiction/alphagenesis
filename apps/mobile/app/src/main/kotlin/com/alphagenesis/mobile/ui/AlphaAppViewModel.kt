@@ -16,6 +16,8 @@ import com.alphagenesis.mobile.core.SessionConfig
 import com.alphagenesis.mobile.core.SpeechSanitizer
 import com.alphagenesis.mobile.core.VoicePreferences
 import com.alphagenesis.mobile.core.VoiceStageState
+import com.alphagenesis.mobile.core.WakeWordHelper
+import com.alphagenesis.mobile.core.WakeWordMatch
 import com.alphagenesis.mobile.media.NoopVoiceController
 import com.alphagenesis.mobile.media.VoiceController
 import com.alphagenesis.mobile.network.GatewayException
@@ -23,10 +25,16 @@ import com.alphagenesis.mobile.network.GatewayService
 import com.alphagenesis.mobile.security.SessionStorage
 import com.alphagenesis.mobile.service.AlphaBackgroundBridge
 import com.alphagenesis.mobile.service.BackgroundServiceCommand
+import com.alphagenesis.mobile.update.InstallLaunchOutcome
+import com.alphagenesis.mobile.update.NoopUpdateController
+import com.alphagenesis.mobile.update.ReleaseUpdateInfo
+import com.alphagenesis.mobile.update.UpdateCheckOutcome
+import com.alphagenesis.mobile.update.UpdateController
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,21 +81,33 @@ data class AlphaUiState(
   val showControlSheet: Boolean = false,
   val emergencyBusy: Boolean = false,
   val biometricError: String? = null,
+  val currentAppVersion: String = "0.1.8",
+  val availableUpdate: ReleaseUpdateInfo? = null,
+  val updateBusy: Boolean = false,
+  val updateDownloadProgress: Int? = null,
+  val updateStatusMessage: String? = null,
 )
 
 class AlphaAppViewModel(
   private val storage: SessionStorage,
   private val gateway: GatewayService,
   private val voice: VoiceController = NoopVoiceController(),
+  private val updater: UpdateController = NoopUpdateController(),
   private val deviceModelLabel: String = "Android Mobile",
-  private val appVersion: String = "0.1.6",
+  private val appVersion: String = "0.1.8",
   private val splashDelayMs: Long = 1200L,
   private val startVoiceImmediately: Boolean = false,
 ) : ViewModel() {
 
   private val initialSession = storage.load()
 
-  private val _uiState = MutableStateFlow(AlphaUiState(session = initialSession))
+  private val _uiState =
+    MutableStateFlow(
+      AlphaUiState(
+        session = initialSession,
+        currentAppVersion = appVersion,
+      ),
+    )
   val uiState: StateFlow<AlphaUiState> = _uiState.asStateFlow()
 
   private val _effects = MutableSharedFlow<MobileUiEffect>(extraBufferCapacity = 16)
@@ -100,30 +120,97 @@ class AlphaAppViewModel(
   private var autoListenPending = false
   private var continuousPausedByUser = false
   private var pendingShareVoiceStart = false
+  private var isAppInForeground = true
+  private var hasMicPermission = false
+  private var awaitingWakeFollowUp = false
+  private var foregroundSilenceRetries = 0
+  private var backgroundConsecutiveErrors = 0
+  private var backgroundReArmJob: Job? = null
+  private var startupUpdateChecked = false
 
   init {
     bootstrapSession()
     observeVoiceLoopAndBackground()
   }
 
+  fun setAppRuntimeState(inForeground: Boolean, micGranted: Boolean) {
+    val wasForeground = isAppInForeground
+    isAppInForeground = inForeground
+    hasMicPermission = micGranted
+    if (wasForeground && !inForeground) {
+      if (shouldKeepBackgroundListening() && !isListeningVoice.value) {
+        scheduleReArmListening(delayMs = 300L, autoSend = true)
+      }
+    } else if (!wasForeground && inForeground) {
+      awaitingWakeFollowUp = false
+      backgroundConsecutiveErrors = 0
+    }
+  }
+
+  private fun shouldKeepBackgroundListening(): Boolean {
+    val st = _uiState.value
+    return st.route == AlphaRoute.HUB &&
+      st.session.voicePrefs.backgroundListeningConsent &&
+      AlphaBackgroundBridge.serviceRunning.value &&
+      !AlphaBackgroundBridge.isPaused.value &&
+      !continuousPausedByUser &&
+      !voice.pausedByExternalCall.value &&
+      st.pendingCallConfirmation == null &&
+      !st.isSending &&
+      speakingMessageId.value == null &&
+      hasMicPermission
+  }
+
+  private fun scheduleReArmListening(delayMs: Long, autoSend: Boolean) {
+    backgroundReArmJob?.cancel()
+    backgroundReArmJob =
+      viewModelScope.launch {
+        delay(delayMs)
+        val st = _uiState.value
+        val allowContinue =
+          st.route == AlphaRoute.HUB &&
+            !continuousPausedByUser &&
+            !voice.pausedByExternalCall.value &&
+            st.pendingCallConfirmation == null &&
+            !st.isSending &&
+            speakingMessageId.value == null &&
+            !isListeningVoice.value &&
+            (
+              (!isAppInForeground && shouldKeepBackgroundListening()) ||
+                (isAppInForeground && st.isVoiceMode && st.session.voicePrefs.continuousLoop)
+              )
+        if (!allowContinue) return@launch
+        if (hasMicPermission) {
+          startDictation(autoSendFromVoiceMode = autoSend, resetSilenceRetries = false)
+        } else if (isAppInForeground) {
+          _effects.tryEmit(MobileUiEffect.RequestMicAndStartVoice)
+        }
+      }
+  }
+
   private fun observeVoiceLoopAndBackground() {
     viewModelScope.launch {
       voice.speechTurnCompleted.collect {
+        delay(240L)
         val st = _uiState.value
-        val shouldContinue =
-          st.route == AlphaRoute.HUB &&
+        val backgroundLoopReady = !isAppInForeground && shouldKeepBackgroundListening()
+        val foregroundLoopReady =
+          isAppInForeground &&
+            st.route == AlphaRoute.HUB &&
             st.isVoiceMode &&
             st.session.voicePrefs.continuousLoop &&
             !continuousPausedByUser &&
             !voice.pausedByExternalCall.value &&
-            st.pendingCallConfirmation == null
-        if (shouldContinue) {
-          delay(220L)
-          if (_uiState.value.route == AlphaRoute.HUB &&
-            _uiState.value.isVoiceMode &&
+            st.pendingCallConfirmation == null &&
             speakingMessageId.value == null &&
-            !_uiState.value.isSending
-          ) {
+            !st.isSending
+
+        if (backgroundLoopReady) {
+          startDictation(autoSendFromVoiceMode = true, resetSilenceRetries = true)
+        } else if (foregroundLoopReady) {
+          if (hasMicPermission) {
+            startDictation(autoSendFromVoiceMode = true, resetSilenceRetries = true)
+          } else {
             _effects.tryEmit(MobileUiEffect.RequestMicAndStartVoice)
           }
         }
@@ -134,19 +221,29 @@ class AlphaAppViewModel(
       AlphaBackgroundBridge.commands.collect { cmd ->
         when (cmd) {
           BackgroundServiceCommand.Stop -> {
+            backgroundReArmJob?.cancel()
             continuousPausedByUser = true
+            awaitingWakeFollowUp = false
             voice.stopListening()
             voice.stopSpeaking()
             updateVoicePreferences { it.copy(backgroundListeningConsent = false) }
           }
           BackgroundServiceCommand.TogglePause -> {
-            if (isListeningVoice.value || speakingMessageId.value != null) {
+            val pausedNow = AlphaBackgroundBridge.isPaused.value
+            if (pausedNow) {
+              backgroundReArmJob?.cancel()
               continuousPausedByUser = true
+              awaitingWakeFollowUp = false
               voice.stopListening()
               voice.stopSpeaking()
             } else {
               continuousPausedByUser = false
-              _effects.tryEmit(MobileUiEffect.RequestMicAndStartVoice)
+              voice.clearExternalPause()
+              if (hasMicPermission) {
+                scheduleReArmListening(delayMs = 200L, autoSend = true)
+              } else {
+                _effects.tryEmit(MobileUiEffect.RequestMicAndStartVoice)
+              }
             }
           }
           BackgroundServiceCommand.ToggleVoiceFromMediaButton -> {
@@ -257,10 +354,126 @@ class AlphaAppViewModel(
     if (session.voicePrefs.backgroundListeningConsent) {
       _effects.tryEmit(MobileUiEffect.SetBackgroundService(true))
     }
+    if (!startupUpdateChecked) {
+      startupUpdateChecked = true
+      checkAppUpdate(silent = true)
+    }
     if (startVoiceImmediately || autoListenPending) {
       autoListenPending = false
       _effects.tryEmit(MobileUiEffect.RequestMicAndStartVoice)
     }
+  }
+
+  fun checkAppUpdate(silent: Boolean = false) {
+    if (_uiState.value.updateBusy) return
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          updateBusy = !silent,
+          updateStatusMessage = if (silent) it.updateStatusMessage else "Buscando nueva versión...",
+        )
+      }
+      val res = updater.checkLatest(appVersion)
+      res.fold(
+        onSuccess = { outcome ->
+          when (outcome) {
+            is UpdateCheckOutcome.Available -> {
+              _uiState.update {
+                it.copy(
+                  updateBusy = false,
+                  availableUpdate = outcome.info,
+                  updateStatusMessage =
+                    "Disponible v${outcome.info.versionName} (${formatApkSize(outcome.info.sizeBytes)})",
+                )
+              }
+            }
+            is UpdateCheckOutcome.UpToDate -> {
+              _uiState.update {
+                it.copy(
+                  updateBusy = false,
+                  availableUpdate = null,
+                  updateStatusMessage =
+                    if (silent) it.updateStatusMessage
+                    else "Tienes la última versión (v${outcome.currentVersion}).",
+                )
+              }
+            }
+          }
+        },
+        onFailure = { err ->
+          _uiState.update {
+            it.copy(
+              updateBusy = false,
+              updateStatusMessage =
+                if (silent) it.updateStatusMessage
+                else (err.message ?: "No se pudo comprobar actualizaciones."),
+            )
+          }
+        },
+      )
+    }
+  }
+
+  fun installAvailableUpdate() {
+    val target = _uiState.value.availableUpdate ?: return
+    if (_uiState.value.updateBusy) return
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          updateBusy = true,
+          updateDownloadProgress = 0,
+          updateStatusMessage = "Descargando Alpha v${target.versionName}...",
+        )
+      }
+      val res =
+        updater.downloadAndInstall(target) { pct ->
+          _uiState.update { it.copy(updateDownloadProgress = pct) }
+        }
+      res.fold(
+        onSuccess = { launch ->
+          when (launch) {
+            InstallLaunchOutcome.InstallerOpened -> {
+              _uiState.update {
+                it.copy(
+                  updateBusy = false,
+                  updateDownloadProgress = null,
+                  updateStatusMessage = "Instalador abierto: acepta Actualizar para conservar tus datos.",
+                )
+              }
+            }
+            InstallLaunchOutcome.NeedsInstallPermissionSetting -> {
+              _uiState.update {
+                it.copy(
+                  updateBusy = false,
+                  updateDownloadProgress = null,
+                  updateStatusMessage =
+                    "Activa 'Permitir de esta fuente' en Ajustes y vuelve a pulsar Instalar v${target.versionName}.",
+                )
+              }
+            }
+          }
+        },
+        onFailure = { err ->
+          _uiState.update {
+            it.copy(
+              updateBusy = false,
+              updateDownloadProgress = null,
+              updateStatusMessage = err.message ?: "Error al descargar la actualización.",
+            )
+          }
+        },
+      )
+    }
+  }
+
+  fun dismissUpdateBanner() {
+    _uiState.update { it.copy(availableUpdate = null) }
+  }
+
+  private fun formatApkSize(bytes: Long): String {
+    if (bytes <= 0L) return "APK"
+    val mb = bytes.toDouble() / (1024.0 * 1024.0)
+    return String.format(Locale.US, "%.1f MB", mb)
   }
 
   fun onBiometricUnlockSuccess() {
@@ -514,7 +727,7 @@ class AlphaAppViewModel(
     }
   }
 
-  fun sendMessage(overrideText: String? = null) {
+  fun sendMessage(overrideText: String? = null, forceAutoSpeak: Boolean = false) {
     val state = _uiState.value
     val textToSend = (overrideText ?: state.composerText).trim()
     val attachment = state.pendingAttachment
@@ -574,7 +787,7 @@ class AlphaAppViewModel(
       val model = activeSession.planSnapshot?.preferredChatModel() ?: "gemini-2.5-flash"
 
       val shouldAutoSpeak =
-        activeSession.voicePrefs.speakReplies || _uiState.value.isVoiceMode
+        forceAutoSpeak || activeSession.voicePrefs.speakReplies || _uiState.value.isVoiceMode
       val useCloudHd =
         shouldAutoSpeak &&
           activeSession.voicePrefs.useCloudHdVoice &&
@@ -751,12 +964,55 @@ class AlphaAppViewModel(
     voice.stopSpeaking()
   }
 
-  fun startDictation(autoSendFromVoiceMode: Boolean = _uiState.value.isVoiceMode) {
+  fun startDictation(
+    autoSendFromVoiceMode: Boolean = _uiState.value.isVoiceMode,
+    resetSilenceRetries: Boolean = true,
+  ) {
+    backgroundReArmJob?.cancel()
+    if (resetSilenceRetries) {
+      foregroundSilenceRetries = 0
+    }
     voice.startListening(
       onResult = { spoken ->
-        if (autoSendFromVoiceMode || pendingShareVoiceStart) {
+        foregroundSilenceRetries = 0
+        backgroundConsecutiveErrors = 0
+        val st = _uiState.value
+        val prefs = st.session.voicePrefs
+        val applyWakeFilter =
+          !isAppInForeground &&
+            prefs.backgroundListeningConsent &&
+            prefs.wakeWordInBackground &&
+            !awaitingWakeFollowUp &&
+            !pendingShareVoiceStart
+
+        if (applyWakeFilter) {
+          when (val match = WakeWordHelper.evaluate(spoken)) {
+            WakeWordMatch.Ignored -> {
+              scheduleReArmListening(delayMs = 300L, autoSend = true)
+            }
+            WakeWordMatch.WakeOnly -> {
+              awaitingWakeFollowUp = true
+              voice.speak(
+                messageId = "wake-ack-${System.nanoTime()}",
+                rawText = "Dime.",
+                prefs = prefs,
+                flush = true,
+              )
+            }
+            is WakeWordMatch.Command -> {
+              awaitingWakeFollowUp = false
+              sendMessage(overrideText = match.cleanPrompt, forceAutoSpeak = true)
+            }
+          }
+        } else if (awaitingWakeFollowUp) {
+          awaitingWakeFollowUp = false
+          sendMessage(overrideText = spoken, forceAutoSpeak = true)
+        } else if (autoSendFromVoiceMode || pendingShareVoiceStart || !isAppInForeground) {
           pendingShareVoiceStart = false
-          sendMessage(spoken)
+          sendMessage(
+            overrideText = spoken,
+            forceAutoSpeak = !isAppInForeground || autoSendFromVoiceMode,
+          )
         } else {
           _uiState.update { current ->
             val merged =
@@ -768,12 +1024,60 @@ class AlphaAppViewModel(
       },
       onError = { msg ->
         pendingShareVoiceStart = false
-        _uiState.update { it.copy(hubBannerError = msg) }
+        awaitingWakeFollowUp = false
+        if (!isAppInForeground && shouldKeepBackgroundListening() && backgroundConsecutiveErrors < 2) {
+          backgroundConsecutiveErrors += 1
+          scheduleReArmListening(delayMs = 1800L, autoSend = true)
+        } else {
+          _uiState.update { it.copy(hubBannerError = msg) }
+        }
+      },
+      onSilenceTimeout = {
+        pendingShareVoiceStart = false
+        val st = _uiState.value
+        if (!isAppInForeground) {
+          awaitingWakeFollowUp = false
+          if (shouldKeepBackgroundListening()) {
+            scheduleReArmListening(delayMs = 650L, autoSend = true)
+          }
+        } else if (
+          shouldKeepBackgroundListening() &&
+          st.isVoiceMode &&
+          st.session.voicePrefs.continuousLoop
+        ) {
+          scheduleReArmListening(delayMs = 750L, autoSend = true)
+          _uiState.update { curr ->
+            if (curr.liveSubtitleText.isBlank()) {
+              curr.copy(liveSubtitleText = "Escucha continua activa · Di 'Alpha...' o habla cuando quieras")
+            } else {
+              curr
+            }
+          }
+        } else if (
+          st.isVoiceMode &&
+          st.session.voicePrefs.continuousLoop &&
+          !continuousPausedByUser &&
+          !voice.pausedByExternalCall.value &&
+          foregroundSilenceRetries < 1
+        ) {
+          foregroundSilenceRetries += 1
+          scheduleReArmListening(delayMs = 450L, autoSend = true)
+        } else if (st.isVoiceMode) {
+          _uiState.update { curr ->
+            if (curr.liveSubtitleText.isBlank()) {
+              curr.copy(liveSubtitleText = "En espera · Pulsa el orbe cuando quieras hablar")
+            } else {
+              curr
+            }
+          }
+        }
       },
     )
   }
 
   fun stopDictation() {
+    backgroundReArmJob?.cancel()
+    awaitingWakeFollowUp = false
     continuousPausedByUser = true
     voice.stopListening()
   }
@@ -795,6 +1099,13 @@ class AlphaAppViewModel(
       storage.saveHistory(_uiState.value.messages)
     }
     if (prevPrefs.backgroundListeningConsent != nextPrefs.backgroundListeningConsent) {
+      if (!nextPrefs.backgroundListeningConsent) {
+        backgroundReArmJob?.cancel()
+        awaitingWakeFollowUp = false
+        if (!isAppInForeground) voice.stopListening()
+      } else {
+        continuousPausedByUser = false
+      }
       _effects.tryEmit(MobileUiEffect.SetBackgroundService(nextPrefs.backgroundListeningConsent))
     }
     val nextSession = current.copy(voicePrefs = nextPrefs)
@@ -938,6 +1249,7 @@ class AlphaAppViewModel(
     private val storage: SessionStorage,
     private val gateway: GatewayService,
     private val voice: VoiceController,
+    private val updater: UpdateController = NoopUpdateController(),
     private val deviceModelLabel: String,
     private val appVersion: String,
     private val startVoiceImmediately: Boolean,
@@ -948,6 +1260,7 @@ class AlphaAppViewModel(
         storage = storage,
         gateway = gateway,
         voice = voice,
+        updater = updater,
         deviceModelLabel = deviceModelLabel,
         appVersion = appVersion,
         startVoiceImmediately = startVoiceImmediately,

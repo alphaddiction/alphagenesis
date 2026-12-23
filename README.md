@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/alphaddiction/alphagenesis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.1.7%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.7" />
+    <img src="https://img.shields.io/badge/Release-v0.1.8%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.8" />
   </a>
   <img src="https://img.shields.io/badge/Android-Modo%20Voz%20%2B%20Dual%20SIM-8b5cf6?style=for-the-badge" alt="Android Modo Voz y Dual SIM" />
   <img src="https://img.shields.io/badge/Voz-Streaming%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
@@ -36,14 +36,15 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 ---
 
-## 🚀 Lo que Alpha hace por ti hoy (`v0.1.7`)
+## 🚀 Lo que Alpha hace por ti hoy (`v0.1.8`)
 
-> **Novedad destacada en `v0.1.7` — Estabilidad móvil, Permisos Dual-SIM blindados y Caja Negra Android:**  
-> Corrección crítica de compatibilidad AndroidX (`Fragment` / `Activity`) al activar permisos en tiempo real (micrófono, notificaciones y Dual-SIM), consultas seguras de tarjetas SIM adaptadas a cada fabricante, iconos vectoriales ligeros para notificaciones y mosaico rápido, respaldo automático si algún operador corta streaming y registro de fallos en Caja Negra. Todo sobre **`Modo Voz` principal + `Modo Chat` arriba**, streaming frase a frase, Dual-SIM bajo confirmación y huella biométrica.
+> **Novedad destacada en `v0.1.8` — Identidad Móvil propia, Micrófono Blindado, Escucha Real en el Menú y Auto-Actualizador Android:**  
+> La edición móvil estrena logotipo exclusivo de bolsillo (**"A" metálica con onda cian-violeta sobre geometría sagrada**), corrige falsas pausas por llamada y bloqueos del dictado (`Error 5 / 11`), activa la **escucha continua en segundo plano al salir al menú del móvil** con filtro inteligente de activación al decir **«Alpha…»** (evitando envíos accidentales) e incorpora **actualización automática desde la propia aplicación** sobre clave de firma fija para instalar futuras versiones sin desinstalar ni perder tus chats o licencia.
 
 ### 📱 Alpha Móvil (Android · Voz Principal y Manos Libres)
-- **Entrada directa a `Modo Voz` + cambio instantáneo a `Modo Chat`:** conversación fluida centrada en el orbe (Escuchando / Pensando / Respondiendo) con subtítulo discreto opcional y cambio sin perder el hilo para leer o copiar textos.
-- **Interrupción natural (*barge-in*) y `Continuo`:** toca el orbe en mitad de una respuesta para cortarla y hablar al momento, o deja el modo continuo encendido para hablar seguido sin ir pulsando botones.
+- **Identidad propia en el móvil y entrada directa a `Modo Voz`:** logotipo exclusivo para Android, orbe reactivo (Escuchando / Pensando / Respondiendo), subtítulo discreto opcional y cambio instantáneo arriba a `Modo Chat` para leer o copiar cualquier respuesta sin perder el hilo.
+- **Micrófono estable, interrupción natural (*barge-in*) y escucha real en 2.º plano:** distingue llamadas telefónicas reales o VoIP (WhatsApp) de avisos normales del sistema, recupera reconexiones automáticamente y **sigue escuchándote aunque salgas al menú del móvil** (puedes elegir que responda solo cuando dices **«Alpha…»** o **«Oye Alpha…»** y pausar o detener al instante desde la notificación).
+- **Auto-actualizador integrado en Android:** comprueba nuevas versiones desde *Releases*, descarga el paquete y te permite **actualizar encima sin desinstalar** y conservando tu sesión cifrada e historial.
 - **Respuesta en streaming y Voz HD opcional:** habla desde la primera frase sin esperar al texto entero, con ajuste de velocidad (`0.9x` / `1.05x` / `1.25x`), manejo de foco de audio para coche/Bluetooth (`AudioFocus`) y selector de voz neural en la nube opcional.
 - **Comparte desde WhatsApp, Correo o Cámara:** comparte cualquier imagen, texto o **documento PDF** directamente hacia Alpha o saca una foto desde el propio Modo Voz para resumirlo al vuelo.
 - **Acciones cotidianas de móvil con confirmación:** detección inteligente de tarjetas **Dual-SIM** (contactos en SIM o indicación por voz *"por la SIM 2"*) antes de marcar con confirmación, borradores listos para abrir WhatsApp o Calendario y recordatorios con alarma local.
@@ -144,20 +145,20 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 > Las nuevas actualizaciones se publican de forma continua desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 
 ### En Windows (PC)
-1. Descarga **`Alpha-Setup-0.1.7.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Descarga **`Alpha-Setup-0.1.8.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Ejecuta el instalador inteligente **Alpha Genesis**.
 3. Introduce tu token de acceso, crea tu cuenta y **guarda a buen recaudo tu frase de recuperación de 12 palabras**.
 4. Ajusta tus **consentimientos de privacidad**, elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
 
 ### En Android (Móvil)
-1. Descarga **`Alpha-Mobile-0.1.7.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)** directamente desde tu teléfono.
+1. Descarga **`Alpha-Mobile-0.1.8.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)** directamente desde tu teléfono *(si ya tenías una versión previa de pruebas, instálala limpia una sola vez esta vez: a partir de `v0.1.8` las próximas versiones se actualizan encima desde dentro de la app sin desinstalar ni perder datos)*.
 2. Ábrelo y autoriza la instalación de aplicaciones desde tu navegador o gestor de archivos si Android te lo solicita.
 3. Escribe tu nombre y activa la aplicación con tu **token Alpha** *(el acceso móvil requiere token válido; según tu plan puedes compartirlo entre PC y móvil)*.
-4. Empieza hablando directamente con el orbe en **Modo Voz** o toca **`Modo Chat`** arriba para alternar cuando lo necesites.
+4. Empieza hablando directamente con el orbe en **Modo Voz**, activa si lo deseas la escucha en segundo plano diciendo **«Alpha…»**, o toca **`Modo Chat`** arriba para alternar cuando lo necesites.
 
 ---
 
 <p align="center">
   <strong>Alpha Genesis</strong> · Tecnología cercana, productividad real y control en tus manos.<br />
-  <sub>Alpha Genesis Lab · Versión actual v0.1.7</sub>
+  <sub>Alpha Genesis Lab · Versión actual v0.1.8</sub>
 </p>

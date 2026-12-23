@@ -139,6 +139,9 @@ class AlphaVoiceService : Service() {
             }
 
             override fun onPause() {
+              paused = !paused
+              AlphaBackgroundBridge.setRunning(running = true, paused = paused)
+              updateNotification()
               AlphaBackgroundBridge.emit(BackgroundServiceCommand.TogglePause)
             }
 
@@ -213,7 +216,7 @@ class AlphaVoiceService : Service() {
       .setContentTitle(if (paused) "Alpha · Escucha en pausa" else "Alpha · Escucha activa")
       .setContentText(
         if (paused) "Toca Reanudar para volver a hablar"
-        else "Modo manos libres en curso · Toca Pausar o Detener",
+        else "Di \"Alpha...\" aunque estés en el menú · Pausar / Detener",
       )
       .setOngoing(true)
       .setOnlyAlertOnce(true)

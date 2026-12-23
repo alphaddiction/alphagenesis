@@ -46,6 +46,7 @@ import com.alphagenesis.mobile.ui.components.AlphaStartupSplash
 import com.alphagenesis.mobile.ui.hub.AlphaMobileScreen
 import com.alphagenesis.mobile.ui.hub.BiometricLockScreen
 import com.alphagenesis.mobile.ui.theme.AlphaTheme
+import com.alphagenesis.mobile.update.AndroidAppUpdater
 import java.net.URLEncoder
 import kotlinx.coroutines.launch
 
@@ -66,6 +67,7 @@ class MainActivity : FragmentActivity() {
     val storage = AndroidKeyStoreSessionStorage(appContext)
     val gateway = AlphaGatewayClient()
     val voice = AndroidVoiceController(appContext)
+    val updater = AndroidAppUpdater(appContext)
     val deviceLabel = "${Build.MANUFACTURER ?: "Android"} ${Build.MODEL ?: "Phone"}".trim()
     val startVoiceImmediately =
       intent?.action == "com.alphagenesis.mobile.ACTION_QUICK_VOICE"
@@ -75,6 +77,7 @@ class MainActivity : FragmentActivity() {
         storage = storage,
         gateway = gateway,
         voice = voice,
+        updater = updater,
         deviceModelLabel = deviceLabel,
         appVersion = BuildConfig.VERSION_NAME,
         startVoiceImmediately = startVoiceImmediately,
@@ -119,6 +122,7 @@ class MainActivity : FragmentActivity() {
 
         val micPermissionLauncher =
           rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            vm.setAppRuntimeState(inForeground = true, micGranted = granted)
             if (granted) {
               vm.startDictation(uiState.isVoiceMode)
             } else {
@@ -133,6 +137,7 @@ class MainActivity : FragmentActivity() {
             val hasMic =
               ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
+            vm.setAppRuntimeState(inForeground = true, micGranted = hasMic)
             val hasNotif =
               Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) ==
@@ -447,6 +452,9 @@ class MainActivity : FragmentActivity() {
                   }
                 },
                 onSetTelemetryEnabled = vm::setTelemetryEnabled,
+                onCheckAppUpdate = { vm.checkAppUpdate(silent = false) },
+                onInstallAppUpdate = vm::installAvailableUpdate,
+                onDismissUpdateBanner = vm::dismissUpdateBanner,
                 onClearChat = vm::clearConversation,
                 onUnlinkDeviceOnly = vm::unlinkThisDevice,
                 onEmergencyRevokeToken = vm::triggerEmergencyKillSwitch,
@@ -455,6 +463,20 @@ class MainActivity : FragmentActivity() {
         }
       }
     }
+  }
+
+  private fun hasRecordAudioPermission(): Boolean =
+    ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.RECORD_AUDIO) ==
+      PackageManager.PERMISSION_GRANTED
+
+  override fun onStart() {
+    super.onStart()
+    viewModelRef?.setAppRuntimeState(inForeground = true, micGranted = hasRecordAudioPermission())
+  }
+
+  override fun onStop() {
+    viewModelRef?.setAppRuntimeState(inForeground = false, micGranted = hasRecordAudioPermission())
+    super.onStop()
   }
 
   override fun onNewIntent(intent: Intent) {
