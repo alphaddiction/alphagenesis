@@ -6,13 +6,18 @@ import androidx.lifecycle.viewModelScope
 import com.alphagenesis.mobile.core.AlphaMobilePrompt
 import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.CloudPlanSnapshot
+import com.alphagenesis.mobile.core.LocalVoiceCommand
+import com.alphagenesis.mobile.core.LocalVoiceCommandRouter
 import com.alphagenesis.mobile.core.MessageRole
 import com.alphagenesis.mobile.core.MobileActionItem
 import com.alphagenesis.mobile.core.MobileActionTags
 import com.alphagenesis.mobile.core.PendingAttachment
 import com.alphagenesis.mobile.core.PendingCallConfirmation
+import com.alphagenesis.mobile.core.PendingCallVoiceReply
 import com.alphagenesis.mobile.core.SentenceStreamChunker
 import com.alphagenesis.mobile.core.SessionConfig
+import com.alphagenesis.mobile.core.SharedMemoryItem
+import com.alphagenesis.mobile.core.SpanishPhoneNumberParser
 import com.alphagenesis.mobile.core.SpeechSanitizer
 import com.alphagenesis.mobile.core.VoicePreferences
 import com.alphagenesis.mobile.core.VoiceStageState
@@ -55,6 +60,7 @@ enum class AlphaRoute {
 sealed interface MobileUiEffect {
   data object RequestMicAndStartVoice : MobileUiEffect
   data class ResolveCallAction(val action: MobileActionItem.CallAction) : MobileUiEffect
+  data class PlaceCallDirect(val phoneNumber: String, val accountHandleId: String?) : MobileUiEffect
   data class ScheduleReminder(val action: MobileActionItem.ReminderAction) : MobileUiEffect
   data class SetBackgroundService(val enabled: Boolean) : MobileUiEffect
 }
@@ -81,11 +87,14 @@ data class AlphaUiState(
   val showControlSheet: Boolean = false,
   val emergencyBusy: Boolean = false,
   val biometricError: String? = null,
-  val currentAppVersion: String = "0.1.8",
+  val currentAppVersion: String = "0.1.9",
   val availableUpdate: ReleaseUpdateInfo? = null,
   val updateBusy: Boolean = false,
   val updateDownloadProgress: Int? = null,
   val updateStatusMessage: String? = null,
+  val sharedMemories: List<SharedMemoryItem> = emptyList(),
+  val sharedMemoryBusy: Boolean = false,
+  val isBatteryOptimizationExempt: Boolean = false,
 )
 
 class AlphaAppViewModel(
@@ -94,18 +103,21 @@ class AlphaAppViewModel(
   private val voice: VoiceController = NoopVoiceController(),
   private val updater: UpdateController = NoopUpdateController(),
   private val deviceModelLabel: String = "Android Mobile",
-  private val appVersion: String = "0.1.8",
+  private val appVersion: String = "0.1.9",
   private val splashDelayMs: Long = 1200L,
   private val startVoiceImmediately: Boolean = false,
 ) : ViewModel() {
 
   private val initialSession = storage.load()
+  private val initialMemories =
+    if (initialSession.voicePrefs.sharedMemorySyncEnabled) storage.loadSharedMemories() else emptyList()
 
   private val _uiState =
     MutableStateFlow(
       AlphaUiState(
         session = initialSession,
         currentAppVersion = appVersion,
+        sharedMemories = initialMemories,
       ),
     )
   val uiState: StateFlow<AlphaUiState> = _uiState.asStateFlow()
@@ -123,6 +135,7 @@ class AlphaAppViewModel(
   private var isAppInForeground = true
   private var hasMicPermission = false
   private var awaitingWakeFollowUp = false
+  private var awaitingCallVoiceConfirm = false
   private var foregroundSilenceRetries = 0
   private var backgroundConsecutiveErrors = 0
   private var backgroundReArmJob: Job? = null
@@ -133,10 +146,17 @@ class AlphaAppViewModel(
     observeVoiceLoopAndBackground()
   }
 
-  fun setAppRuntimeState(inForeground: Boolean, micGranted: Boolean) {
+  fun setAppRuntimeState(
+    inForeground: Boolean,
+    micGranted: Boolean,
+    batteryExempt: Boolean = _uiState.value.isBatteryOptimizationExempt,
+  ) {
     val wasForeground = isAppInForeground
     isAppInForeground = inForeground
     hasMicPermission = micGranted
+    if (_uiState.value.isBatteryOptimizationExempt != batteryExempt) {
+      _uiState.update { it.copy(isBatteryOptimizationExempt = batteryExempt) }
+    }
     if (wasForeground && !inForeground) {
       if (shouldKeepBackgroundListening() && !isListeningVoice.value) {
         scheduleReArmListening(delayMs = 300L, autoSend = true)
@@ -155,7 +175,7 @@ class AlphaAppViewModel(
       !AlphaBackgroundBridge.isPaused.value &&
       !continuousPausedByUser &&
       !voice.pausedByExternalCall.value &&
-      st.pendingCallConfirmation == null &&
+      (st.pendingCallConfirmation == null || awaitingCallVoiceConfirm) &&
       !st.isSending &&
       speakingMessageId.value == null &&
       hasMicPermission
@@ -167,17 +187,18 @@ class AlphaAppViewModel(
       viewModelScope.launch {
         delay(delayMs)
         val st = _uiState.value
+        val allowCallVoiceLoop = st.pendingCallConfirmation != null && awaitingCallVoiceConfirm
         val allowContinue =
           st.route == AlphaRoute.HUB &&
             !continuousPausedByUser &&
             !voice.pausedByExternalCall.value &&
-            st.pendingCallConfirmation == null &&
+            (st.pendingCallConfirmation == null || allowCallVoiceLoop) &&
             !st.isSending &&
             speakingMessageId.value == null &&
             !isListeningVoice.value &&
             (
               (!isAppInForeground && shouldKeepBackgroundListening()) ||
-                (isAppInForeground && st.isVoiceMode && st.session.voicePrefs.continuousLoop)
+                (isAppInForeground && (allowCallVoiceLoop || (st.isVoiceMode && st.session.voicePrefs.continuousLoop)))
               )
         if (!allowContinue) return@launch
         if (hasMicPermission) {
@@ -193,17 +214,19 @@ class AlphaAppViewModel(
       voice.speechTurnCompleted.collect {
         delay(240L)
         val st = _uiState.value
+        val allowCallVoiceLoop = st.pendingCallConfirmation != null && awaitingCallVoiceConfirm
         val backgroundLoopReady = !isAppInForeground && shouldKeepBackgroundListening()
         val foregroundLoopReady =
           isAppInForeground &&
             st.route == AlphaRoute.HUB &&
-            st.isVoiceMode &&
-            st.session.voicePrefs.continuousLoop &&
             !continuousPausedByUser &&
             !voice.pausedByExternalCall.value &&
-            st.pendingCallConfirmation == null &&
             speakingMessageId.value == null &&
-            !st.isSending
+            !st.isSending &&
+            (
+              allowCallVoiceLoop ||
+                (st.isVoiceMode && st.session.voicePrefs.continuousLoop && st.pendingCallConfirmation == null)
+              )
 
         if (backgroundLoopReady) {
           startDictation(autoSendFromVoiceMode = true, resetSilenceRetries = true)
@@ -358,9 +381,73 @@ class AlphaAppViewModel(
       startupUpdateChecked = true
       checkAppUpdate(silent = true)
     }
+    if (session.voicePrefs.sharedMemorySyncEnabled) {
+      syncSharedMemories(silent = true)
+    }
     if (startVoiceImmediately || autoListenPending) {
       autoListenPending = false
       _effects.tryEmit(MobileUiEffect.RequestMicAndStartVoice)
+    }
+  }
+
+  fun syncSharedMemories(silent: Boolean = false) {
+    val active = _uiState.value.session
+    if (!active.hasToken || !active.voicePrefs.sharedMemorySyncEnabled) return
+    viewModelScope.launch {
+      if (!silent) _uiState.update { it.copy(sharedMemoryBusy = true) }
+      val res = gateway.fetchSharedMemories(active.gatewayUrl, active.token, active.deviceId)
+      res.fold(
+        onSuccess = { remoteItems ->
+          storage.saveSharedMemories(remoteItems)
+          _uiState.update {
+            it.copy(
+              sharedMemories = remoteItems,
+              sharedMemoryBusy = false,
+              hubBannerSuccess = if (silent) it.hubBannerSuccess else "Memoria sincronizada (${remoteItems.size} recuerdos).",
+            )
+          }
+        },
+        onFailure = { err ->
+          _uiState.update {
+            it.copy(
+              sharedMemoryBusy = false,
+              hubBannerError = if (silent) it.hubBannerError else (err.message ?: "No se pudo sincronizar la memoria."),
+            )
+          }
+        },
+      )
+    }
+  }
+
+  fun deleteSharedMemoryItem(memoryId: String) {
+    val active = _uiState.value.session
+    val prev = _uiState.value.sharedMemories
+    val optimistic = prev.filterNot { it.id == memoryId }
+    storage.saveSharedMemories(optimistic)
+    _uiState.update { it.copy(sharedMemories = optimistic) }
+
+    if (!active.hasToken) return
+    viewModelScope.launch {
+      gateway.deleteSharedMemory(active.gatewayUrl, active.token, active.deviceId, memoryId)
+        .onSuccess { synced ->
+          storage.saveSharedMemories(synced)
+          _uiState.update { it.copy(sharedMemories = synced) }
+        }
+    }
+  }
+
+  fun clearAllSharedMemories() {
+    val active = _uiState.value.session
+    storage.clearSharedMemories()
+    _uiState.update {
+      it.copy(
+        sharedMemories = emptyList(),
+        hubBannerSuccess = "Recuerdos compartidos eliminados.",
+      )
+    }
+    if (!active.hasToken) return
+    viewModelScope.launch {
+      gateway.deleteSharedMemory(active.gatewayUrl, active.token, active.deviceId, memoryId = null)
     }
   }
 
@@ -711,7 +798,90 @@ class AlphaAppViewModel(
   }
 
   fun setPendingCallConfirmation(call: PendingCallConfirmation?) {
+    if (call == null) awaitingCallVoiceConfirm = false
     _uiState.update { it.copy(pendingCallConfirmation = call) }
+  }
+
+  fun presentCallConfirmationAndSpeak(call: PendingCallConfirmation) {
+    awaitingCallVoiceConfirm = true
+    continuousPausedByUser = false
+    val st = _uiState.value
+    val spokenNumber = SpanishPhoneNumberParser.formatForSpeech(call.phoneNumber)
+    val promptLine =
+      if (!call.isSavedContact) {
+        "Tengo el $spokenNumber por ${call.detectedSimLabel}. ¿Llamo así, cambiamos algún dígito o cancelamos?"
+      } else {
+        "¿Confirmas que llame a ${call.displayName} por ${call.detectedSimLabel}?"
+      }
+    _uiState.update {
+      it.copy(
+        pendingCallConfirmation = call,
+        liveSubtitleText = promptLine,
+        hubBannerError = null,
+      )
+    }
+    voice.speak(
+      messageId = "call-confirm-${System.nanoTime()}",
+      rawText = promptLine,
+      prefs = st.session.voicePrefs,
+      flush = true,
+    )
+  }
+
+  fun announceDirectSavedCall(call: PendingCallConfirmation) {
+    awaitingCallVoiceConfirm = false
+    val st = _uiState.value
+    val line = "Llamando a ${call.displayName} por ${call.detectedSimLabel}."
+    _uiState.update {
+      it.copy(
+        pendingCallConfirmation = null,
+        liveSubtitleText = line,
+        hubBannerSuccess = line,
+      )
+    }
+    voice.speak(
+      messageId = "call-direct-${System.nanoTime()}",
+      rawText = line,
+      prefs = st.session.voicePrefs,
+      flush = true,
+    )
+  }
+
+  fun announceCallNotFound(contactName: String) {
+    awaitingCallVoiceConfirm = false
+    val st = _uiState.value
+    val msg =
+      if (contactName.isNotBlank()) "No encontré ningún contacto llamado '$contactName' con teléfono en tu agenda."
+      else "No encontré un número de teléfono válido para llamar."
+    _uiState.update {
+      it.copy(
+        hubBannerError = msg,
+        liveSubtitleText = msg,
+      )
+    }
+    if (st.isVoiceMode || !isAppInForeground) {
+      voice.speak(
+        messageId = "call-missing-${System.nanoTime()}",
+        rawText = msg,
+        prefs = st.session.voicePrefs,
+        flush = true,
+      )
+    }
+  }
+
+  fun updatePendingCallNumber(rawDigits: String) {
+    val clean = rawDigits.filter { it.isDigit() || it == '+' }
+    _uiState.update { st ->
+      val current = st.pendingCallConfirmation ?: return@update st
+      st.copy(
+        pendingCallConfirmation =
+          current.copy(
+            phoneNumber = clean,
+            displayName = if (current.isSavedContact) current.displayName else SpanishPhoneNumberParser.formatForDisplay(clean).ifBlank { clean },
+            detectionSource = "Editado",
+          ),
+      )
+    }
   }
 
   fun updatePendingCallSim(simAccountId: String?, simLabel: String) {
@@ -778,11 +948,15 @@ class AlphaAppViewModel(
 
     viewModelScope.launch {
       val activeSession = _uiState.value.session
+      val memoriesToInject =
+        if (activeSession.voicePrefs.sharedMemorySyncEnabled) _uiState.value.sharedMemories
+        else emptyList()
       val systemPrompt =
         AlphaMobilePrompt.buildSystemInstruction(
           username = activeSession.username,
           planSnapshot = activeSession.planSnapshot,
           responseStyle = activeSession.voicePrefs.responseStyle,
+          sharedMemories = memoriesToInject,
         )
       val model = activeSession.planSnapshot?.preferredChatModel() ?: "gemini-2.5-flash"
 
@@ -941,8 +1115,40 @@ class AlphaAppViewModel(
       when (act) {
         is MobileActionItem.CallAction -> _effects.tryEmit(MobileUiEffect.ResolveCallAction(act))
         is MobileActionItem.ReminderAction -> _effects.tryEmit(MobileUiEffect.ScheduleReminder(act))
+        is MobileActionItem.MemorySaveAction -> saveSharedMemoryFromAction(act)
         else -> Unit // WhatsApp / Calendar se muestran en botones interactivos de confirmación.
       }
+    }
+  }
+
+  private fun saveSharedMemoryFromAction(act: MobileActionItem.MemorySaveAction) {
+    val active = _uiState.value.session
+    if (!active.voicePrefs.sharedMemorySyncEnabled) return
+    val cleanContent = act.content.trim().take(500)
+    if (cleanContent.isBlank()) return
+
+    val item =
+      SharedMemoryItem(
+        id = "mem_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+        category = act.category.ifBlank { "Knowledge" },
+        title = act.title.ifBlank { cleanContent.take(60) },
+        content = cleanContent,
+        source = "android",
+        importance = 7,
+      )
+    val mergedLocal =
+      (listOf(item) + _uiState.value.sharedMemories.filterNot { it.content.equals(cleanContent, ignoreCase = true) })
+        .take(60)
+    storage.saveSharedMemories(mergedLocal)
+    _uiState.update { it.copy(sharedMemories = mergedLocal) }
+
+    if (!active.hasToken) return
+    viewModelScope.launch {
+      gateway.saveSharedMemory(active.gatewayUrl, active.token, active.deviceId, item)
+        .onSuccess { synced ->
+          storage.saveSharedMemories(synced)
+          _uiState.update { it.copy(sharedMemories = synced) }
+        }
     }
   }
 
@@ -978,6 +1184,70 @@ class AlphaAppViewModel(
         backgroundConsecutiveErrors = 0
         val st = _uiState.value
         val prefs = st.session.voicePrefs
+
+        // 1. Si hay una confirmación de llamada abierta (número no guardado), atender respuesta por voz al instante (0 cuota).
+        val pendingCall = st.pendingCallConfirmation
+        if (pendingCall != null) {
+          when (val reply = LocalVoiceCommandRouter.routePendingCallReply(spoken, pendingCall.phoneNumber)) {
+            PendingCallVoiceReply.Confirm -> {
+              awaitingCallVoiceConfirm = false
+              val callLine = "Llamando al ${SpanishPhoneNumberParser.formatForSpeech(pendingCall.phoneNumber)}."
+              _uiState.update {
+                it.copy(pendingCallConfirmation = null, liveSubtitleText = callLine, hubBannerSuccess = callLine)
+              }
+              voice.speak("call-ok-${System.nanoTime()}", callLine, prefs, flush = true)
+              _effects.tryEmit(MobileUiEffect.PlaceCallDirect(pendingCall.phoneNumber, pendingCall.selectedAccountHandleId))
+              return@startListening
+            }
+            PendingCallVoiceReply.Cancel -> {
+              awaitingCallVoiceConfirm = false
+              _uiState.update { it.copy(pendingCallConfirmation = null, liveSubtitleText = "Llamada cancelada.") }
+              voice.speak("call-cancel-${System.nanoTime()}", "Llamada cancelada.", prefs, flush = true)
+              return@startListening
+            }
+            is PendingCallVoiceReply.SelectSim -> {
+              val simMatch = pendingCall.availableSims.firstOrNull { it.slotIndex == reply.slot }
+              val simLabel = simMatch?.displayLabel ?: "SIM ${reply.slot}"
+              val updated =
+                pendingCall.copy(
+                  selectedAccountHandleId = simMatch?.accountHandleId ?: pendingCall.selectedAccountHandleId,
+                  detectedSimLabel = simLabel,
+                  detectionSource = "Elegida por voz (SIM ${reply.slot})",
+                )
+              awaitingCallVoiceConfirm = true
+              val msg = "Cambiado a $simLabel. ¿Llamo ahora?"
+              _uiState.update { it.copy(pendingCallConfirmation = updated, liveSubtitleText = msg) }
+              voice.speak("call-sim-${System.nanoTime()}", msg, prefs, flush = true)
+              return@startListening
+            }
+            is PendingCallVoiceReply.UpdateNumber -> {
+              val formattedDisplay = SpanishPhoneNumberParser.formatForDisplay(reply.newNumber)
+              val formattedSpeech = SpanishPhoneNumberParser.formatForSpeech(reply.newNumber)
+              val updated =
+                pendingCall.copy(
+                  phoneNumber = reply.newNumber,
+                  displayName = if (pendingCall.isSavedContact) pendingCall.displayName else formattedDisplay,
+                  detectionSource = "Editado por voz",
+                )
+              awaitingCallVoiceConfirm = true
+              val msg = "Actualizado al $formattedSpeech por ${updated.detectedSimLabel}. ¿Llamo así o cambiamos algo?"
+              _uiState.update { it.copy(pendingCallConfirmation = updated, liveSubtitleText = msg) }
+              voice.speak("call-edit-${System.nanoTime()}", msg, prefs, flush = true)
+              return@startListening
+            }
+            null -> {
+              // No encajó como confirmación ni modificación clara: pedir aclaración sin salir del cuadro ni gastar cuota.
+              awaitingCallVoiceConfirm = true
+              val retryLine =
+                "No entendí si quieres confirmar. Di 'sí llama', 'cancela', 'por la SIM 2' o corrige los últimos dígitos."
+              _uiState.update { it.copy(liveSubtitleText = retryLine) }
+              voice.speak("call-clarify-${System.nanoTime()}", retryLine, prefs, flush = true)
+              return@startListening
+            }
+          }
+        }
+
+        // 2. Filtro de palabra clave en segundo plano cuando el móvil está minimizado.
         val applyWakeFilter =
           !isAppInForeground &&
             prefs.backgroundListeningConsent &&
@@ -985,39 +1255,79 @@ class AlphaAppViewModel(
             !awaitingWakeFollowUp &&
             !pendingShareVoiceStart
 
-        if (applyWakeFilter) {
-          when (val match = WakeWordHelper.evaluate(spoken)) {
-            WakeWordMatch.Ignored -> {
-              scheduleReArmListening(delayMs = 300L, autoSend = true)
+        val processedText: String =
+          if (applyWakeFilter) {
+            when (val match = WakeWordHelper.evaluate(spoken)) {
+              WakeWordMatch.Ignored -> {
+                scheduleReArmListening(delayMs = 300L, autoSend = true)
+                return@startListening
+              }
+              WakeWordMatch.WakeOnly -> {
+                awaitingWakeFollowUp = true
+                voice.speak(
+                  messageId = "wake-ack-${System.nanoTime()}",
+                  rawText = "Dime.",
+                  prefs = prefs,
+                  flush = true,
+                )
+                return@startListening
+              }
+              is WakeWordMatch.Command -> {
+                awaitingWakeFollowUp = false
+                match.cleanPrompt
+              }
             }
-            WakeWordMatch.WakeOnly -> {
-              awaitingWakeFollowUp = true
-              voice.speak(
-                messageId = "wake-ack-${System.nanoTime()}",
-                rawText = "Dime.",
-                prefs = prefs,
-                flush = true,
-              )
-            }
-            is WakeWordMatch.Command -> {
-              awaitingWakeFollowUp = false
-              sendMessage(overrideText = match.cleanPrompt, forceAutoSpeak = true)
-            }
+          } else {
+            awaitingWakeFollowUp = false
+            spoken
           }
-        } else if (awaitingWakeFollowUp) {
-          awaitingWakeFollowUp = false
-          sendMessage(overrideText = spoken, forceAutoSpeak = true)
-        } else if (autoSendFromVoiceMode || pendingShareVoiceStart || !isAppInForeground) {
+
+        // 3. Comandos locales instantáneos y llamadas directas (0 cuota y búsqueda local garantizada en agenda).
+        when (val localCmd = LocalVoiceCommandRouter.routeDirectCommand(processedText)) {
+          LocalVoiceCommand.StopVoice -> {
+            continuousPausedByUser = true
+            voice.stopSpeaking()
+            voice.stopListening()
+            return@startListening
+          }
+          LocalVoiceCommand.SwitchToChat -> {
+            continuousPausedByUser = true
+            voice.stopListening()
+            _uiState.update { it.copy(isVoiceMode = false) }
+            return@startListening
+          }
+          LocalVoiceCommand.SwitchToVoice -> {
+            continuousPausedByUser = false
+            _uiState.update { it.copy(isVoiceMode = true) }
+            return@startListening
+          }
+          is LocalVoiceCommand.PlaceCall -> {
+            pendingShareVoiceStart = false
+            _effects.tryEmit(
+              MobileUiEffect.ResolveCallAction(
+                MobileActionItem.CallAction(
+                  contactName = localCmd.contactName,
+                  phoneNumber = localCmd.phoneNumber,
+                  simPreference = localCmd.simPreference,
+                ),
+              ),
+            )
+            return@startListening
+          }
+          null -> Unit
+        }
+
+        if (autoSendFromVoiceMode || pendingShareVoiceStart || !isAppInForeground) {
           pendingShareVoiceStart = false
           sendMessage(
-            overrideText = spoken,
+            overrideText = processedText,
             forceAutoSpeak = !isAppInForeground || autoSendFromVoiceMode,
           )
         } else {
           _uiState.update { current ->
             val merged =
-              if (current.composerText.isBlank()) spoken
-              else "${current.composerText.trimEnd()} $spoken"
+              if (current.composerText.isBlank()) processedText
+              else "${current.composerText.trimEnd()} $processedText"
             current.copy(composerText = merged, hubBannerError = null)
           }
         }
@@ -1107,6 +1417,12 @@ class AlphaAppViewModel(
         continuousPausedByUser = false
       }
       _effects.tryEmit(MobileUiEffect.SetBackgroundService(nextPrefs.backgroundListeningConsent))
+    }
+    if (!nextPrefs.sharedMemorySyncEnabled) {
+      storage.clearSharedMemories()
+      _uiState.update { it.copy(sharedMemories = emptyList()) }
+    } else if (!prevPrefs.sharedMemorySyncEnabled && nextPrefs.sharedMemorySyncEnabled) {
+      syncSharedMemories(silent = true)
     }
     val nextSession = current.copy(voicePrefs = nextPrefs)
     storage.save(nextSession)
@@ -1226,6 +1542,7 @@ class AlphaAppViewModel(
           route = AlphaRoute.ACTIVATION,
           session = wiped,
           messages = emptyList(),
+          sharedMemories = emptyList(),
           liveSubtitleText = "",
           pendingAttachment = null,
           pendingCallConfirmation = null,

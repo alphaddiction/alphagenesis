@@ -28,6 +28,8 @@ data class VoicePreferences(
   val continuousLoop: Boolean = true,
   val backgroundListeningConsent: Boolean = false,
   val wakeWordInBackground: Boolean = true,
+  val autoDialSavedContacts: Boolean = true,
+  val sharedMemorySyncEnabled: Boolean = true,
   val preferSpeakerphone: Boolean = true,
   val saveHistoryLocally: Boolean = true,
   val biometricLockEnabled: Boolean = false,
@@ -142,7 +144,25 @@ sealed interface MobileActionItem {
     val startIso: String = "",
     val notes: String = "",
   ) : MobileActionItem
+
+  @Serializable
+  data class MemorySaveAction(
+    val category: String = "Knowledge",
+    val content: String,
+    val title: String = "",
+  ) : MobileActionItem
 }
+
+@Serializable
+data class SharedMemoryItem(
+  val id: String,
+  val category: String = "Knowledge",
+  val title: String = "",
+  val content: String,
+  val source: String = "android",
+  val importance: Int = 7,
+  val updatedAt: String = "",
+)
 
 data class SimSlotInfo(
   val slotIndex: Int,
@@ -158,6 +178,7 @@ data class PendingCallConfirmation(
   val detectionSource: String,
   val selectedAccountHandleId: String?,
   val availableSims: List<SimSlotInfo>,
+  val isSavedContact: Boolean = false,
 )
 
 data class PendingAttachment(

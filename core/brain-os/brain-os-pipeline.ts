@@ -191,14 +191,29 @@ export class BrainOS {
     let historyContext = '';
     if (persistentMemoryAllowed) {
       try {
-        const relevant = await memoryOS.searchRelevantMemories(message, {
-          workspaceId: workspacePath,
-          limit: 6
-        });
-        if (relevant.length > 0) {
-          historyContext = relevant
-            .map((m) => `[${m.category}] ${m.title}: ${m.content.slice(0, 320)}`)
-            .join('\n');
+        const { fetchSharedCloudMemories } = require('../memory-os/cloud-memory-sync');
+        const [relevant, cloudMemories] = await Promise.all([
+          memoryOS.searchRelevantMemories(message, {
+            workspaceId: workspacePath,
+            limit: 6
+          }),
+          fetchSharedCloudMemories({ queryText: message, limit: 6 }).catch(() => [])
+        ]);
+        const seenContent = new Set<string>();
+        const lines: string[] = [];
+        for (const m of relevant) {
+          const key = String(m.content || '').trim().toLowerCase();
+          if (key) seenContent.add(key);
+          lines.push(`[${m.category}] ${m.title}: ${m.content.slice(0, 320)}`);
+        }
+        for (const cm of cloudMemories) {
+          const key = String(cm.content || '').trim().toLowerCase();
+          if (!key || seenContent.has(key)) continue;
+          seenContent.add(key);
+          lines.push(`[${cm.category} · ${cm.source === 'android' ? 'Móvil' : 'Cloud'}] ${cm.title}: ${String(cm.content).slice(0, 320)}`);
+        }
+        if (lines.length > 0) {
+          historyContext = lines.join('\n');
         }
       } catch (e) {
         this.logError(requestId, 'Fallo al recuperar contexto relevante de Memory OS');

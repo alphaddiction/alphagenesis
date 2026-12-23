@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
@@ -97,6 +98,7 @@ import com.alphagenesis.mobile.core.MessageRole
 import com.alphagenesis.mobile.core.MobileActionItem
 import com.alphagenesis.mobile.core.PendingAttachment
 import com.alphagenesis.mobile.core.PendingCallConfirmation
+import com.alphagenesis.mobile.core.SpanishPhoneNumberParser
 import com.alphagenesis.mobile.core.VoicePreferences
 import com.alphagenesis.mobile.core.VoiceStageState
 import com.alphagenesis.mobile.ui.AlphaUiState
@@ -194,6 +196,7 @@ fun AlphaMobileScreen(
   onToggleSpeakMessage: (ChatMessage) -> Unit,
   onExecuteMobileAction: (MobileActionItem) -> Unit,
   onSelectCallSim: (String?, String) -> Unit,
+  onUpdateCallNumber: (String) -> Unit,
   onConfirmPlaceCall: (PendingCallConfirmation) -> Unit,
   onDismissCallConfirmation: () -> Unit,
   onDismissBanners: () -> Unit,
@@ -204,6 +207,10 @@ fun AlphaMobileScreen(
   onToggleBackgroundConsent: (Boolean) -> Unit,
   onToggleCallsConsent: (Boolean) -> Unit,
   onSetTelemetryEnabled: (Boolean) -> Unit,
+  onRequestBatteryOptimization: () -> Unit,
+  onSyncSharedMemories: () -> Unit,
+  onDeleteSharedMemory: (String) -> Unit,
+  onClearSharedMemories: () -> Unit,
   onCheckAppUpdate: () -> Unit,
   onInstallAppUpdate: () -> Unit,
   onDismissUpdateBanner: () -> Unit,
@@ -347,6 +354,7 @@ fun AlphaMobileScreen(
           confirmation = uiState.pendingCallConfirmation,
           horizontalPad = horizontalPad,
           onSelectSim = onSelectCallSim,
+          onUpdateNumber = onUpdateCallNumber,
           onConfirm = { onConfirmPlaceCall(uiState.pendingCallConfirmation) },
           onCancel = onDismissCallConfirmation,
         )
@@ -436,6 +444,9 @@ fun AlphaMobileScreen(
         updateBusy = uiState.updateBusy,
         updateDownloadProgress = uiState.updateDownloadProgress,
         updateStatusMessage = uiState.updateStatusMessage,
+        sharedMemories = uiState.sharedMemories,
+        sharedMemoryBusy = uiState.sharedMemoryBusy,
+        isBatteryOptimizationExempt = uiState.isBatteryOptimizationExempt,
         emergencyBusy = uiState.emergencyBusy,
         biometricHardwareAvailable = biometricHardwareAvailable,
         onDismiss = onDismissControls,
@@ -444,6 +455,10 @@ fun AlphaMobileScreen(
         onToggleBackgroundConsent = onToggleBackgroundConsent,
         onToggleCallsConsent = onToggleCallsConsent,
         onSetTelemetryEnabled = onSetTelemetryEnabled,
+        onRequestBatteryOptimization = onRequestBatteryOptimization,
+        onSyncSharedMemories = onSyncSharedMemories,
+        onDeleteSharedMemory = onDeleteSharedMemory,
+        onClearSharedMemories = onClearSharedMemories,
         onCheckAppUpdate = onCheckAppUpdate,
         onInstallAppUpdate = onInstallAppUpdate,
         onClearChat = onClearChat,
@@ -864,6 +879,7 @@ private fun CallConfirmationCard(
   confirmation: PendingCallConfirmation,
   horizontalPad: Dp,
   onSelectSim: (String?, String) -> Unit,
+  onUpdateNumber: (String) -> Unit,
   onConfirm: () -> Unit,
   onCancel: () -> Unit,
 ) {
@@ -885,17 +901,46 @@ private fun CallConfirmationCard(
       Icon(Icons.Rounded.Call, contentDescription = null, tint = AlphaCyan, modifier = Modifier.size(18.dp))
       Column(modifier = Modifier.weight(1f)) {
         Text(
-          text = "Llamar a ${confirmation.displayName}",
+          text =
+            if (confirmation.isSavedContact) "Llamar a ${confirmation.displayName}"
+            else "Número dictado (sin guardar)",
           color = TextPrimary,
           fontWeight = FontWeight.Bold,
           fontSize = 14.sp,
         )
         Text(
-          text = "${confirmation.phoneNumber} · ${confirmation.detectedSimLabel} (${confirmation.detectionSource})",
+          text = "${SpanishPhoneNumberParser.formatForDisplay(confirmation.phoneNumber)} · ${confirmation.detectedSimLabel} (${confirmation.detectionSource})",
           color = TextMuted,
           fontSize = 11.5.sp,
         )
       }
+    }
+
+    if (!confirmation.isSavedContact) {
+      OutlinedTextField(
+        value = confirmation.phoneNumber,
+        onValueChange = onUpdateNumber,
+        singleLine = true,
+        label = { Text("Número a marcar (puedes corregirlo por voz o aquí)", fontSize = 11.sp) },
+        keyboardOptions =
+          KeyboardOptions(
+            keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
+            imeAction = ImeAction.Done,
+          ),
+        colors =
+          OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = AlphaCyan,
+            unfocusedBorderColor = ObsidianBorder,
+            focusedTextColor = TextPrimary,
+            unfocusedTextColor = TextPrimary,
+          ),
+        modifier = Modifier.fillMaxWidth(),
+      )
+      Text(
+        text = "Voz rápida: di \"sí llama\", \"cancela\", \"termina en 09\" o \"por la SIM 2\".",
+        color = AlphaPurpleSoft,
+        fontSize = 11.sp,
+      )
     }
 
     if (confirmation.availableSims.size > 1) {
@@ -1206,6 +1251,8 @@ private fun ActionQuickButton(
         Triple("Añadir al Calendario", Icons.Rounded.CalendarMonth, AlphaBlue)
       is MobileActionItem.ReminderAction ->
         Triple("Recordatorio: ${action.title}", Icons.Rounded.CalendarMonth, AlphaGold)
+      is MobileActionItem.MemorySaveAction ->
+        Triple("Guardado en memoria", Icons.Rounded.Psychology, AlphaPurpleSoft)
     }
 
   Row(

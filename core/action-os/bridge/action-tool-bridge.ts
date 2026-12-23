@@ -1708,6 +1708,7 @@ export class ActionToolBridge {
             break;
           }
           const { memoryOS } = require('../../memory-os');
+          const { pushSharedCloudMemory } = require('../../memory-os/cloud-memory-sync');
           const validCats = new Set(['Knowledge', 'Preference', 'Decision', 'FileInsight', 'Goal', 'Task', 'Workspace']);
           const category = validCats.has(toolArgs.category) ? toolArgs.category : 'Knowledge';
           const tags = typeof toolArgs.tags === 'string'
@@ -1725,24 +1726,53 @@ export class ActionToolBridge {
             metadata: { requestId, source: 'action_tool_bridge' },
             importance
           });
+          void pushSharedCloudMemory({
+            id: created.id,
+            category: created.category,
+            title: created.title,
+            content: created.content,
+            importance: created.importance
+          });
           result = { saved: true, id: created.id, category: created.category, title: created.title };
           break;
         }
 
         case 'memory_search': {
           const { memoryOS } = require('../../memory-os');
-          const found = await memoryOS.searchRelevantMemories(String(toolArgs.query || ''), {
-            workspaceId: workspacePath,
-            limit: Number(toolArgs.limit) || 6
-          });
-          result = found.map((m: any) => ({
-            id: m.id,
-            category: m.category,
-            title: m.title,
-            content: m.content,
-            importance: m.importance,
-            createdAt: m.createdAt
-          }));
+          const { fetchSharedCloudMemories } = require('../../memory-os/cloud-memory-sync');
+          const queryStr = String(toolArgs.query || '');
+          const limitNum = Number(toolArgs.limit) || 6;
+          const [found, cloudFound] = await Promise.all([
+            memoryOS.searchRelevantMemories(queryStr, {
+              workspaceId: workspacePath,
+              limit: limitNum
+            }),
+            fetchSharedCloudMemories({ queryText: queryStr, limit: limitNum })
+          ]);
+          const seen = new Set(found.map((m: any) => String(m.content || '').trim().toLowerCase()));
+          const merged = [
+            ...found.map((m: any) => ({
+              id: m.id,
+              category: m.category,
+              title: m.title,
+              content: m.content,
+              importance: m.importance,
+              source: 'desktop',
+              createdAt: m.createdAt
+            })),
+            ...cloudFound
+              .filter((c: any) => !seen.has(String(c.content || '').trim().toLowerCase()))
+              .map((c: any) => ({
+                id: c.id,
+                category: c.category,
+                title: c.title,
+                content: c.content,
+                importance: c.importance,
+                source: c.source,
+                createdAt: c.createdAt
+              }))
+          ].slice(0, limitNum);
+          result = merged;
           break;
         }
 

@@ -7,6 +7,7 @@ import android.util.Base64
 import com.alphagenesis.mobile.BuildConfig
 import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.SessionConfig
+import com.alphagenesis.mobile.core.SharedMemoryItem
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.util.UUID
@@ -26,6 +27,9 @@ interface SessionStorage {
   fun loadHistory(): List<ChatMessage>
   fun saveHistory(messages: List<ChatMessage>)
   fun clearHistory()
+  fun loadSharedMemories(): List<SharedMemoryItem> = emptyList()
+  fun saveSharedMemories(items: List<SharedMemoryItem>) {}
+  fun clearSharedMemories() {}
 }
 
 class InMemorySessionStorage(
@@ -37,6 +41,7 @@ class InMemorySessionStorage(
 ) : SessionStorage {
   private var current: SessionConfig = initial
   private var history: List<ChatMessage> = emptyList()
+  private var sharedMemories: List<SharedMemoryItem> = emptyList()
 
   override fun load(): SessionConfig = current
 
@@ -47,12 +52,14 @@ class InMemorySessionStorage(
   override fun clearToken(): SessionConfig {
     current = current.copy(token = "", planSnapshot = null)
     history = emptyList()
+    sharedMemories = emptyList()
     return current
   }
 
   override fun wipeAll(): SessionConfig {
     current = SessionConfig(gatewayUrl = current.gatewayUrl, deviceId = current.deviceId)
     history = emptyList()
+    sharedMemories = emptyList()
     return current
   }
 
@@ -71,6 +78,16 @@ class InMemorySessionStorage(
 
   override fun clearHistory() {
     history = emptyList()
+  }
+
+  override fun loadSharedMemories(): List<SharedMemoryItem> = sharedMemories
+
+  override fun saveSharedMemories(items: List<SharedMemoryItem>) {
+    sharedMemories = items.take(60)
+  }
+
+  override fun clearSharedMemories() {
+    sharedMemories = emptyList()
   }
 }
 
@@ -132,6 +149,7 @@ class AndroidKeyStoreSessionStorage(context: Context) : SessionStorage {
     val cleared = load().copy(token = "", planSnapshot = null)
     save(cleared)
     clearHistory()
+    clearSharedMemories()
     return cleared
   }
 
@@ -144,6 +162,7 @@ class AndroidKeyStoreSessionStorage(context: Context) : SessionStorage {
       )
     save(clean)
     clearHistory()
+    clearSharedMemories()
     return clean
   }
 
@@ -175,6 +194,34 @@ class AndroidKeyStoreSessionStorage(context: Context) : SessionStorage {
 
   override fun clearHistory() {
     prefs.edit().remove(KEY_ENCRYPTED_HISTORY).apply()
+  }
+
+  override fun loadSharedMemories(): List<SharedMemoryItem> {
+    val encoded = prefs.getString(KEY_ENCRYPTED_MEMORIES, null) ?: return emptyList()
+    return try {
+      val decrypted = decrypt(encoded)
+      json.decodeFromString(ListSerializer(SharedMemoryItem.serializer()), decrypted)
+    } catch (_: Exception) {
+      prefs.edit().remove(KEY_ENCRYPTED_MEMORIES).apply()
+      emptyList()
+    }
+  }
+
+  override fun saveSharedMemories(items: List<SharedMemoryItem>) {
+    val capped = items.take(60)
+    if (capped.isEmpty()) {
+      clearSharedMemories()
+      return
+    }
+    try {
+      val serialized = json.encodeToString(ListSerializer(SharedMemoryItem.serializer()), capped)
+      val encrypted = encrypt(serialized)
+      prefs.edit().putString(KEY_ENCRYPTED_MEMORIES, encrypted).apply()
+    } catch (_: Exception) {}
+  }
+
+  override fun clearSharedMemories() {
+    prefs.edit().remove(KEY_ENCRYPTED_MEMORIES).apply()
   }
 
   private fun getOrCreateKey(): SecretKey {
@@ -227,6 +274,7 @@ class AndroidKeyStoreSessionStorage(context: Context) : SessionStorage {
     private const val PREFS_NAME = "alpha_secure_vault"
     private const val KEY_ENCRYPTED_SESSION = "session_v1"
     private const val KEY_ENCRYPTED_HISTORY = "history_v1"
+    private const val KEY_ENCRYPTED_MEMORIES = "shared_memories_v1"
     private const val KEY_DEVICE_ID = "device_id_v1"
   }
 }

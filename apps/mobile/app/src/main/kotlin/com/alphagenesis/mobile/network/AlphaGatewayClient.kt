@@ -5,8 +5,10 @@ import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.CloudPlanSnapshot
 import com.alphagenesis.mobile.core.MessageRole
 import com.alphagenesis.mobile.core.PendingAttachment
+import com.alphagenesis.mobile.core.SharedMemoryItem
 import java.io.IOException
 import java.net.URI
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -115,6 +117,26 @@ interface GatewayService {
     message: String,
     stack: String? = null,
   )
+
+  suspend fun fetchSharedMemories(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+  ): Result<List<SharedMemoryItem>> = Result.success(emptyList())
+
+  suspend fun saveSharedMemory(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    item: SharedMemoryItem,
+  ): Result<List<SharedMemoryItem>> = Result.success(listOf(item))
+
+  suspend fun deleteSharedMemory(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    memoryId: String?,
+  ): Result<List<SharedMemoryItem>> = Result.success(emptyList())
 }
 
 class AlphaGatewayClient(
@@ -580,6 +602,133 @@ class AlphaGatewayClient(
             .build()
         httpClient.newCall(request).execute().close()
       }
+    }
+  }
+
+  override suspend fun fetchSharedMemories(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+  ): Result<List<SharedMemoryItem>> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        require(token.isNotBlank()) { "Sesión incompleta." }
+        val request =
+          Request.Builder()
+            .url("$baseUrl/v1/memory")
+            .get()
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+        executeJsonAllowingMissingRoute(request) { obj -> parseSharedMemoryList(obj) }
+      }
+    }
+
+  override suspend fun saveSharedMemory(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    item: SharedMemoryItem,
+  ): Result<List<SharedMemoryItem>> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        require(token.isNotBlank()) { "Sesión incompleta." }
+        val payload =
+          buildJsonObject {
+            put("id", JsonPrimitive(item.id))
+            put("category", JsonPrimitive(item.category))
+            put("title", JsonPrimitive(item.title.ifBlank { item.content.take(60) }))
+            put("content", JsonPrimitive(item.content))
+            put("source", JsonPrimitive("android"))
+            put("importance", JsonPrimitive(item.importance))
+          }
+        val request =
+          Request.Builder()
+            .url("$baseUrl/v1/memory")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+        executeJsonAllowingMissingRoute(request) { obj -> parseSharedMemoryList(obj) }
+      }
+    }
+
+  override suspend fun deleteSharedMemory(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    memoryId: String?,
+  ): Result<List<SharedMemoryItem>> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        require(token.isNotBlank()) { "Sesión incompleta." }
+        val targetUrl =
+          if (memoryId.isNullOrBlank()) "$baseUrl/v1/memory?all=true"
+          else "$baseUrl/v1/memory?id=${URLEncoder.encode(memoryId, "UTF-8")}"
+        val request =
+          Request.Builder()
+            .url(targetUrl)
+            .delete()
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+        executeJsonAllowingMissingRoute(request) { obj -> parseSharedMemoryList(obj) }
+      }
+    }
+
+  private fun executeJsonAllowingMissingRoute(
+    request: Request,
+    mapper: (JsonObject) -> List<SharedMemoryItem>,
+  ): List<SharedMemoryItem> {
+    val response =
+      try {
+        httpClient.newCall(request).execute()
+      } catch (io: IOException) {
+        throw GatewayException(0, "NETWORK_ERROR", "Sin conexión con el servidor (${io.message ?: "red"}).")
+      }
+    response.use { res ->
+      if (res.code == 404) {
+        return emptyList()
+      }
+      val rawBody = res.body?.string().orEmpty()
+      val parsed =
+        try {
+          if (rawBody.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(rawBody).jsonObject
+        } catch (_: Exception) {
+          JsonObject(emptyMap())
+        }
+      if (!res.isSuccessful) {
+        val code = parsed["code"]?.jsonPrimitive?.contentOrNull
+        val errorMsg =
+          parsed["error"]?.jsonPrimitive?.contentOrNull
+            ?: "Error del servidor (HTTP ${res.code})."
+        throw GatewayException(res.code, code, errorMsg, locksSession = res.code == 401 || res.code == 403)
+      }
+      return mapper(parsed)
+    }
+  }
+
+  private fun parseSharedMemoryList(obj: JsonObject): List<SharedMemoryItem> {
+    val arr = obj["items"] as? JsonArray ?: return emptyList()
+    return arr.mapNotNull { el ->
+      val o = el as? JsonObject ?: return@mapNotNull null
+      val id = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+      val content = o["content"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+      SharedMemoryItem(
+        id = id,
+        category = o["category"]?.jsonPrimitive?.contentOrNull ?: "Knowledge",
+        title = o["title"]?.jsonPrimitive?.contentOrNull ?: content.take(60),
+        content = content,
+        source = o["source"]?.jsonPrimitive?.contentOrNull ?: "unknown",
+        importance = o["importance"]?.jsonPrimitive?.intOrNull ?: 6,
+        updatedAt = o["updatedAt"]?.jsonPrimitive?.contentOrNull ?: "",
+      )
     }
   }
 

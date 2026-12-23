@@ -7,7 +7,9 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.CalendarContract
+import android.provider.Settings
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -110,6 +112,8 @@ class MainActivity : FragmentActivity() {
 
         var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
         var autoSpeakAfterPhoto by remember { mutableStateOf(false) }
+        var pendingCallActionAfterPermission by remember { mutableStateOf<MobileActionItem.CallAction?>(null) }
+        var launchCallPermissionsPicker by remember { mutableStateOf<(() -> Unit)?>(null) }
 
         val voiceStageState =
           when {
@@ -154,6 +158,62 @@ class MainActivity : FragmentActivity() {
             }
           }
 
+        fun triggerMobileAction(action: MobileActionItem) {
+          when (action) {
+            is MobileActionItem.CallAction -> {
+              if (!DualSimCaller.hasBasicSimDetectionPermissions(appContext)) {
+                pendingCallActionAfterPermission = action
+                runCatching {
+                  launchCallPermissionsPicker?.invoke()
+                    ?: throw IllegalStateException("Selector de permisos no inicializado.")
+                }.onFailure { err ->
+                  pendingCallActionAfterPermission = null
+                  vm.showHubError(err.message ?: "No se pudieron solicitar los permisos de llamada.")
+                }
+                return
+              }
+
+              val resolved = DualSimCaller.resolveCallConfirmation(appContext, action)
+              if (resolved == null) {
+                vm.announceCallNotFound(action.contactName)
+                return
+              }
+
+              val shouldAutoDial =
+                resolved.isSavedContact &&
+                  vm.uiState.value.session.voicePrefs.autoDialSavedContacts &&
+                  DualSimCaller.hasCallingPermissions(appContext)
+              if (shouldAutoDial) {
+                vm.announceDirectSavedCall(resolved)
+                val started =
+                  DualSimCaller.placeDirectOrDialCall(
+                    appContext,
+                    resolved.phoneNumber,
+                    resolved.selectedAccountHandleId,
+                  )
+                if (!started) {
+                  vm.showHubError("No se pudo iniciar la llamada en este dispositivo.")
+                }
+              } else {
+                vm.presentCallConfirmationAndSpeak(resolved)
+              }
+            }
+            is MobileActionItem.ReminderAction -> {
+              val summary =
+                AlphaReminderScheduler.scheduleReminder(
+                  appContext,
+                  action.title,
+                  action.minutesFromNow,
+                  action.targetTimeHHmm,
+                )
+              vm.showHubSuccess(summary)
+            }
+            is MobileActionItem.WhatsAppAction -> openWhatsAppDraft(action.phone, action.text)
+            is MobileActionItem.CalendarAction -> openCalendarInsert(action.title, action.notes)
+            is MobileActionItem.MemorySaveAction -> Unit
+          }
+        }
+
         val callPermissionLauncher =
           rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
@@ -161,14 +221,29 @@ class MainActivity : FragmentActivity() {
             val hasBasicSim = DualSimCaller.hasBasicSimDetectionPermissions(appContext)
             val hasFullCall = DualSimCaller.hasCallingPermissions(appContext)
             vm.updateVoicePreferences { it.copy(callsModuleEnabled = hasBasicSim) }
-            when {
-              hasFullCall -> vm.showHubSuccess("Módulo Dual-SIM activado.")
-              hasBasicSim ->
-                vm.showHubSuccess("Detección Dual-SIM activada (se abrirá el marcador al confirmar llamadas).")
-              else ->
-                vm.showHubError("Para usar la detección Dual-SIM se necesitan permisos de Contactos y Teléfono.")
+            val deferred = pendingCallActionAfterPermission
+            pendingCallActionAfterPermission = null
+            if (hasBasicSim && deferred != null) {
+              triggerMobileAction(deferred)
+            } else {
+              when {
+                hasFullCall -> vm.showHubSuccess("Módulo Dual-SIM activado.")
+                hasBasicSim ->
+                  vm.showHubSuccess("Detección Dual-SIM activada (se abrirá el marcador al confirmar llamadas).")
+                else ->
+                  vm.showHubError("Para usar la detección Dual-SIM se necesitan permisos de Contactos y Teléfono.")
+              }
             }
           }
+        launchCallPermissionsPicker = {
+          callPermissionLauncher.launch(
+            arrayOf(
+              Manifest.permission.READ_CONTACTS,
+              Manifest.permission.CALL_PHONE,
+              Manifest.permission.READ_PHONE_STATE,
+            ),
+          )
+        }
 
         val galleryPicker =
           rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -254,64 +329,22 @@ class MainActivity : FragmentActivity() {
           }
         }
 
-        fun triggerMobileAction(action: MobileActionItem) {
-          when (action) {
-            is MobileActionItem.CallAction -> {
-              val resolved = DualSimCaller.resolveCallConfirmation(appContext, action)
-              if (resolved != null) {
-                vm.setPendingCallConfirmation(resolved)
-              } else if (!DualSimCaller.hasBasicSimDetectionPermissions(appContext)) {
-                runCatching {
-                  callPermissionLauncher.launch(
-                    arrayOf(
-                      Manifest.permission.READ_CONTACTS,
-                      Manifest.permission.CALL_PHONE,
-                      Manifest.permission.READ_PHONE_STATE,
-                    ),
-                  )
-                }.onFailure { err ->
-                  vm.showHubError(err.message ?: "No se pudieron solicitar los permisos de llamada.")
-                }
-              } else {
-                vm.showHubError("No encontré ese contacto o teléfono.")
-              }
-            }
-            is MobileActionItem.ReminderAction -> {
-              val summary =
-                AlphaReminderScheduler.scheduleReminder(
-                  appContext,
-                  action.title,
-                  action.minutesFromNow,
-                  action.targetTimeHHmm,
-                )
-              vm.showHubSuccess(summary)
-            }
-            is MobileActionItem.WhatsAppAction -> openWhatsAppDraft(action.phone, action.text)
-            is MobileActionItem.CalendarAction -> openCalendarInsert(action.title, action.notes)
-          }
-        }
-
-        LaunchedEffect(uiState.route) {
-          if (uiState.route == AlphaRoute.BIOMETRIC_LOCK) {
-            launchBiometricPrompt()
-          }
-          if (uiState.route == AlphaRoute.HUB && pendingRecoveredCrash != null) {
-            vm.reportRecoveredCrash(pendingRecoveredCrash.message, pendingRecoveredCrash.stack)
-          }
-          if (uiState.route == AlphaRoute.HUB && pendingShareIntent != null) {
-            val shared = pendingShareIntent
-            pendingShareIntent = null
-            if (shared?.action == Intent.ACTION_SEND) {
-              scope.launch { handleIncomingShareIntent(shared, vm) }
-            }
-          }
-        }
-
         LaunchedEffect(Unit) {
           vm.effects.collect { eff ->
             when (eff) {
               MobileUiEffect.RequestMicAndStartVoice -> ensureMicAndStartVoice()
               is MobileUiEffect.ResolveCallAction -> triggerMobileAction(eff.action)
+              is MobileUiEffect.PlaceCallDirect -> {
+                val started =
+                  DualSimCaller.placeDirectOrDialCall(
+                    appContext,
+                    eff.phoneNumber,
+                    eff.accountHandleId,
+                  )
+                if (!started) {
+                  vm.showHubError("No se pudo iniciar la llamada en este dispositivo.")
+                }
+              }
               is MobileUiEffect.ScheduleReminder -> triggerMobileAction(eff.action)
               is MobileUiEffect.SetBackgroundService -> {
                 if (eff.enabled) {
@@ -339,6 +372,23 @@ class MainActivity : FragmentActivity() {
                   AlphaVoiceService.stop(appContext)
                 }
               }
+            }
+          }
+        }
+
+        // Efecto de arranque por ruta (mantenido después de triggerMobileAction)
+        LaunchedEffect(uiState.route) {
+          if (uiState.route == AlphaRoute.BIOMETRIC_LOCK) {
+            launchBiometricPrompt()
+          }
+          if (uiState.route == AlphaRoute.HUB && pendingRecoveredCrash != null) {
+            vm.reportRecoveredCrash(pendingRecoveredCrash.message, pendingRecoveredCrash.stack)
+          }
+          if (uiState.route == AlphaRoute.HUB && pendingShareIntent != null) {
+            val shared = pendingShareIntent
+            pendingShareIntent = null
+            if (shared?.action == Intent.ACTION_SEND) {
+              scope.launch { handleIncomingShareIntent(shared, vm) }
             }
           }
         }
@@ -413,6 +463,7 @@ class MainActivity : FragmentActivity() {
                 onToggleSpeakMessage = vm::toggleSpeakMessage,
                 onExecuteMobileAction = ::triggerMobileAction,
                 onSelectCallSim = vm::updatePendingCallSim,
+                onUpdateCallNumber = vm::updatePendingCallNumber,
                 onConfirmPlaceCall = { call ->
                   vm.setPendingCallConfirmation(null)
                   val started =
@@ -452,6 +503,10 @@ class MainActivity : FragmentActivity() {
                   }
                 },
                 onSetTelemetryEnabled = vm::setTelemetryEnabled,
+                onRequestBatteryOptimization = { openBatteryOptimizationSettings() },
+                onSyncSharedMemories = { vm.syncSharedMemories(silent = false) },
+                onDeleteSharedMemory = vm::deleteSharedMemoryItem,
+                onClearSharedMemories = vm::clearAllSharedMemories,
                 onCheckAppUpdate = { vm.checkAppUpdate(silent = false) },
                 onInstallAppUpdate = vm::installAvailableUpdate,
                 onDismissUpdateBanner = vm::dismissUpdateBanner,
@@ -469,13 +524,42 @@ class MainActivity : FragmentActivity() {
     ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.RECORD_AUDIO) ==
       PackageManager.PERMISSION_GRANTED
 
+  private fun isIgnoringBatteryOptimizations(): Boolean {
+    val pm = runCatching { getSystemService(PowerManager::class.java) }.getOrNull() ?: return false
+    return runCatching { pm.isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
+  }
+
+  private fun openBatteryOptimizationSettings() {
+    val direct =
+      Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.parse("package:$packageName"),
+      )
+    val fallbackList = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    val fallbackApp =
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+    runCatching { startActivity(direct) }
+      .onFailure {
+        runCatching { startActivity(fallbackList) }
+          .onFailure { runCatching { startActivity(fallbackApp) } }
+      }
+  }
+
   override fun onStart() {
     super.onStart()
-    viewModelRef?.setAppRuntimeState(inForeground = true, micGranted = hasRecordAudioPermission())
+    viewModelRef?.setAppRuntimeState(
+      inForeground = true,
+      micGranted = hasRecordAudioPermission(),
+      batteryExempt = isIgnoringBatteryOptimizations(),
+    )
   }
 
   override fun onStop() {
-    viewModelRef?.setAppRuntimeState(inForeground = false, micGranted = hasRecordAudioPermission())
+    viewModelRef?.setAppRuntimeState(
+      inForeground = false,
+      micGranted = hasRecordAudioPermission(),
+      batteryExempt = isIgnoringBatteryOptimizations(),
+    )
     super.onStop()
   }
 

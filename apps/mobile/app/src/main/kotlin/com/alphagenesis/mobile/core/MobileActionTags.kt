@@ -6,7 +6,7 @@ data class ParsedAssistantResponse(
 )
 
 object MobileActionTags {
-  private val completeActionRegex = Regex("""\[ACTION_(CALL|REMINDER|WHATSAPP|CALENDAR)\|([^\]]*)]""")
+  private val completeActionRegex = Regex("""\[ACTION_(CALL|REMINDER|WHATSAPP|CALENDAR|MEMORY)\|([^\]]*)]""")
   private val trailingPartialTagRegex = Regex("""\[ACTION_[^\]]*$""")
 
   fun stripForStreamingPreview(raw: String): String {
@@ -51,7 +51,10 @@ object MobileActionTags {
     return when (type) {
       "CALL" -> {
         val name = params["name"].orEmpty()
-        val number = params["number"].orEmpty()
+        val rawNumber = params["number"].orEmpty()
+        val number =
+          if (rawNumber.isBlank()) ""
+          else SpanishPhoneNumberParser.extractPhoneNumber(rawNumber) ?: rawNumber.filter { it.isDigit() || it == '+' }
         if (name.isBlank() && number.isBlank()) return null
         val sim = params["sim"].orEmpty().ifBlank { "auto" }
         MobileActionItem.CallAction(contactName = name, phoneNumber = number, simPreference = sim)
@@ -75,6 +78,15 @@ object MobileActionTags {
           title = title,
           startIso = params["start"].orEmpty(),
           notes = params["notes"].orEmpty(),
+        )
+      }
+      "MEMORY" -> {
+        val text = (params["text"] ?: params["content"]).orEmpty().trim()
+        if (text.isBlank()) return null
+        MobileActionItem.MemorySaveAction(
+          category = params["category"].orEmpty().ifBlank { "Knowledge" },
+          content = text,
+          title = params["title"].orEmpty().ifBlank { text.take(60) },
         )
       }
       else -> null

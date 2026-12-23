@@ -3,7 +3,10 @@ package com.alphagenesis.mobile.ui
 import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.CloudPlanSnapshot
 import com.alphagenesis.mobile.core.PendingAttachment
+import com.alphagenesis.mobile.core.PendingCallConfirmation
 import com.alphagenesis.mobile.core.SessionConfig
+import com.alphagenesis.mobile.core.SharedMemoryItem
+import com.alphagenesis.mobile.core.SimSlotInfo
 import com.alphagenesis.mobile.core.VoicePreferences
 import com.alphagenesis.mobile.media.NoopVoiceController
 import com.alphagenesis.mobile.media.VoiceController
@@ -25,6 +28,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -284,6 +288,100 @@ class AlphaAppViewModelTest {
     assertEquals(AlphaRoute.HUB, vm.uiState.value.route)
   }
 
+  @Test
+  fun pendingCallVoiceAllowsNumberEditAndConfirmWithoutQuota() = runTest {
+    val active =
+      SessionConfig(
+        gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+        token = "ALPHA-CALL-01",
+        username = "Alberto",
+        deviceId = "andr_call",
+        planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse", maxDevices = 2),
+      )
+    val fakeVoice = FakeControllableVoiceController()
+    val fakeGateway = FakeGatewayService()
+    val vm =
+      AlphaAppViewModel(
+        storage = InMemorySessionStorage(active),
+        gateway = fakeGateway,
+        voice = fakeVoice,
+        splashDelayMs = 0L,
+      )
+    advanceUntilIdle()
+    val collectedEffects = mutableListOf<MobileUiEffect>()
+    val job = launch { vm.effects.collect { collectedEffects.add(it) } }
+
+    vm.setAppRuntimeState(inForeground = true, micGranted = true)
+    vm.presentCallConfirmationAndSpeak(
+      PendingCallConfirmation(
+        displayName = "642 35 12 08",
+        phoneNumber = "642351208",
+        detectedSimLabel = "SIM 1",
+        detectionSource = "SIM predeterminada",
+        selectedAccountHandleId = "sim1_handle",
+        availableSims = listOf(SimSlotInfo(1, "SIM 1", "sim1_handle", 1)),
+        isSavedContact = false,
+      ),
+    )
+    advanceTimeBy(300L)
+    advanceUntilIdle()
+    assertTrue(fakeVoice.startListeningCalls >= 1)
+
+    fakeVoice.triggerResult("no, termina en 99")
+    assertEquals("642351299", vm.uiState.value.pendingCallConfirmation?.phoneNumber)
+
+    fakeVoice.triggerResult("sí, te lo confirmo")
+    advanceUntilIdle()
+    assertEquals(null, vm.uiState.value.pendingCallConfirmation)
+    assertTrue(
+      collectedEffects.any {
+        it is MobileUiEffect.PlaceCallDirect && it.phoneNumber == "642351299" && it.accountHandleId == "sim1_handle"
+      },
+    )
+    job.cancel()
+  }
+
+  @Test
+  fun sharedMemorySyncLoadsFromGatewayAndSavesActionMemoryTag() = runTest {
+    val active =
+      SessionConfig(
+        gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+        token = "ALPHA-MEM-01",
+        username = "Marta",
+        deviceId = "andr_mem",
+        planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse", maxDevices = 2),
+      )
+    val storage = InMemorySessionStorage(active)
+    val fakeGateway =
+      FakeGatewayService(
+        chatReply = "Apuntado, Marta. [ACTION_MEMORY|category=Preference|text=Prefiere SIM 2 para trabajo]",
+        initialMemories =
+          mutableListOf(
+            SharedMemoryItem(
+              id = "pc_mem_1",
+              category = "Project",
+              content = "Cliente Norte S.L. quiere facturas los lunes.",
+              source = "desktop",
+            ),
+          ),
+      )
+    val vm =
+      AlphaAppViewModel(
+        storage = storage,
+        gateway = fakeGateway,
+        voice = NoopVoiceController(),
+        splashDelayMs = 0L,
+      )
+    advanceUntilIdle()
+
+    assertTrue(vm.uiState.value.sharedMemories.any { it.id == "pc_mem_1" })
+
+    vm.sendMessage("Recuerda que prefiero SIM 2 para trabajo")
+    advanceUntilIdle()
+    assertTrue(vm.uiState.value.sharedMemories.any { it.content.contains("Prefiere SIM 2") })
+    assertTrue(fakeGateway.memories.any { it.content.contains("Prefiere SIM 2") })
+  }
+
   private class FakeControllableVoiceController : VoiceController {
     private val _speaking = MutableStateFlow<String?>(null)
     private val _listening = MutableStateFlow(false)
@@ -382,9 +480,12 @@ class AlphaAppViewModelTest {
 
   private class FakeGatewayService(
     private val chatFailure: Throwable? = null,
+    private val chatReply: String = "Sí, Marta.",
+    initialMemories: MutableList<SharedMemoryItem> = mutableListOf(),
   ) : GatewayService {
     var selfRevokeCalled = false
     var lastTelemetrySource: String? = null
+    val memories = initialMemories
 
     override suspend fun verifyToken(gatewayUrl: String, token: String, deviceId: String) =
       Result.success(CloudPlanSnapshot(plan = "pro", planName = "Alpha Pulse", maxDevices = 2, devicesUsed = 1, remainingToday = 249))
@@ -410,7 +511,21 @@ class AlphaAppViewModelTest {
       attachment: PendingAttachment?,
     ): Result<GatewayChatReply> {
       chatFailure?.let { return Result.failure(it) }
-      return Result.success(GatewayChatReply(text = "Sí, Marta.", remainingToday = 249))
+      return Result.success(GatewayChatReply(text = chatReply, remainingToday = 249))
+    }
+
+    override suspend fun fetchSharedMemories(gatewayUrl: String, token: String, deviceId: String) =
+      Result.success(memories.toList())
+
+    override suspend fun saveSharedMemory(gatewayUrl: String, token: String, deviceId: String, item: SharedMemoryItem): Result<List<SharedMemoryItem>> {
+      memories.removeAll { it.id == item.id || it.content.equals(item.content, ignoreCase = true) }
+      memories.add(0, item)
+      return Result.success(memories.toList())
+    }
+
+    override suspend fun deleteSharedMemory(gatewayUrl: String, token: String, deviceId: String, memoryId: String?): Result<List<SharedMemoryItem>> {
+      if (memoryId == null) memories.clear() else memories.removeAll { it.id == memoryId }
+      return Result.success(memories.toList())
     }
 
     override suspend fun selfRevoke(gatewayUrl: String, token: String, deviceId: String, deviceOnly: Boolean): Result<SelfRevokeOutcome> {

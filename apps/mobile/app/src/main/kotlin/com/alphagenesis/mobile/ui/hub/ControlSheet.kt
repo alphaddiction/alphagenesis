@@ -16,8 +16,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
@@ -52,10 +55,13 @@ import androidx.compose.ui.unit.sp
 import com.alphagenesis.mobile.core.AlphaPlanCatalog
 import com.alphagenesis.mobile.core.ResponseStyle
 import com.alphagenesis.mobile.core.SessionConfig
+import com.alphagenesis.mobile.core.SharedMemoryItem
 import com.alphagenesis.mobile.core.VoicePreferences
 import com.alphagenesis.mobile.ui.theme.AlphaCoral
 import com.alphagenesis.mobile.ui.theme.AlphaCoralContainer
 import com.alphagenesis.mobile.ui.theme.AlphaCyan
+import com.alphagenesis.mobile.ui.theme.AlphaEmerald
+import com.alphagenesis.mobile.ui.theme.AlphaGold
 import com.alphagenesis.mobile.ui.theme.AlphaIndigo
 import com.alphagenesis.mobile.ui.theme.AlphaPurpleSoft
 import com.alphagenesis.mobile.ui.theme.AlphaViolet
@@ -77,6 +83,9 @@ fun ControlSheet(
   updateBusy: Boolean,
   updateDownloadProgress: Int?,
   updateStatusMessage: String?,
+  sharedMemories: List<SharedMemoryItem>,
+  sharedMemoryBusy: Boolean,
+  isBatteryOptimizationExempt: Boolean,
   emergencyBusy: Boolean,
   biometricHardwareAvailable: Boolean,
   onDismiss: () -> Unit,
@@ -85,6 +94,10 @@ fun ControlSheet(
   onToggleBackgroundConsent: (Boolean) -> Unit,
   onToggleCallsConsent: (Boolean) -> Unit,
   onSetTelemetryEnabled: (Boolean) -> Unit,
+  onRequestBatteryOptimization: () -> Unit,
+  onSyncSharedMemories: () -> Unit,
+  onDeleteSharedMemory: (String) -> Unit,
+  onClearSharedMemories: () -> Unit,
   onCheckAppUpdate: () -> Unit,
   onInstallAppUpdate: () -> Unit,
   onClearChat: () -> Unit,
@@ -93,6 +106,7 @@ fun ControlSheet(
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var confirmKillAction by remember { mutableStateOf<String?>(null) }
+  var showMemoriesDialog by remember { mutableStateOf(false) }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -312,12 +326,97 @@ fun ControlSheet(
             },
           )
         }
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .clip(RoundedCornerShape(12.dp))
+              .background(ObsidianElevated)
+              .border(
+                1.dp,
+                if (isBatteryOptimizationExempt) AlphaEmerald.copy(alpha = 0.4f) else AlphaGold.copy(alpha = 0.45f),
+                RoundedCornerShape(12.dp),
+              )
+              .padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.BatteryChargingFull,
+            contentDescription = null,
+            tint = if (isBatteryOptimizationExempt) AlphaEmerald else AlphaGold,
+            modifier = Modifier.size(18.dp),
+          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text =
+                if (isBatteryOptimizationExempt) "Batería móvil: Sin restricciones"
+                else "Ahorro de batería activo",
+              color = TextPrimary,
+              fontSize = 12.5.sp,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+              text =
+                if (isBatteryOptimizationExempt) "Android no dormirá la escucha en segundo plano."
+                else "El sistema puede cortar el micro al apagar la pantalla.",
+              color = TextMuted,
+              fontSize = 11.sp,
+            )
+          }
+          if (!isBatteryOptimizationExempt) {
+            TextButton(onClick = onRequestBatteryOptimization) {
+              Text("Permitir", color = AlphaCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+          }
+        }
         SheetToggleRow(
           title = "Llamadas y detección Dual-SIM",
-          subtitle = "Busca contactos, detecta SIM guardada o elegida por voz y confirma antes de marcar",
+          subtitle = "Activa agenda, tarjetas SIM y confirmación por voz",
           checked = session.voicePrefs.callsModuleEnabled,
           onCheckedChange = onToggleCallsConsent,
         )
+        SheetToggleRow(
+          title = "Marcar automático a contactos guardados",
+          subtitle = "Contactos de tu agenda llaman directo; números sueltos piden confirmación por voz",
+          checked = session.voicePrefs.autoDialSavedContacts,
+          onCheckedChange = { checked ->
+            onUpdateVoicePrefs { it.copy(autoDialSavedContacts = checked) }
+          },
+        )
+        SheetToggleRow(
+          title = "Memoria compartida PC ↔ Móvil",
+          subtitle = "Recuerda tus preferencias y datos entre el ordenador y este teléfono",
+          checked = session.voicePrefs.sharedMemorySyncEnabled,
+          onCheckedChange = { checked ->
+            onUpdateVoicePrefs { it.copy(sharedMemorySyncEnabled = checked) }
+          },
+        )
+        if (session.voicePrefs.sharedMemorySyncEnabled) {
+          OutlinedButton(
+            onClick = {
+              onSyncSharedMemories()
+              showMemoriesDialog = true
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Psychology,
+              contentDescription = null,
+              tint = AlphaPurpleSoft,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.size(6.dp))
+            Text(
+              text =
+                if (sharedMemoryBusy) "Sincronizando recuerdos..."
+                else "Gestionar recuerdos (${sharedMemories.size})",
+              color = TextPrimary,
+              fontSize = 12.5.sp,
+            )
+          }
+        }
         if (biometricHardwareAvailable) {
           SheetToggleRow(
             title = "Bloqueo biométrico al abrir",
@@ -520,6 +619,93 @@ fun ControlSheet(
 
       Spacer(modifier = Modifier.height(12.dp))
     }
+  }
+
+  if (showMemoriesDialog) {
+    AlertDialog(
+      onDismissRequest = { showMemoriesDialog = false },
+      containerColor = ObsidianSurface,
+      title = {
+        Text(
+          text = "Memoria compartida PC ↔ Móvil",
+          color = TextPrimary,
+          fontWeight = FontWeight.Bold,
+          fontSize = 16.sp,
+        )
+      },
+      text = {
+        Column(
+          modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (sharedMemories.isEmpty()) {
+            Text(
+              text =
+                "Aún no hay recuerdos guardados en la nube de tu token. Puedes decirle a Alpha «recuerda que...» desde Windows o desde este móvil.",
+              color = TextMuted,
+              fontSize = 12.5.sp,
+            )
+          } else {
+            sharedMemories.forEach { mem ->
+              Row(
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(ObsidianCard)
+                    .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "${mem.category} · ${if (mem.source == "desktop") "PC" else "Móvil"}",
+                    color = AlphaPurpleSoft,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                  )
+                  Text(
+                    text = mem.content,
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                  )
+                }
+                IconButton(
+                  onClick = { onDeleteSharedMemory(mem.id) },
+                  modifier = Modifier.size(30.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Delete,
+                    contentDescription = "Borrar recuerdo",
+                    tint = AlphaCoral,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        if (sharedMemories.isNotEmpty()) {
+          Button(
+            onClick = {
+              onClearSharedMemories()
+              showMemoriesDialog = false
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = AlphaCoral),
+          ) {
+            Text("Borrar todo", color = TextPrimary, fontSize = 12.sp)
+          }
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showMemoriesDialog = false }) {
+          Text("Cerrar", color = TextMuted)
+        }
+      },
+    )
   }
 
   if (confirmKillAction != null) {

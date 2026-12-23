@@ -337,6 +337,49 @@ function extractRequestDeviceId(request: Request): string {
   return (request.headers.get('X-Alpha-Device-Id') || '').trim().slice(0, 64);
 }
 
+const MAX_SHARED_MEMORIES = 60;
+const MAX_SHARED_MEMORY_TEXT = 500;
+
+interface SharedMemoryRecord {
+  id: string;
+  category: string;
+  title: string;
+  content: string;
+  source: 'desktop' | 'android' | 'unknown';
+  importance: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface SharedMemoryBucket {
+  items: SharedMemoryRecord[];
+  updatedAt: string;
+}
+
+function sanitizeSharedMemoryInput(raw: any): SharedMemoryRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const content = typeof raw.content === 'string' ? raw.content.trim().slice(0, MAX_SHARED_MEMORY_TEXT) : '';
+  if (!content) return null;
+  const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 120) : content.slice(0, 60);
+  const category = typeof raw.category === 'string' && raw.category.trim() ? raw.category.trim().slice(0, 32) : 'Knowledge';
+  const rawSource = typeof raw.source === 'string' ? raw.source.trim().toLowerCase() : 'unknown';
+  const source: 'desktop' | 'android' | 'unknown' =
+    rawSource === 'desktop' ? 'desktop' : rawSource === 'android' ? 'android' : 'unknown';
+  const nowIso = new Date().toISOString();
+  const id =
+    typeof raw.id === 'string' && raw.id.trim()
+      ? raw.id.trim().slice(0, 64)
+      : `mem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const importance = Math.max(1, Math.min(10, Number(raw.importance) || 6));
+  const createdAt = typeof raw.createdAt === 'string' && raw.createdAt.trim() ? raw.createdAt : nowIso;
+  const updatedAt = typeof raw.updatedAt === 'string' && raw.updatedAt.trim() ? raw.updatedAt : nowIso;
+  return { id, category, title, content, source, importance, createdAt, updatedAt };
+}
+
+function memoryBucketKey(usageKey: string): string {
+  return `mem:${usageKey}`;
+}
+
 function assertAuthorizedDevice(
   request: Request,
   tokenCtx: ResolvedTokenContext,
@@ -1523,6 +1566,131 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
     });
     const tokenPayload = await safeParseJsonBody(upstream);
     return jsonResponse(tokenPayload, upstream.status);
+  }
+
+  // 5c. Memoria compartida entre PC y Móvil (/v1/memory, ligada al token de usuario en KV)
+  if (pathname === '/v1/memory') {
+    const deviceCheck = assertAuthorizedDevice(request, tokenCtx, planSpec, true);
+    if (!deviceCheck.allowed && deviceCheck.response) {
+      return deviceCheck.response;
+    }
+
+    if (!env.ALPHA_TOKENS_KV) {
+      return jsonResponse({
+        ok: true,
+        kvConfigured: false,
+        items: [],
+        message: 'Conecta Cloudflare KV (ALPHA_TOKENS_KV) para sincronizar recuerdos entre PC y móvil.'
+      });
+    }
+
+    const kvKey = memoryBucketKey(tokenCtx.usageKey);
+    const readBucket = async (): Promise<SharedMemoryBucket> => {
+      try {
+        const raw = await env.ALPHA_TOKENS_KV!.get(kvKey);
+        if (!raw) return { items: [], updatedAt: new Date().toISOString() };
+        const parsed = JSON.parse(raw) as Partial<SharedMemoryBucket>;
+        const items = Array.isArray(parsed.items)
+          ? parsed.items.map(sanitizeSharedMemoryInput).filter((x): x is SharedMemoryRecord => x !== null)
+          : [];
+        return {
+          items: items.slice(0, MAX_SHARED_MEMORIES),
+          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString()
+        };
+      } catch {
+        return { items: [], updatedAt: new Date().toISOString() };
+      }
+    };
+
+    if (request.method === 'GET') {
+      const bucket = await readBucket();
+      return jsonResponse({
+        ok: true,
+        kvConfigured: true,
+        items: bucket.items,
+        updatedAt: bucket.updatedAt
+      });
+    }
+
+    if (request.method === 'POST') {
+      const body = await safeParseJsonBody(request);
+      const incomingRaw = Array.isArray(body.items) ? body.items : [body];
+      const incoming = incomingRaw
+        .map(sanitizeSharedMemoryInput)
+        .filter((x): x is SharedMemoryRecord => x !== null);
+      if (incoming.length === 0) {
+        return jsonResponse({ error: 'Se requiere al menos un recuerdo con contenido válido.' }, 400);
+      }
+
+      const currentBucket = await readBucket();
+      const merged = [...currentBucket.items];
+      for (const item of incoming) {
+        const normContent = item.content.toLowerCase();
+        const existingIdx = merged.findIndex(
+          (m) => m.id === item.id || m.content.toLowerCase() === normContent
+        );
+        if (existingIdx >= 0) {
+          merged[existingIdx] = {
+            ...merged[existingIdx],
+            ...item,
+            createdAt: merged[existingIdx].createdAt || item.createdAt,
+            updatedAt: new Date().toISOString()
+          };
+        } else {
+          merged.unshift(item);
+        }
+      }
+
+      const trimmed = merged
+        .sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt))
+        .slice(0, MAX_SHARED_MEMORIES);
+      const updatedAt = new Date().toISOString();
+      await env.ALPHA_TOKENS_KV.put(kvKey, JSON.stringify({ items: trimmed, updatedAt }));
+
+      return jsonResponse({
+        ok: true,
+        kvConfigured: true,
+        savedCount: incoming.length,
+        items: trimmed,
+        updatedAt
+      });
+    }
+
+    if (request.method === 'DELETE') {
+      const clearAll = url.searchParams.get('all') === 'true' || url.searchParams.get('all') === '1';
+      if (clearAll) {
+        await env.ALPHA_TOKENS_KV.delete(kvKey);
+        return jsonResponse({ ok: true, cleared: true, items: [] });
+      }
+      const targetId = (url.searchParams.get('id') || '').trim();
+      const body = !targetId ? await safeParseJsonBody(request) : {};
+      const deleteAllFromBody = body.all === true;
+      if (deleteAllFromBody) {
+        await env.ALPHA_TOKENS_KV.delete(kvKey);
+        return jsonResponse({ ok: true, cleared: true, items: [] });
+      }
+      const resolvedId = targetId || (typeof body.id === 'string' ? body.id.trim() : '');
+      if (!resolvedId) {
+        return jsonResponse({ error: 'Indica id del recuerdo o ?all=true para limpiar.' }, 400);
+      }
+
+      const currentBucket = await readBucket();
+      const nextItems = currentBucket.items.filter((m) => m.id !== resolvedId);
+      const updatedAt = new Date().toISOString();
+      if (nextItems.length === 0) {
+        await env.ALPHA_TOKENS_KV.delete(kvKey);
+      } else {
+        await env.ALPHA_TOKENS_KV.put(kvKey, JSON.stringify({ items: nextItems, updatedAt }));
+      }
+      return jsonResponse({
+        ok: true,
+        deletedId: resolvedId,
+        items: nextItems,
+        updatedAt
+      });
+    }
+
+    return jsonResponse({ error: 'Método no soportado en /v1/memory.' }, 405);
   }
 
   // 6. Proxy hacia Gemini API (/v1/gemini/<model>:<action>)

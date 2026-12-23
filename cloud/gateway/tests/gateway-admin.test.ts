@@ -750,6 +750,75 @@ async function runTests() {
   assert.strictEqual(pulseThirdNowAllowed.status, 200);
   assert.strictEqual(((await pulseThirdNowAllowed.json()) as any).devicesUsed, 2);
 
+  // 11. Memoria compartida PC <-> Movil (/v1/memory) aislada por token y dispositivo autorizado
+  const pcSaveMem = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/memory', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${pulseJson.token}`,
+        'X-Alpha-Device-Id': 'andr_luis_pixel',
+        'X-Alpha-Platform': 'android'
+      },
+      body: JSON.stringify({
+        category: 'Preference',
+        title: 'Horario favorito',
+        content: 'Prefiero reuniones por la mañana antes de las 12.',
+        source: 'desktop',
+        importance: 8
+      })
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(pcSaveMem.status, 200);
+  const pcSaveJson = (await pcSaveMem.json()) as any;
+  assert.strictEqual(pcSaveJson.items.length, 1);
+  const savedMemId = pcSaveJson.items[0].id;
+
+  const mobileFetchMem = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/memory', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${pulseJson.token}`,
+        'X-Alpha-Device-Id': 'andr_extra',
+        'X-Alpha-Platform': 'android'
+      }
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(mobileFetchMem.status, 200);
+  const mobileFetchJson = (await mobileFetchMem.json()) as any;
+  assert.strictEqual(mobileFetchJson.items.length, 1);
+  assert.ok(mobileFetchJson.items[0].content.includes('reuniones por la mañana'));
+
+  // Dispositivo desvinculado no puede leer recuerdos del token
+  const unlinkedMem = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/memory', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${pulseJson.token}`,
+        'X-Alpha-Device-Id': 'pc_luis',
+        'X-Alpha-Platform': 'windows'
+      }
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(unlinkedMem.status, 403);
+
+  // Borrado individual y limpieza total
+  const delSingle = await handleGatewayRequest(
+    new Request(`https://gateway.local/v1/memory?id=${encodeURIComponent(savedMemId)}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${pulseJson.token}`,
+        'X-Alpha-Device-Id': 'andr_extra'
+      }
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(delSingle.status, 200);
+  assert.strictEqual(((await delSingle.json()) as any).items.length, 0);
+
   console.log('ALL CLOUD GATEWAY ADMIN & TOKEN TESTS PASSED');
 }
 

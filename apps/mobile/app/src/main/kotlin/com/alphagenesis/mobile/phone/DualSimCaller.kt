@@ -104,20 +104,24 @@ object DualSimCaller {
     var resolvedNumber = sanitizePhoneNumber(action.phoneNumber)
     var rawSimHintSlot: Int? = null
     var detectionSource = "SIM predeterminada"
+    var isSavedContact = false
 
     if (
       ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
         PackageManager.PERMISSION_GRANTED &&
       (resolvedNumber.isBlank() || resolvedName.isNotBlank())
     ) {
-      val contactMatch = findMatchingContact(context, action.contactName, resolvedNumber)
+      val contactMatch = findMatchingContact(context, action.contactName, resolvedNumber, availableSims)
       if (contactMatch != null) {
-        if (resolvedName.isBlank()) resolvedName = contactMatch.name
+        isSavedContact = true
+        if (resolvedName.isBlank() || contactMatch.name.isNotBlank()) resolvedName = contactMatch.name
         if (resolvedNumber.isBlank()) resolvedNumber = sanitizePhoneNumber(contactMatch.phone)
         val simSlot = detectContactSimSlot(context, contactMatch, availableSims)
         if (simSlot != null) {
           rawSimHintSlot = simSlot
           detectionSource = "Contacto guardado en SIM $simSlot"
+        } else {
+          detectionSource = "Contacto guardado en tu agenda"
         }
       }
     }
@@ -147,6 +151,7 @@ object DualSimCaller {
       detectionSource = detectionSource,
       selectedAccountHandleId = chosenSim?.accountHandleId?.takeIf { it.isNotBlank() },
       availableSims = availableSims,
+      isSavedContact = isSavedContact,
     )
   }
 
@@ -212,8 +217,9 @@ object DualSimCaller {
     context: Context,
     queryName: String,
     queryPhone: String,
+    availableSims: List<SimSlotInfo>,
   ): MatchedContact? {
-    val targetNorm = normalizeText(queryName)
+    val cleanQueryDigits = sanitizePhoneNumber(queryPhone)
     // Consultar solo columnas estándar garantizadas en ContactsContract.CommonDataKinds.Phone
     val projection =
       arrayOf(
@@ -243,16 +249,12 @@ object DualSimCaller {
         while (cursor.moveToNext()) {
           val name = cursor.getString(colName).orEmpty()
           val phone = cursor.getString(colPhone).orEmpty()
-          val normName = normalizeText(name)
           val normPhone = sanitizePhoneNumber(phone)
 
           val score =
             when {
-              queryPhone.isNotBlank() && normPhone.endsWith(queryPhone.takeLast(8)) -> 100
-              targetNorm.isNotBlank() && normName == targetNorm -> 95
-              targetNorm.isNotBlank() && normName.startsWith(targetNorm) -> 80
-              targetNorm.isNotBlank() && normName.contains(targetNorm) -> 60
-              else -> 0
+              cleanQueryDigits.length >= 6 && normPhone.endsWith(cleanQueryDigits.takeLast(8)) -> 100
+              else -> scoreContactNameMatch(queryName, name)
             }
           if (score > bestScore) {
             bestScore = score
@@ -265,6 +267,51 @@ object DualSimCaller {
                 accountType = "",
                 accountName = "",
               )
+          }
+        }
+      }
+    }
+
+    if (bestMatch == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && availableSims.isNotEmpty()) {
+      for (sim in availableSims) {
+        runCatching {
+          val uri =
+            SimPhonebookContract.ElementaryFiles.getItemUri(
+              sim.subscriptionId,
+              SimPhonebookContract.ElementaryFiles.EF_ADN,
+            )
+          context.contentResolver.query(
+            uri,
+            arrayOf(
+              SimPhonebookContract.SimRecords.NAME,
+              SimPhonebookContract.SimRecords.PHONE_NUMBER,
+            ),
+            null,
+            null,
+            null,
+          )?.use { c ->
+            while (c.moveToNext()) {
+              val simName = c.getString(0).orEmpty()
+              val simNum = c.getString(1).orEmpty()
+              val normSimNum = sanitizePhoneNumber(simNum)
+              val score =
+                when {
+                  cleanQueryDigits.length >= 6 && normSimNum.endsWith(cleanQueryDigits.takeLast(8)) -> 100
+                  else -> scoreContactNameMatch(queryName, simName)
+                }
+              if (score > bestScore && normSimNum.isNotBlank()) {
+                bestScore = score
+                bestMatch =
+                  MatchedContact(
+                    contactId = -1L,
+                    rawContactId = -1L,
+                    name = simName.ifBlank { simNum },
+                    phone = simNum,
+                    accountType = "sim",
+                    accountName = "sim ${sim.slotIndex}",
+                  )
+              }
+            }
           }
         }
       }
@@ -355,6 +402,74 @@ object DualSimCaller {
       }
     }
     return null
+  }
+
+  internal fun scoreContactNameMatch(queryRaw: String, candidateRaw: String): Int {
+    val qTokens = tokenizeAlphaNum(queryRaw)
+    val cTokens = tokenizeAlphaNum(candidateRaw)
+    if (qTokens.isEmpty() || cTokens.isEmpty()) return 0
+
+    val qJoined = qTokens.joinToString(" ")
+    val cJoined = cTokens.joinToString(" ")
+    val qCompact = qTokens.joinToString("")
+    val cCompact = cTokens.joinToString("")
+
+    if (qCompact == cCompact) return 98
+    if (qJoined == cJoined) return 95
+    if (cJoined.startsWith(qJoined)) return 85
+    if (cJoined.contains(qJoined) || cCompact.contains(qCompact)) return 78
+
+    // Todos los tokens buscados aparecen en cualquier orden dentro del contacto ("Papá (Trabajo)", "Trabajo - Papá").
+    val allExactTokensPresent = qTokens.all { q -> cTokens.any { it == q } }
+    if (allExactTokensPresent) {
+      val extraPenalty = (cTokens.size - qTokens.size).coerceAtLeast(0).coerceAtMost(6)
+      return (72 - extraPenalty).coerceAtLeast(60)
+    }
+
+    // Tolerancia a abreviaturas o errata de 1 letra en tokens de >=3 caracteres.
+    val allFuzzyTokensPresent =
+      qTokens.all { q ->
+        cTokens.any { c ->
+          c == q ||
+            (q.length >= 3 && (c.startsWith(q) || q.startsWith(c))) ||
+            (q.length >= 4 && levenshteinAtMostOne(q, c))
+        }
+      }
+    if (allFuzzyTokensPresent) {
+      val extraPenalty = (cTokens.size - qTokens.size).coerceAtLeast(0).coerceAtMost(6)
+      return (58 - extraPenalty).coerceAtLeast(50)
+    }
+
+    return 0
+  }
+
+  private fun tokenizeAlphaNum(input: String): List<String> =
+    normalizeText(input)
+      .split(Regex("""[^a-z0-9]+"""))
+      .filter { it.isNotBlank() }
+
+  private fun levenshteinAtMostOne(a: String, b: String): Boolean {
+    if (kotlin.math.abs(a.length - b.length) > 1) return false
+    var i = 0
+    var j = 0
+    var diffs = 0
+    while (i < a.length && j < b.length) {
+      if (a[i] == b[j]) {
+        i++
+        j++
+      } else {
+        diffs++
+        if (diffs > 1) return false
+        if (a.length > b.length) i++
+        else if (b.length > a.length) j++
+        else {
+          i++
+          j++
+        }
+      }
+    }
+    if (i < a.length || j < b.length) diffs++
+    return diffs <= 1
   }
 
   private fun sanitizePhoneNumber(raw: String): String =
