@@ -1,9 +1,17 @@
-# Mobile App Stub (/apps/mobile)
+# Alpha Genesis · Android Mobile Edition (`apps/mobile`)
 
-Este módulo está reservado para el desarrollo de la futura aplicación móvil nativa de **Alpha**.
+Aplicación nativa Android (Kotlin + Jetpack Compose) adaptada para uso de bolsillo con la identidad visual de Alpha Genesis y validación obligatoria de licencia mediante **Alpha Cloud Gateway**.
 
-## Hoja de Ruta del Canal Móvil
+## Qué incluye esta edición móvil
+- **Arranque Holográfico Semilla de la Vida**: animación Compose Canvas fiel a la edición de escritorio.
+- **Activación obligatoria con Token**: bóveda cifrada con **Android KeyStore (AES-256-GCM)**, vinculación de dispositivo (`X-Alpha-Device-Id`, `platform: "android"`) y control de cuota/dispositivos por plan (`Alpha Seed`: 1, `Alpha Pulse`: 2, `Alpha Enterprise`: 5).
+- **Interfaz mínima sin menús recargados**: un único hub de conversación, voz y cámara/galería más una hoja discreta de control, privacidad de voz y **Modo Emergencia** (desvinculación o auto-revocación remota).
+- **Diseño 100% adaptable**: responde con fluidez a teléfonos compactos (`< 360dp`), pantallas grandes, modo horizontal y teclado virtual (`imePadding`).
 
-1.  **Canal del Asistente**: Comunicación vía WebSocket/gRPC con el microservicio `/core` de Alpha para respuestas inmediatas e interacciones de voz.
-2.  **Notificaciones Push en Tiempo Real**: Envío de alertas de negocio críticas despachadas por `/backend/events` directamente al dispositivo del administrador.
-3.  **Mando a Distancia (Mobile Dashboard)**: Interfaz minimalista de gestión de Drops y visualización de telemetría del Health Center.
+## Compilar y probar en local (Windows)
+```powershell
+cd apps/mobile
+$env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot"
+.\gradlew.bat testDebugUnitTest assembleDebug
+```
+El APK de depuración se genera en `apps/mobile/app/build/outputs/apk/debug/app-debug.apk`.

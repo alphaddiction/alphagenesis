@@ -46,7 +46,10 @@ export interface CloudTokenActivationInfo {
   username: string;
   email: string;
   deviceId: string;
+  platform?: string;
+  deviceName?: string;
   activatedAt: string;
+  lastSeenAt?: string;
 }
 
 export interface StoredCloudTokenRecord {
@@ -56,8 +59,10 @@ export interface StoredCloudTokenRecord {
   plan: TokenPlan;
   role: TokenRole;
   dailyLimit: number;
+  maxDevices?: number | null;
   singleUseActivation: boolean;
   activatedBy?: CloudTokenActivationInfo;
+  activatedDevices?: CloudTokenActivationInfo[];
   note?: string;
   createdAt: string;
   revoked: boolean;
@@ -123,7 +128,7 @@ function corsHeaders(extra: Record<string, string> = {}): Record<string, string>
   return {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Alpha-Token, X-Alpha-Admin',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Alpha-Token, X-Alpha-Admin, X-Alpha-Device-Id, X-Alpha-Platform',
     ...extra
   };
 }
@@ -306,6 +311,89 @@ function sanitizePlan(plan: unknown): TokenPlan {
 function sanitizeRole(role: unknown): TokenRole {
   if (role === 'admin') return 'admin';
   return 'user';
+}
+
+function getLinkedDevices(record?: StoredCloudTokenRecord): CloudTokenActivationInfo[] {
+  if (!record) return [];
+  if (Array.isArray(record.activatedDevices) && record.activatedDevices.length > 0) {
+    return record.activatedDevices;
+  }
+  return record.activatedBy ? [record.activatedBy] : [];
+}
+
+function resolveEffectiveMaxDevices(
+  record: StoredCloudTokenRecord | undefined,
+  planSpec: { maxDevices: number | null; unlimited: boolean }
+): number | null {
+  if (planSpec.unlimited) return null;
+  if (record && record.singleUseActivation === false) return null;
+  if (record && typeof record.maxDevices === 'number' && record.maxDevices > 0) {
+    return Math.floor(record.maxDevices);
+  }
+  return planSpec.maxDevices;
+}
+
+function extractRequestDeviceId(request: Request): string {
+  return (request.headers.get('X-Alpha-Device-Id') || '').trim().slice(0, 64);
+}
+
+function assertAuthorizedDevice(
+  request: Request,
+  tokenCtx: ResolvedTokenContext,
+  planSpec: { maxDevices: number | null; unlimited: boolean },
+  requireLinked: boolean
+): {
+  allowed: boolean;
+  response?: Response;
+  deviceId: string;
+  deviceLinked: boolean;
+  effectiveMaxDevices: number | null;
+  linkedDevices: CloudTokenActivationInfo[];
+} {
+  const deviceId = extractRequestDeviceId(request);
+  const linkedDevices = getLinkedDevices(tokenCtx.kvRecord);
+  const effectiveMaxDevices = resolveEffectiveMaxDevices(tokenCtx.kvRecord, planSpec);
+  const deviceLinked = Boolean(deviceId && linkedDevices.some((d) => d.deviceId === deviceId));
+
+  if (
+    deviceId &&
+    tokenCtx.source === 'kv' &&
+    tokenCtx.kvRecord &&
+    tokenCtx.kvRecord.singleUseActivation &&
+    effectiveMaxDevices !== null
+  ) {
+    const blockedUnlinked =
+      (linkedDevices.length > 0 && !deviceLinked) || (requireLinked && !deviceLinked);
+    if (blockedUnlinked) {
+      return {
+        allowed: false,
+        response: jsonResponse(
+          {
+            error:
+              linkedDevices.length >= effectiveMaxDevices
+                ? `Este dispositivo no está autorizado: has alcanzado el límite de ${effectiveMaxDevices} dispositivo(s) para tu plan.`
+                : 'Activa este dispositivo con tu token antes de realizar peticiones desde esta app.',
+            code: 'DEVICE_NOT_AUTHORIZED',
+            maxDevices: effectiveMaxDevices,
+            devicesUsed: linkedDevices.length
+          },
+          403
+        ),
+        deviceId,
+        deviceLinked,
+        effectiveMaxDevices,
+        linkedDevices
+      };
+    }
+  }
+
+  return {
+    allowed: true,
+    deviceId,
+    deviceLinked,
+    effectiveMaxDevices,
+    linkedDevices
+  };
 }
 
 function consumeDailyQuota(usageKey: string, limit: number): { allowed: boolean; remaining: number } {
@@ -753,19 +841,26 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       return jsonResponse({
         ok: true,
         kvConfigured: true,
-        tokens: records.map((r) => ({
-          tokenId: r.tokenId,
-          tokenPrefix: r.tokenPrefix,
-          plan: r.plan,
-          role: r.role,
-          dailyLimit: r.dailyLimit,
-          singleUseActivation: r.singleUseActivation,
-          activatedBy: r.activatedBy || null,
-          note: r.note || '',
-          createdAt: r.createdAt,
-          revoked: r.revoked,
-          revokedAt: r.revokedAt || null
-        }))
+        tokens: records.map((r) => {
+          const linkedDevices = getLinkedDevices(r);
+          const spec = resolvePlanDescriptor(r.plan, r.role);
+          return {
+            tokenId: r.tokenId,
+            tokenPrefix: r.tokenPrefix,
+            plan: r.plan,
+            role: r.role,
+            dailyLimit: r.dailyLimit,
+            maxDevices: resolveEffectiveMaxDevices(r, spec),
+            devicesUsed: linkedDevices.length,
+            singleUseActivation: r.singleUseActivation,
+            activatedBy: r.activatedBy || linkedDevices[0] || null,
+            activatedDevices: linkedDevices,
+            note: r.note || '',
+            createdAt: r.createdAt,
+            revoked: r.revoked,
+            revokedAt: r.revokedAt || null
+          };
+        })
       });
     }
 
@@ -775,6 +870,15 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       const role = sanitizeRole(body.role);
       const tokenDailyLimit = Math.max(1, Number(body.dailyLimit || dailyLimit) || dailyLimit);
       const singleUseActivation = body.singleUseActivation !== false;
+      const issuedPlanSpec = resolvePlanDescriptor(plan, role);
+      const customMaxDevices =
+        typeof body.maxDevices === 'number' && Number.isFinite(body.maxDevices) && body.maxDevices > 0
+          ? Math.min(100, Math.floor(body.maxDevices))
+          : undefined;
+      const tokenMaxDevices =
+        !singleUseActivation || issuedPlanSpec.unlimited
+          ? null
+          : (customMaxDevices ?? issuedPlanSpec.maxDevices);
       const note = typeof body.note === 'string' ? body.note.trim().slice(0, 120) : undefined;
       const customRaw = typeof body.customToken === 'string' ? body.customToken.trim() : '';
 
@@ -815,7 +919,9 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
           plan,
           role,
           dailyLimit: tokenDailyLimit,
+          maxDevices: tokenMaxDevices,
           singleUseActivation,
+          activatedDevices: [],
           note,
           createdAt: new Date().toISOString(),
           revoked: false
@@ -862,6 +968,7 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
             plan,
             role,
             dailyLimit: tokenDailyLimit,
+            maxDevices: null,
             singleUseActivation: false,
             note,
             createdAt: new Date().toISOString(),
@@ -936,6 +1043,43 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
         revoked: foundRecord.revoked,
         record: foundRecord
       });
+    }
+
+    if (request.method === 'POST' && pathname === '/v1/admin/tokens/unlink-device') {
+      if (!env.ALPHA_TOKENS_KV) {
+        return jsonResponse(
+          { error: 'La gestión de dispositivos requiere Cloudflare KV (ALPHA_TOKENS_KV).' },
+          400
+        );
+      }
+      const body = await safeParseJsonBody(request);
+      const targetTokenId = typeof body.tokenId === 'string' ? body.tokenId.trim() : '';
+      const targetDeviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+      if (!targetTokenId || !targetDeviceId) {
+        return jsonResponse({ error: 'Indica tokenId y deviceId para desvincular el dispositivo.' }, 400);
+      }
+
+      const listed = await env.ALPHA_TOKENS_KV.list({ prefix: 'tok:', limit: 100 });
+      for (const entry of listed.keys) {
+        const raw = await env.ALPHA_TOKENS_KV.get(entry.name);
+        if (!raw) continue;
+        const rec = JSON.parse(raw) as StoredCloudTokenRecord;
+        if (rec.tokenId !== targetTokenId) continue;
+
+        const nextDevices = getLinkedDevices(rec).filter((d) => d.deviceId !== targetDeviceId);
+        rec.activatedDevices = nextDevices;
+        rec.activatedBy = nextDevices[0];
+        await env.ALPHA_TOKENS_KV.put(entry.name, JSON.stringify(rec));
+
+        return jsonResponse({
+          ok: true,
+          tokenId: rec.tokenId,
+          devicesUsed: nextDevices.length,
+          activatedDevices: nextDevices
+        });
+      }
+
+      return jsonResponse({ error: 'No se encontró el token solicitado en Cloudflare KV.' }, 404);
     }
 
     if (request.method === 'GET' && pathname === '/v1/admin/telemetry') {
@@ -1114,6 +1258,27 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
     }
 
     if (tokenCtx.source === 'kv' && tokenCtx.kvKey && tokenCtx.kvRecord) {
+      const body = await safeParseJsonBody(request);
+      const scope = typeof body.scope === 'string' ? body.scope.trim() : '';
+      const reqDeviceId =
+        (typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : '') ||
+        extractRequestDeviceId(request);
+
+      if (scope === 'device' && reqDeviceId) {
+        const remaining = getLinkedDevices(tokenCtx.kvRecord).filter((d) => d.deviceId !== reqDeviceId);
+        tokenCtx.kvRecord.activatedDevices = remaining;
+        tokenCtx.kvRecord.activatedBy = remaining[0];
+        await env.ALPHA_TOKENS_KV.put(tokenCtx.kvKey, JSON.stringify(tokenCtx.kvRecord));
+        return jsonResponse({
+          ok: true,
+          revoked: false,
+          deviceUnlinked: true,
+          deviceId: reqDeviceId,
+          devicesUsed: remaining.length,
+          tokenId: tokenCtx.kvRecord.tokenId
+        });
+      }
+
       tokenCtx.kvRecord.revoked = true;
       tokenCtx.kvRecord.revokedAt = new Date().toISOString();
       await env.ALPHA_TOKENS_KV.put(tokenCtx.kvKey, JSON.stringify(tokenCtx.kvRecord));
@@ -1140,6 +1305,11 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
 
   // 4. Verificación rápida de token para botón "Probar Conexión" y consulta de plan/cuotas
   if (request.method === 'GET' && pathname === '/v1/verify') {
+    const deviceCheck = assertAuthorizedDevice(request, tokenCtx, planSpec, false);
+    if (!deviceCheck.allowed && deviceCheck.response) {
+      return deviceCheck.response;
+    }
+
     const imgUsage = planSpec.unlimited
       ? { week: getIsoWeekKey(), used: 0 }
       : await getWeeklyImageUsage(tokenCtx.usageKey, env.ALPHA_TOKENS_KV);
@@ -1157,6 +1327,9 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       unlimited: planSpec.unlimited,
       role: tokenCtx.role,
       source: tokenCtx.source,
+      maxDevices: deviceCheck.effectiveMaxDevices,
+      devicesUsed: deviceCheck.linkedDevices.length,
+      deviceLinked: deviceCheck.deviceId ? deviceCheck.deviceLinked : undefined,
       remainingToday:
         effectiveLimit === null
           ? null
@@ -1176,24 +1349,78 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
     const body = await safeParseJsonBody(request);
     const username = typeof body.username === 'string' ? body.username.trim().slice(0, 80) : '';
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 120) : '';
-    const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : '';
+    const deviceId =
+      (typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : '') ||
+      extractRequestDeviceId(request);
+    const platform = (
+      typeof body.platform === 'string'
+        ? body.platform
+        : request.headers.get('X-Alpha-Platform') || 'desktop'
+    )
+      .trim()
+      .toLowerCase()
+      .slice(0, 24);
+    const deviceName =
+      typeof body.deviceName === 'string' && body.deviceName.trim()
+        ? body.deviceName.trim().slice(0, 64)
+        : undefined;
+
+    let linkedDevices = getLinkedDevices(tokenCtx.kvRecord);
+    const effectiveMaxDevices = resolveEffectiveMaxDevices(tokenCtx.kvRecord, planSpec);
 
     if (tokenCtx.kvKey && tokenCtx.kvRecord && env.ALPHA_TOKENS_KV) {
-      if (tokenCtx.kvRecord.singleUseActivation && tokenCtx.kvRecord.activatedBy) {
-        const recorded = await recordAuthFailure('redeem', request, env);
-        if (recorded.blocked && recorded.response) return recorded.response;
-        return jsonResponse(
-          { error: 'Este token de activación ya fue utilizado en otra cuenta o dispositivo.' },
-          409
-        );
+      const nowIso = new Date().toISOString();
+      const targetDeviceId = deviceId || 'dispositivo';
+      const existingIdx = linkedDevices.findIndex((d) => d.deviceId === targetDeviceId);
+
+      if (existingIdx >= 0) {
+        const current = linkedDevices[existingIdx];
+        linkedDevices[existingIdx] = {
+          ...current,
+          username: username || current.username || 'usuario',
+          email: email || current.email || 'sin-correo',
+          platform: platform || current.platform || 'desktop',
+          ...(deviceName || current.deviceName ? { deviceName: deviceName || current.deviceName } : {}),
+          lastSeenAt: nowIso
+        };
+      } else {
+        if (
+          tokenCtx.kvRecord.singleUseActivation &&
+          effectiveMaxDevices !== null &&
+          linkedDevices.length >= effectiveMaxDevices
+        ) {
+          const recorded = await recordAuthFailure('redeem', request, env);
+          if (recorded.blocked && recorded.response) return recorded.response;
+          return jsonResponse(
+            {
+              error:
+                effectiveMaxDevices === 1
+                  ? 'Este token ya está activo en otro dispositivo. Tu plan permite 1 dispositivo activo.'
+                  : `Has alcanzado el límite de ${effectiveMaxDevices} dispositivos vinculados para este token (${planSpec.displayName}). Desvincula un dispositivo o mejora tu plan.`,
+              code: 'DEVICE_LIMIT_REACHED',
+              maxDevices: effectiveMaxDevices,
+              devicesUsed: linkedDevices.length
+            },
+            409
+          );
+        }
+
+        linkedDevices = [
+          ...linkedDevices,
+          {
+            username: username || 'usuario',
+            email: email || 'sin-correo',
+            deviceId: targetDeviceId,
+            platform: platform || 'desktop',
+            ...(deviceName ? { deviceName } : {}),
+            activatedAt: nowIso,
+            lastSeenAt: nowIso
+          }
+        ];
       }
 
-      tokenCtx.kvRecord.activatedBy = {
-        username: username || 'usuario',
-        email: email || 'sin-correo',
-        deviceId: deviceId || 'dispositivo',
-        activatedAt: new Date().toISOString()
-      };
+      tokenCtx.kvRecord.activatedDevices = linkedDevices;
+      tokenCtx.kvRecord.activatedBy = linkedDevices[0];
       await env.ALPHA_TOKENS_KV.put(tokenCtx.kvKey, JSON.stringify(tokenCtx.kvRecord));
     }
 
@@ -1207,6 +1434,8 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       unlimited: planSpec.unlimited,
       role: tokenCtx.role || 'user',
       source: tokenCtx.source,
+      maxDevices: effectiveMaxDevices,
+      devicesUsed: linkedDevices.length,
       dailyLimit: effectiveLimit,
       remainingToday:
         effectiveLimit === null
@@ -1298,6 +1527,11 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
 
   // 6. Proxy hacia Gemini API (/v1/gemini/<model>:<action>)
   if (request.method === 'POST' && pathname.startsWith('/v1/gemini/')) {
+    const deviceCheck = assertAuthorizedDevice(request, tokenCtx, planSpec, true);
+    if (!deviceCheck.allowed && deviceCheck.response) {
+      return deviceCheck.response;
+    }
+
     const target = pathname.slice('/v1/gemini/'.length);
     const match = /^([a-zA-Z0-9._-]+):(generateContent|streamGenerateContent)$/.exec(target);
 

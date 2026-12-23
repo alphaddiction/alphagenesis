@@ -9,6 +9,7 @@ export interface IAlphaPlanSpec {
   priceEurMonthly: number;
   dailyTextLimit: number | null;
   weeklyImageLimit: number | null;
+  maxDevices: number | null;
   unlimited: boolean;
 }
 
@@ -24,6 +25,7 @@ export const ALPHA_PLANS: Record<AlphaPlanKey, IAlphaPlanSpec> = {
     priceEurMonthly: 0,
     dailyTextLimit: 50,
     weeklyImageLimit: 10,
+    maxDevices: 1,
     unlimited: false
   },
   pro: {
@@ -33,6 +35,7 @@ export const ALPHA_PLANS: Record<AlphaPlanKey, IAlphaPlanSpec> = {
     priceEurMonthly: 19,
     dailyTextLimit: 250,
     weeklyImageLimit: 60,
+    maxDevices: 2,
     unlimited: false
   },
   enterprise: {
@@ -42,6 +45,7 @@ export const ALPHA_PLANS: Record<AlphaPlanKey, IAlphaPlanSpec> = {
     priceEurMonthly: 79,
     dailyTextLimit: 1000,
     weeklyImageLimit: 300,
+    maxDevices: 5,
     unlimited: false
   },
   owner: {
@@ -51,6 +55,7 @@ export const ALPHA_PLANS: Record<AlphaPlanKey, IAlphaPlanSpec> = {
     priceEurMonthly: 0,
     dailyTextLimit: null,
     weeklyImageLimit: null,
+    maxDevices: null,
     unlimited: true
   }
 };

@@ -37,6 +37,7 @@
     "!node_modules/@napi-rs/canvas-darwin-*/**",
     "!.env*",
     "!cloud/**",
+    "!apps/mobile/**",
     "!dist/**",
     "!.alpha-data/**",
     "!.github/**",

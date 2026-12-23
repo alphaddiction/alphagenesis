@@ -135,6 +135,7 @@ async function runTests() {
       body: JSON.stringify({
         customToken: 'alpha-carlos-01',
         plan: 'enterprise',
+        maxDevices: 1,
         note: 'Carlos dev friend',
         singleUseActivation: true
       })
@@ -533,6 +534,191 @@ async function runTests() {
   );
   assert.strictEqual(fifthRedeemLock.status, 429);
   assert.ok(Number(fifthRedeemLock.headers.get('Retry-After')) > 0);
+
+  // 7. Límites multi-dispositivo por plan (PC + Android) y vinculación por X-Alpha-Device-Id
+  // 7a. Alpha Seed (free): máximo 1 dispositivo
+  const seedMultiRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/admin/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Alpha-Admin': adminSecret },
+      body: JSON.stringify({ plan: 'free', singleUseActivation: true, note: 'Seed 1 dev' })
+    }),
+    envWithGoogle
+  );
+  const seedMultiJson = (await seedMultiRes.json()) as any;
+  assert.strictEqual(seedMultiJson.record.maxDevices, 1);
+
+  const seedRedeem1 = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/activation/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${seedMultiJson.token}` },
+      body: JSON.stringify({ username: 'Ana', email: 'ana@test.com', deviceId: 'pc_ana', platform: 'desktop' })
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(seedRedeem1.status, 200);
+  assert.strictEqual(((await seedRedeem1.json()) as any).devicesUsed, 1);
+
+  const seedRedeem2Blocked = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/activation/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${seedMultiJson.token}` },
+      body: JSON.stringify({
+        username: 'Ana',
+        email: 'ana@test.com',
+        deviceId: 'andr_ana',
+        platform: 'android'
+      })
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(seedRedeem2Blocked.status, 409);
+  assert.strictEqual(((await seedRedeem2Blocked.json()) as any).code, 'DEVICE_LIMIT_REACHED');
+
+  // 7b. Alpha Pulse (pro): hasta 2 dispositivos (PC + Móvil compartiendo cuota)
+  const pulseRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/admin/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Alpha-Admin': adminSecret },
+      body: JSON.stringify({ plan: 'pro', singleUseActivation: true, note: 'Pulse PC+Android' })
+    }),
+    envWithGoogle
+  );
+  const pulseJson = (await pulseRes.json()) as any;
+  assert.strictEqual(pulseJson.record.maxDevices, 2);
+
+  const pulsePc = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/activation/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pulseJson.token}` },
+      body: JSON.stringify({ username: 'Luis', email: 'luis@test.com', deviceId: 'pc_luis', platform: 'desktop' })
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(pulsePc.status, 200);
+
+  // Re-activación idempotente en el mismo deviceId no consume hueco extra
+  const pulsePcRepeat = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/activation/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pulseJson.token}` },
+      body: JSON.stringify({ username: 'Luis', email: 'luis@test.com', deviceId: 'pc_luis', platform: 'desktop' })
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(pulsePcRepeat.status, 200);
+  assert.strictEqual(((await pulsePcRepeat.json()) as any).devicesUsed, 1);
+
+  // Segundo dispositivo (Android) entra dentro del límite de Alpha Pulse (2)
+  const pulseAndroid = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/activation/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pulseJson.token}` },
+      body: JSON.stringify({
+        username: 'Luis',
+        email: 'luis@test.com',
+        deviceId: 'andr_luis_pixel',
+        platform: 'android',
+        deviceName: 'Pixel 9'
+      })
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(pulseAndroid.status, 200);
+  assert.strictEqual(((await pulseAndroid.json()) as any).devicesUsed, 2);
+
+  // Tercer dispositivo bloqueado (409)
+  const pulseThirdBlocked = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/activation/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pulseJson.token}` },
+      body: JSON.stringify({
+        username: 'Luis',
+        email: 'luis@test.com',
+        deviceId: 'andr_extra',
+        platform: 'android'
+      })
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(pulseThirdBlocked.status, 409);
+
+  // Un dispositivo no vinculado tampoco puede colarse en /v1/gemini/* ni /v1/verify con X-Alpha-Device-Id
+  const intruderVerify = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/verify', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${pulseJson.token}`, 'X-Alpha-Device-Id': 'andr_extra' }
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(intruderVerify.status, 403);
+
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    })) as typeof fetch;
+  try {
+    const intruderGemini = await handleGatewayRequest(
+      new Request('https://gateway.local/v1/gemini/gemini-2.5-flash:generateContent', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${pulseJson.token}`,
+          'Content-Type': 'application/json',
+          'X-Alpha-Device-Id': 'andr_extra',
+          'X-Alpha-Platform': 'android'
+        },
+        body: JSON.stringify({ contents: [{ parts: [{ text: 'hola' }] }] })
+      }),
+      envWithGoogle
+    );
+    assert.strictEqual(intruderGemini.status, 403);
+
+    const authorizedAndroidGemini = await handleGatewayRequest(
+      new Request('https://gateway.local/v1/gemini/gemini-2.5-flash:generateContent', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${pulseJson.token}`,
+          'Content-Type': 'application/json',
+          'X-Alpha-Device-Id': 'andr_luis_pixel',
+          'X-Alpha-Platform': 'android'
+        },
+        body: JSON.stringify({ contents: [{ parts: [{ text: 'hola android' }] }] })
+      }),
+      envWithGoogle
+    );
+    assert.strictEqual(authorizedAndroidGemini.status, 200);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // Admin desvincula PC viejo -> ahora entra el nuevo dispositivo en ese hueco
+  const unlinkRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/admin/tokens/unlink-device', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Alpha-Admin': adminSecret },
+      body: JSON.stringify({ tokenId: pulseJson.record.tokenId, deviceId: 'pc_luis' })
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(unlinkRes.status, 200);
+  assert.strictEqual(((await unlinkRes.json()) as any).devicesUsed, 1);
+
+  const pulseThirdNowAllowed = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/activation/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pulseJson.token}` },
+      body: JSON.stringify({
+        username: 'Luis',
+        email: 'luis@test.com',
+        deviceId: 'andr_extra',
+        platform: 'android'
+      })
+    }),
+    envWithGoogle
+  );
+  assert.strictEqual(pulseThirdNowAllowed.status, 200);
+  assert.strictEqual(((await pulseThirdNowAllowed.json()) as any).devicesUsed, 2);
 
   console.log('ALL CLOUD GATEWAY ADMIN & TOKEN TESTS PASSED');
 }
