@@ -34,6 +34,7 @@ import com.alphagenesis.mobile.media.AndroidVoiceController
 import com.alphagenesis.mobile.media.ImageUtils
 import com.alphagenesis.mobile.network.AlphaGatewayClient
 import com.alphagenesis.mobile.phone.DualSimCaller
+import com.alphagenesis.mobile.security.AlphaCrashBox
 import com.alphagenesis.mobile.security.AndroidKeyStoreSessionStorage
 import com.alphagenesis.mobile.service.AlphaReminderScheduler
 import com.alphagenesis.mobile.service.AlphaVoiceService
@@ -60,6 +61,8 @@ class MainActivity : FragmentActivity() {
     )
 
     val appContext = applicationContext
+    AlphaCrashBox.install(appContext)
+    val pendingRecoveredCrash = AlphaCrashBox.consumePendingCrash(appContext)
     val storage = AndroidKeyStoreSessionStorage(appContext)
     val gateway = AlphaGatewayClient()
     val voice = AndroidVoiceController(appContext)
@@ -80,11 +83,19 @@ class MainActivity : FragmentActivity() {
     viewModelRef = vm
     pendingShareIntent = intent
 
-    val biometricAvailable =
-      BiometricManager.from(this).canAuthenticate(
+    val biometricAuthenticators =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         BiometricManager.Authenticators.BIOMETRIC_WEAK or
-          BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-      ) == BiometricManager.BIOMETRIC_SUCCESS
+          BiometricManager.Authenticators.DEVICE_CREDENTIAL
+      } else {
+        BiometricManager.Authenticators.BIOMETRIC_WEAK
+      }
+
+    val biometricAvailable =
+      runCatching {
+        BiometricManager.from(this).canAuthenticate(biometricAuthenticators) ==
+          BiometricManager.BIOMETRIC_SUCCESS
+      }.getOrDefault(false)
 
     setContent {
       AlphaTheme {
@@ -127,8 +138,11 @@ class MainActivity : FragmentActivity() {
                 ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
             if (hasMic && hasNotif) {
-              AlphaVoiceService.start(appContext)
-              vm.updateVoicePreferences { it.copy(backgroundListeningConsent = true) }
+              val started = AlphaVoiceService.start(appContext)
+              vm.updateVoicePreferences { it.copy(backgroundListeningConsent = started) }
+              if (!started) {
+                vm.showHubError("El sistema restringió el inicio del servicio de micrófono en este momento.")
+              }
             } else if (grants.isNotEmpty()) {
               vm.updateVoicePreferences { it.copy(backgroundListeningConsent = false) }
               vm.showHubError("Se necesitan permisos de micrófono y notificación para la escucha en segundo plano.")
@@ -139,12 +153,15 @@ class MainActivity : FragmentActivity() {
           rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
           ) { _ ->
-            val granted = DualSimCaller.hasCallingPermissions(appContext)
-            vm.updateVoicePreferences { it.copy(callsModuleEnabled = granted) }
-            if (!granted) {
-              vm.showHubError("Para marcar directamente eligiendo SIM se necesitan permisos de Contactos y Teléfono.")
-            } else {
-              vm.showHubSuccess("Módulo Dual-SIM activado.")
+            val hasBasicSim = DualSimCaller.hasBasicSimDetectionPermissions(appContext)
+            val hasFullCall = DualSimCaller.hasCallingPermissions(appContext)
+            vm.updateVoicePreferences { it.copy(callsModuleEnabled = hasBasicSim) }
+            when {
+              hasFullCall -> vm.showHubSuccess("Módulo Dual-SIM activado.")
+              hasBasicSim ->
+                vm.showHubSuccess("Detección Dual-SIM activada (se abrirá el marcador al confirmar llamadas).")
+              else ->
+                vm.showHubError("Para usar la detección Dual-SIM se necesitan permisos de Contactos y Teléfono.")
             }
           }
 
@@ -197,31 +214,39 @@ class MainActivity : FragmentActivity() {
         }
 
         fun launchBiometricPrompt() {
-          val executor = ContextCompat.getMainExecutor(this@MainActivity)
-          val prompt =
-            BiometricPrompt(
-              this@MainActivity,
-              executor,
-              object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                  vm.onBiometricUnlockSuccess()
-                }
+          runCatching {
+            val executor = ContextCompat.getMainExecutor(this@MainActivity)
+            val prompt =
+              BiometricPrompt(
+                this@MainActivity,
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                  override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    vm.onBiometricUnlockSuccess()
+                  }
 
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                  vm.onBiometricUnlockError(errString.toString())
-                }
-              },
-            )
-          val info =
-            BiometricPrompt.PromptInfo.Builder()
-              .setTitle("Alpha Móvil")
-              .setSubtitle("Verifica tu identidad para continuar")
-              .setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                  BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+                  override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    vm.onBiometricUnlockError(errString.toString())
+                  }
+                },
               )
-              .build()
-          prompt.authenticate(info)
+            val info =
+              BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Alpha Móvil")
+                .setSubtitle("Verifica tu identidad para continuar")
+                .apply {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setAllowedAuthenticators(biometricAuthenticators)
+                  } else {
+                    setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                    setNegativeButtonText("Cancelar")
+                  }
+                }
+                .build()
+            prompt.authenticate(info)
+          }.onFailure { err ->
+            vm.onBiometricUnlockError(err.message ?: "No se pudo abrir la biometría del sistema.")
+          }
         }
 
         fun triggerMobileAction(action: MobileActionItem) {
@@ -230,14 +255,18 @@ class MainActivity : FragmentActivity() {
               val resolved = DualSimCaller.resolveCallConfirmation(appContext, action)
               if (resolved != null) {
                 vm.setPendingCallConfirmation(resolved)
-              } else if (!DualSimCaller.hasCallingPermissions(appContext)) {
-                callPermissionLauncher.launch(
-                  arrayOf(
-                    Manifest.permission.READ_CONTACTS,
-                    Manifest.permission.CALL_PHONE,
-                    Manifest.permission.READ_PHONE_STATE,
-                  ),
-                )
+              } else if (!DualSimCaller.hasBasicSimDetectionPermissions(appContext)) {
+                runCatching {
+                  callPermissionLauncher.launch(
+                    arrayOf(
+                      Manifest.permission.READ_CONTACTS,
+                      Manifest.permission.CALL_PHONE,
+                      Manifest.permission.READ_PHONE_STATE,
+                    ),
+                  )
+                }.onFailure { err ->
+                  vm.showHubError(err.message ?: "No se pudieron solicitar los permisos de llamada.")
+                }
               } else {
                 vm.showHubError("No encontré ese contacto o teléfono.")
               }
@@ -260,6 +289,9 @@ class MainActivity : FragmentActivity() {
         LaunchedEffect(uiState.route) {
           if (uiState.route == AlphaRoute.BIOMETRIC_LOCK) {
             launchBiometricPrompt()
+          }
+          if (uiState.route == AlphaRoute.HUB && pendingRecoveredCrash != null) {
+            vm.reportRecoveredCrash(pendingRecoveredCrash.message, pendingRecoveredCrash.stack)
           }
           if (uiState.route == AlphaRoute.HUB && pendingShareIntent != null) {
             val shared = pendingShareIntent
@@ -292,7 +324,11 @@ class MainActivity : FragmentActivity() {
                   if (missing) {
                     bgPermissionLauncher.launch(perms.toTypedArray())
                   } else {
-                    AlphaVoiceService.start(appContext)
+                    val started = AlphaVoiceService.start(appContext)
+                    if (!started) {
+                      vm.updateVoicePreferences { it.copy(backgroundListeningConsent = false) }
+                      vm.showHubError("No se pudo iniciar la escucha en segundo plano en este dispositivo.")
+                    }
                   }
                 } else {
                   AlphaVoiceService.stop(appContext)
@@ -394,14 +430,18 @@ class MainActivity : FragmentActivity() {
                   vm.updateVoicePreferences { it.copy(backgroundListeningConsent = enable) }
                 },
                 onToggleCallsConsent = { enable ->
-                  if (enable && !DualSimCaller.hasCallingPermissions(appContext)) {
-                    callPermissionLauncher.launch(
-                      arrayOf(
-                        Manifest.permission.READ_CONTACTS,
-                        Manifest.permission.CALL_PHONE,
-                        Manifest.permission.READ_PHONE_STATE,
-                      ),
-                    )
+                  if (enable && !DualSimCaller.hasBasicSimDetectionPermissions(appContext)) {
+                    runCatching {
+                      callPermissionLauncher.launch(
+                        arrayOf(
+                          Manifest.permission.READ_CONTACTS,
+                          Manifest.permission.CALL_PHONE,
+                          Manifest.permission.READ_PHONE_STATE,
+                        ),
+                      )
+                    }.onFailure { err ->
+                      vm.showHubError(err.message ?: "No se pudo abrir el diálogo de permisos.")
+                    }
                   } else {
                     vm.updateVoicePreferences { it.copy(callsModuleEnabled = enable) }
                   }

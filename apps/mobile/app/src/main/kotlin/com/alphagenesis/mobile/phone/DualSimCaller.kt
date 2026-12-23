@@ -34,6 +34,16 @@ object DualSimCaller {
     return contacts && phone && state
   }
 
+  fun hasBasicSimDetectionPermissions(context: Context): Boolean {
+    val contacts =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+        PackageManager.PERMISSION_GRANTED
+    val state =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) ==
+        PackageManager.PERMISSION_GRANTED
+    return contacts && state
+  }
+
   @SuppressLint("MissingPermission")
   fun listActiveSims(context: Context): List<SimSlotInfo> {
     if (
@@ -43,8 +53,8 @@ object DualSimCaller {
       return emptyList()
     }
 
-    val telecom = context.getSystemService(TelecomManager::class.java)
-    val subMgr = context.getSystemService(SubscriptionManager::class.java)
+    val telecom = runCatching { context.getSystemService(TelecomManager::class.java) }.getOrNull()
+    val subMgr = runCatching { context.getSystemService(SubscriptionManager::class.java) }.getOrNull()
     val subs: List<SubscriptionInfo> =
       runCatching { subMgr?.activeSubscriptionInfoList }.getOrNull().orEmpty()
     val handles: List<PhoneAccountHandle> =
@@ -55,7 +65,7 @@ object DualSimCaller {
         SimSlotInfo(
           slotIndex = idx + 1,
           displayLabel = "SIM ${idx + 1}",
-          accountHandleId = handle.id,
+          accountHandleId = handle.id.orEmpty(),
           subscriptionId = idx + 1,
         )
       }
@@ -64,8 +74,9 @@ object DualSimCaller {
     return subs.sortedBy { it.simSlotIndex }.mapIndexed { idx, sub ->
       val matchingHandle =
         handles.firstOrNull { h ->
-          h.id.contains(sub.subscriptionId.toString()) ||
-            (!sub.iccId.isNullOrBlank() && h.id.contains(sub.iccId, ignoreCase = true))
+          val hId = h.id.orEmpty()
+          hId.contains(sub.subscriptionId.toString()) ||
+            (!sub.iccId.isNullOrBlank() && hId.contains(sub.iccId, ignoreCase = true))
         } ?: handles.getOrNull(idx)
 
       val carrier = sub.carrierName?.toString()?.takeIf { it.isNotBlank() } ?: sub.displayName?.toString()
@@ -113,7 +124,6 @@ object DualSimCaller {
 
     if (resolvedNumber.isBlank()) return null
 
-    // Si el usuario indicó explícitamente "SIM 1" o "SIM 2" por voz, manda la orden del usuario.
     val requestedSlot =
       when (action.simPreference.trim()) {
         "1" -> 1
@@ -154,7 +164,7 @@ object DualSimCaller {
       ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) ==
         PackageManager.PERMISSION_GRANTED
     ) {
-      val telecom = context.getSystemService(TelecomManager::class.java)
+      val telecom = runCatching { context.getSystemService(TelecomManager::class.java) }.getOrNull()
       if (telecom != null) {
         val extras = Bundle()
         if (
@@ -170,10 +180,12 @@ object DualSimCaller {
             extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, matchingHandle)
           }
         }
-        runCatching {
-          telecom.placeCall(uri, extras)
-          return true
-        }
+        val placed =
+          runCatching {
+            telecom.placeCall(uri, extras)
+            true
+          }.getOrDefault(false)
+        if (placed) return true
       }
     }
 
@@ -202,64 +214,92 @@ object DualSimCaller {
     queryPhone: String,
   ): MatchedContact? {
     val targetNorm = normalizeText(queryName)
+    // Consultar solo columnas estándar garantizadas en ContactsContract.CommonDataKinds.Phone
     val projection =
       arrayOf(
         ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
         ContactsContract.CommonDataKinds.Phone.RAW_CONTACT_ID,
         ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
         ContactsContract.CommonDataKinds.Phone.NUMBER,
-        ContactsContract.RawContacts.ACCOUNT_TYPE,
-        ContactsContract.RawContacts.ACCOUNT_NAME,
       )
 
     var bestMatch: MatchedContact? = null
     var bestScore = 0
 
-    context.contentResolver.query(
-      ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-      projection,
-      null,
-      null,
-      null,
-    )?.use { cursor ->
-      val colContactId = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
-      val colRawId = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.RAW_CONTACT_ID)
-      val colName = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-      val colPhone = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-      val colAccType = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
-      val colAccName = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
+    runCatching {
+      context.contentResolver.query(
+        ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+        projection,
+        null,
+        null,
+        null,
+      )?.use { cursor ->
+        val colContactId = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
+        val colRawId = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.RAW_CONTACT_ID)
+        val colName = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+        val colPhone = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+        if (colName < 0 || colPhone < 0) return@use
 
-      while (cursor.moveToNext()) {
-        val name = cursor.getString(colName).orEmpty()
-        val phone = cursor.getString(colPhone).orEmpty()
-        val accType = if (colAccType >= 0) cursor.getString(colAccType).orEmpty() else ""
-        val accName = if (colAccName >= 0) cursor.getString(colAccName).orEmpty() else ""
-        val normName = normalizeText(name)
-        val normPhone = sanitizePhoneNumber(phone)
+        while (cursor.moveToNext()) {
+          val name = cursor.getString(colName).orEmpty()
+          val phone = cursor.getString(colPhone).orEmpty()
+          val normName = normalizeText(name)
+          val normPhone = sanitizePhoneNumber(phone)
 
-        val score =
-          when {
-            queryPhone.isNotBlank() && normPhone.endsWith(queryPhone.takeLast(8)) -> 100
-            targetNorm.isNotBlank() && normName == targetNorm -> 95
-            targetNorm.isNotBlank() && normName.startsWith(targetNorm) -> 80
-            targetNorm.isNotBlank() && normName.contains(targetNorm) -> 60
-            else -> 0
+          val score =
+            when {
+              queryPhone.isNotBlank() && normPhone.endsWith(queryPhone.takeLast(8)) -> 100
+              targetNorm.isNotBlank() && normName == targetNorm -> 95
+              targetNorm.isNotBlank() && normName.startsWith(targetNorm) -> 80
+              targetNorm.isNotBlank() && normName.contains(targetNorm) -> 60
+              else -> 0
+            }
+          if (score > bestScore) {
+            bestScore = score
+            bestMatch =
+              MatchedContact(
+                contactId = if (colContactId >= 0) cursor.getLong(colContactId) else -1L,
+                rawContactId = if (colRawId >= 0) cursor.getLong(colRawId) else -1L,
+                name = name,
+                phone = phone,
+                accountType = "",
+                accountName = "",
+              )
           }
-        if (score > bestScore) {
-          bestScore = score
-          bestMatch =
-            MatchedContact(
-              contactId = cursor.getLong(colContactId),
-              rawContactId = if (colRawId >= 0) cursor.getLong(colRawId) else -1L,
-              name = name,
-              phone = phone,
-              accountType = accType,
-              accountName = accName,
-            )
         }
       }
     }
-    return bestMatch
+
+    val matched = bestMatch ?: return null
+    if (matched.rawContactId < 0L) return matched
+
+    // Consulta separada y segura a RawContacts para leer ACCOUNT_TYPE / ACCOUNT_NAME sin fallar en OEMs.
+    val (accType, accName) = queryRawAccount(context, matched.rawContactId)
+    return matched.copy(accountType = accType, accountName = accName)
+  }
+
+  private fun queryRawAccount(context: Context, rawContactId: Long): Pair<String, String> {
+    return runCatching {
+      context.contentResolver.query(
+        ContactsContract.RawContacts.CONTENT_URI,
+        arrayOf(
+          ContactsContract.RawContacts.ACCOUNT_TYPE,
+          ContactsContract.RawContacts.ACCOUNT_NAME,
+        ),
+        "${ContactsContract.RawContacts._ID} = ?",
+        arrayOf(rawContactId.toString()),
+        null,
+      )?.use { c ->
+        if (c.moveToFirst()) {
+          val colT = c.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
+          val colN = c.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
+          val t = if (colT >= 0) c.getString(colT).orEmpty() else ""
+          val n = if (colN >= 0) c.getString(colN).orEmpty() else ""
+          return@use t to n
+        }
+        "" to ""
+      } ?: ("" to "")
+    }.getOrDefault("" to "")
   }
 
   private fun detectContactSimSlot(
@@ -267,7 +307,6 @@ object DualSimCaller {
     match: MatchedContact,
     availableSims: List<SimSlotInfo>,
   ): Int? {
-    // 1. Android 12+ (API 31): comprobar tarjeta SIM física vía SimPhonebookContract
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && availableSims.isNotEmpty()) {
       val cleanTargetDigits = sanitizePhoneNumber(match.phone).takeLast(8)
       val normTargetName = normalizeText(match.name)
@@ -307,7 +346,6 @@ object DualSimCaller {
       }
     }
 
-    // 2. Fallback por ACCOUNT_TYPE / ACCOUNT_NAME en RawContacts (ej. "com.android.contacts.sim", "SIM2")
     val meta = "${match.accountType} ${match.accountName}".lowercase()
     if (meta.contains("sim") || meta.contains("icc") || meta.contains("usim")) {
       return when {

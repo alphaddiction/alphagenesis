@@ -112,7 +112,7 @@ class AlphaReminderReceiver : BroadcastReceiver() {
 
     val notification =
       NotificationCompat.Builder(context, AlphaReminderScheduler.CHANNEL_ID)
-        .setSmallIcon(R.drawable.alpha_logo)
+        .setSmallIcon(R.drawable.ic_stat_alpha)
         .setContentTitle("Alpha · Recordatorio")
         .setContentText(title)
         .setStyle(NotificationCompat.BigTextStyle().bigText(title))

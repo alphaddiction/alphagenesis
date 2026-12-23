@@ -273,6 +273,26 @@ class AlphaAppViewModel(
     _uiState.update { it.copy(biometricError = message) }
   }
 
+  fun reportRecoveredCrash(message: String, stack: String) {
+    val active = _uiState.value.session
+    _uiState.update {
+      it.copy(hubBannerError = "Recuperado tras cierre previo: ${message.take(140)}")
+    }
+    if (active.telemetryEnabled && active.hasToken) {
+      viewModelScope.launch {
+        gateway.reportTelemetryError(
+          gatewayUrl = active.gatewayUrl,
+          token = active.token,
+          deviceId = active.deviceId,
+          appVersion = appVersion,
+          source = "android-crash-box",
+          message = message,
+          stack = stack,
+        )
+      }
+    }
+  }
+
   fun handleSharedContent(text: String?, attachment: PendingAttachment?) {
     if (attachment != null) {
       _uiState.update {

@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/alphaddiction/alphagenesis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.1.6%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.6" />
+    <img src="https://img.shields.io/badge/Release-v0.1.7%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.7" />
   </a>
   <img src="https://img.shields.io/badge/Android-Modo%20Voz%20%2B%20Dual%20SIM-8b5cf6?style=for-the-badge" alt="Android Modo Voz y Dual SIM" />
   <img src="https://img.shields.io/badge/Voz-Streaming%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
@@ -36,10 +36,10 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 ---
 
-## 🚀 Lo que Alpha hace por ti hoy (`v0.1.6`)
+## 🚀 Lo que Alpha hace por ti hoy (`v0.1.7`)
 
-> **Novedad destacada en `v0.1.6` — Alpha Móvil con `Modo Voz` principal, Streaming y Dual-SIM:**  
-> Al abrir Alpha en Android entras directamente a tu **Orbe interactivo en Modo Voz** *(igual que en PC)* con acceso en 1 toque a **`Modo Chat`** arriba junto a tu plan. Incluye **streaming frase a frase**, interrupción al tocar el orbe (*barge-in*), conversación **`Continuo`**, **escucha en segundo plano con botón Pausar/Detener**, auto-pausa en llamadas, **compartir fotos o PDFs directo a Alpha**, **llamadas con detección de SIM** bajo confirmación, **huella biométrica** y **Voz HD opcional**.
+> **Novedad destacada en `v0.1.7` — Estabilidad móvil, Permisos Dual-SIM blindados y Caja Negra Android:**  
+> Corrección crítica de compatibilidad AndroidX (`Fragment` / `Activity`) al activar permisos en tiempo real (micrófono, notificaciones y Dual-SIM), consultas seguras de tarjetas SIM adaptadas a cada fabricante, iconos vectoriales ligeros para notificaciones y mosaico rápido, respaldo automático si algún operador corta streaming y registro de fallos en Caja Negra. Todo sobre **`Modo Voz` principal + `Modo Chat` arriba**, streaming frase a frase, Dual-SIM bajo confirmación y huella biométrica.
 
 ### 📱 Alpha Móvil (Android · Voz Principal y Manos Libres)
 - **Entrada directa a `Modo Voz` + cambio instantáneo a `Modo Chat`:** conversación fluida centrada en el orbe (Escuchando / Pensando / Respondiendo) con subtítulo discreto opcional y cambio sin perder el hilo para leer o copiar textos.
@@ -144,13 +144,13 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 > Las nuevas actualizaciones se publican de forma continua desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 
 ### En Windows (PC)
-1. Descarga **`Alpha-Setup-0.1.6.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Descarga **`Alpha-Setup-0.1.7.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Ejecuta el instalador inteligente **Alpha Genesis**.
 3. Introduce tu token de acceso, crea tu cuenta y **guarda a buen recaudo tu frase de recuperación de 12 palabras**.
 4. Ajusta tus **consentimientos de privacidad**, elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
 
 ### En Android (Móvil)
-1. Descarga **`Alpha-Mobile-0.1.6.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)** directamente desde tu teléfono.
+1. Descarga **`Alpha-Mobile-0.1.7.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)** directamente desde tu teléfono.
 2. Ábrelo y autoriza la instalación de aplicaciones desde tu navegador o gestor de archivos si Android te lo solicita.
 3. Escribe tu nombre y activa la aplicación con tu **token Alpha** *(el acceso móvil requiere token válido; según tu plan puedes compartirlo entre PC y móvil)*.
 4. Empieza hablando directamente con el orbe en **Modo Voz** o toca **`Modo Chat`** arriba para alternar cuando lo necesites.
@@ -159,5 +159,5 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 
 <p align="center">
   <strong>Alpha Genesis</strong> · Tecnología cercana, productividad real y control en tus manos.<br />
-  <sub>Alpha Genesis Lab · Versión actual v0.1.6</sub>
+  <sub>Alpha Genesis Lab · Versión actual v0.1.7</sub>
 </p>

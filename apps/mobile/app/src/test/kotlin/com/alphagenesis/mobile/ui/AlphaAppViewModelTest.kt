@@ -153,10 +153,40 @@ class AlphaAppViewModelTest {
     assertEquals("Token revocado", vm.uiState.value.activationError)
   }
 
+  @Test
+  fun recoveredCrashUploadsToTelemetryAndShowsNotice() = runTest {
+    val active =
+      SessionConfig(
+        gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+        token = "ALPHA-VALID-01",
+        username = "Marta",
+        deviceId = "andr_marta",
+        planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse", maxDevices = 2),
+        telemetryEnabled = true,
+      )
+    val storage = InMemorySessionStorage(active)
+    val fakeGateway = FakeGatewayService()
+    val vm =
+      AlphaAppViewModel(
+        storage = storage,
+        gateway = fakeGateway,
+        voice = NoopVoiceController(),
+        splashDelayMs = 0L,
+      )
+    advanceUntilIdle()
+
+    vm.reportRecoveredCrash("IllegalStateException: Test crash", "at MainActivity.kt:42")
+    advanceUntilIdle()
+
+    assertTrue(fakeGateway.lastTelemetrySource == "android-crash-box")
+    assertTrue(vm.uiState.value.hubBannerError?.contains("Test crash") == true)
+  }
+
   private class FakeGatewayService(
     private val chatFailure: Throwable? = null,
   ) : GatewayService {
     var selfRevokeCalled = false
+    var lastTelemetrySource: String? = null
 
     override suspend fun verifyToken(gatewayUrl: String, token: String, deviceId: String) =
       Result.success(CloudPlanSnapshot(plan = "pro", planName = "Alpha Pulse", maxDevices = 2, devicesUsed = 1, remainingToday = 249))
@@ -198,6 +228,8 @@ class AlphaAppViewModelTest {
       source: String,
       message: String,
       stack: String?,
-    ) {}
+    ) {
+      lastTelemetrySource = source
+    }
   }
 }

@@ -1,5 +1,6 @@
 package com.alphagenesis.mobile.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -76,18 +78,37 @@ class AlphaVoiceService : Service() {
         return START_STICKY
       }
       else -> {
-        paused = false
-        AlphaBackgroundBridge.setRunning(running = true, paused = false)
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-          startForeground(
-            NOTIFICATION_ID,
-            notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-          )
-        } else {
-          startForeground(NOTIFICATION_ID, notification)
+        val hasMic =
+          ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+          AlphaBackgroundBridge.setRunning(running = false, paused = false)
+          stopSelf()
+          return START_NOT_STICKY
         }
+
+        paused = false
+        val notification = buildNotification()
+        val started =
+          runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+              startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+              )
+            } else {
+              startForeground(NOTIFICATION_ID, notification)
+            }
+          }.isSuccess
+
+        if (!started) {
+          AlphaBackgroundBridge.setRunning(running = false, paused = false)
+          stopSelf()
+          return START_NOT_STICKY
+        }
+
+        AlphaBackgroundBridge.setRunning(running = true, paused = false)
         return START_STICKY
       }
     }
@@ -157,7 +178,7 @@ class AlphaVoiceService : Service() {
 
   private fun updateNotification() {
     val mgr = getSystemService(NotificationManager::class.java) ?: return
-    mgr.notify(NOTIFICATION_ID, buildNotification())
+    runCatching { mgr.notify(NOTIFICATION_ID, buildNotification()) }
   }
 
   private fun buildNotification(): Notification {
@@ -188,7 +209,7 @@ class AlphaVoiceService : Service() {
       )
 
     return NotificationCompat.Builder(this, CHANNEL_ID)
-      .setSmallIcon(R.drawable.alpha_logo)
+      .setSmallIcon(R.drawable.ic_stat_alpha)
       .setContentTitle(if (paused) "Alpha · Escucha en pausa" else "Alpha · Escucha activa")
       .setContentText(
         if (paused) "Toca Reanudar para volver a hablar"
@@ -204,8 +225,10 @@ class AlphaVoiceService : Service() {
 
   override fun onDestroy() {
     AlphaBackgroundBridge.setRunning(running = false, paused = false)
-    mediaSession?.isActive = false
-    mediaSession?.release()
+    runCatching {
+      mediaSession?.isActive = false
+      mediaSession?.release()
+    }
     mediaSession = null
     super.onDestroy()
   }
@@ -219,13 +242,15 @@ class AlphaVoiceService : Service() {
     const val ACTION_TOGGLE_PAUSE = "com.alphagenesis.mobile.voice.TOGGLE_PAUSE"
     const val ACTION_STOP = "com.alphagenesis.mobile.voice.STOP"
 
-    fun start(context: Context) {
-      val intent = Intent(context, AlphaVoiceService::class.java).apply { action = ACTION_START }
-      ContextCompat.startForegroundService(context, intent)
-    }
+    fun start(context: Context): Boolean =
+      runCatching {
+        val intent = Intent(context, AlphaVoiceService::class.java).apply { action = ACTION_START }
+        ContextCompat.startForegroundService(context, intent)
+        true
+      }.getOrDefault(false)
 
     fun stop(context: Context) {
-      context.stopService(Intent(context, AlphaVoiceService::class.java))
+      runCatching { context.stopService(Intent(context, AlphaVoiceService::class.java)) }
       AlphaBackgroundBridge.setRunning(running = false, paused = false)
     }
   }

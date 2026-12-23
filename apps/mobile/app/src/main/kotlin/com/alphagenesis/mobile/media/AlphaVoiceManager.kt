@@ -348,18 +348,26 @@ class AndroidVoiceController(context: Context) : VoiceController {
 
   override fun startListening(onResult: (String) -> Unit, onError: (String) -> Unit) {
     mainHandler.post {
-      if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+      val available = runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }.getOrDefault(false)
+      if (!available) {
         _isListening.value = false
-        onError("Este dispositivo no tiene servicio de dictado de voz activo.")
+        onError("Este móvil no tiene activo el servicio de dictado de Google.")
         return@post
       }
 
       _pausedByExternalCall.value = false
       stopSpeakingInternal(emitTurnComplete = false)
       requestAudioFocusSafe()
-      recognizer?.destroy()
+      runCatching { recognizer?.destroy() }
       val activeRecognizer =
-        SpeechRecognizer.createSpeechRecognizer(appContext).also { recognizer = it }
+        runCatching { SpeechRecognizer.createSpeechRecognizer(appContext) }
+          .onFailure {
+            _isListening.value = false
+            abandonAudioFocusSafe()
+            onError("No se pudo iniciar el micrófono de dictado.")
+          }
+          .getOrNull() ?: return@post
+      recognizer = activeRecognizer
 
       activeRecognizer.setRecognitionListener(
         object : RecognitionListener {
@@ -419,7 +427,12 @@ class AndroidVoiceController(context: Context) : VoiceController {
           putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         }
       _isListening.value = true
-      activeRecognizer.startListening(intent)
+      runCatching { activeRecognizer.startListening(intent) }
+        .onFailure {
+          _isListening.value = false
+          abandonAudioFocusSafe()
+          onError("No se pudo abrir el reconocimiento de voz en este momento.")
+        }
     }
   }
 

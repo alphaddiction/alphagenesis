@@ -395,6 +395,10 @@ class AlphaGatewayClient(
                   null
                 } ?: continue
 
+              extractNestedErrorMessage(chunkObj)?.let { inlineErr ->
+                throw GatewayException(502, "UPSTREAM_ERROR", inlineErr)
+              }
+
               val piece = extractOptionalGeminiText(chunkObj)
               if (piece.isNotEmpty()) {
                 accumulated.append(piece)
@@ -405,9 +409,20 @@ class AlphaGatewayClient(
 
           val finalText = accumulated.toString().trim()
           if (finalText.isBlank()) {
-            throw GatewayException(502, "EMPTY_RESPONSE", "Alpha no devolvió texto en esta respuesta.")
+            // Si algún proxy móvil vació el stream SSE sin error HTTP, fallback transparente a generateContent
+            sendChat(
+              gatewayUrl = gatewayUrl,
+              token = token,
+              deviceId = deviceId,
+              model = model,
+              systemPrompt = systemPrompt,
+              history = history,
+              userText = userText,
+              attachment = attachment,
+            ).getOrThrow()
+          } else {
+            GatewayChatReply(text = finalText, remainingToday = remainingToday)
           }
-          GatewayChatReply(text = finalText, remainingToday = remainingToday)
         }
       }
     }
