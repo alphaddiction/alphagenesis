@@ -61,6 +61,8 @@ sealed interface MobileUiEffect {
   data object RequestMicAndStartVoice : MobileUiEffect
   data class ResolveCallAction(val action: MobileActionItem.CallAction) : MobileUiEffect
   data class PlaceCallDirect(val phoneNumber: String, val accountHandleId: String?) : MobileUiEffect
+  data class OpenSaveContact(val phoneNumber: String, val suggestedName: String? = null) : MobileUiEffect
+  data class LookupUpdatedPhoneNumber(val phoneNumber: String) : MobileUiEffect
   data class ScheduleReminder(val action: MobileActionItem.ReminderAction) : MobileUiEffect
   data class SetBackgroundService(val enabled: Boolean) : MobileUiEffect
 }
@@ -87,7 +89,7 @@ data class AlphaUiState(
   val showControlSheet: Boolean = false,
   val emergencyBusy: Boolean = false,
   val biometricError: String? = null,
-  val currentAppVersion: String = "0.1.9",
+  val currentAppVersion: String = "0.1.10",
   val availableUpdate: ReleaseUpdateInfo? = null,
   val updateBusy: Boolean = false,
   val updateDownloadProgress: Int? = null,
@@ -103,7 +105,7 @@ class AlphaAppViewModel(
   private val voice: VoiceController = NoopVoiceController(),
   private val updater: UpdateController = NoopUpdateController(),
   private val deviceModelLabel: String = "Android Mobile",
-  private val appVersion: String = "0.1.9",
+  private val appVersion: String = "0.1.10",
   private val splashDelayMs: Long = 1200L,
   private val startVoiceImmediately: Boolean = false,
 ) : ViewModel() {
@@ -809,9 +811,9 @@ class AlphaAppViewModel(
     val spokenNumber = SpanishPhoneNumberParser.formatForSpeech(call.phoneNumber)
     val promptLine =
       if (!call.isSavedContact) {
-        "Tengo el $spokenNumber por ${call.detectedSimLabel}. ¿Llamo así, cambiamos algún dígito o cancelamos?"
+        "El número $spokenNumber no está guardado en tu agenda ni cuentas. ¿Llamo por ${call.detectedSimLabel}, quieres guardarlo en contactos o cancelas?"
       } else {
-        "¿Confirmas que llame a ${call.displayName} por ${call.detectedSimLabel}?"
+        "Ese número está guardado como ${call.displayName}. ¿Llamo por ${call.detectedSimLabel}?"
       }
     _uiState.update {
       it.copy(
@@ -831,7 +833,7 @@ class AlphaAppViewModel(
   fun announceDirectSavedCall(call: PendingCallConfirmation) {
     awaitingCallVoiceConfirm = false
     val st = _uiState.value
-    val line = "Llamando a ${call.displayName} por ${call.detectedSimLabel}."
+    val line = "Ese número está guardado como ${call.displayName}. Llamando por ${call.detectedSimLabel}."
     _uiState.update {
       it.copy(
         pendingCallConfirmation = null,
@@ -877,9 +879,40 @@ class AlphaAppViewModel(
         pendingCallConfirmation =
           current.copy(
             phoneNumber = clean,
-            displayName = if (current.isSavedContact) current.displayName else SpanishPhoneNumberParser.formatForDisplay(clean).ifBlank { clean },
-            detectionSource = "Editado",
+            displayName = SpanishPhoneNumberParser.formatForDisplay(clean).ifBlank { clean },
+            detectionSource = "Editado manualmente",
+            isSavedContact = false,
           ),
+      )
+    }
+    if (clean.filter { it.isDigit() }.length >= 6) {
+      _effects.tryEmit(MobileUiEffect.LookupUpdatedPhoneNumber(clean))
+    }
+  }
+
+  fun applyLivePhoneLookupMatch(matched: PendingCallConfirmation) {
+    val st = _uiState.value
+    val current = st.pendingCallConfirmation ?: return
+    if (!matched.isSavedContact) return
+    val currentDigits = current.phoneNumber.filter { it.isDigit() }
+    val matchedDigits = matched.phoneNumber.filter { it.isDigit() }
+    if (currentDigits.isEmpty() || !matchedDigits.endsWith(currentDigits.takeLast(minOf(9, currentDigits.length)))) {
+      return
+    }
+    _uiState.update { curr ->
+      curr.copy(
+        pendingCallConfirmation =
+          current.copy(
+            displayName = matched.displayName,
+            detectionSource = matched.detectionSource,
+            selectedAccountHandleId = current.selectedAccountHandleId ?: matched.selectedAccountHandleId,
+            detectedSimLabel =
+              if (current.detectionSource.startsWith("Elegida") || current.detectionSource.startsWith("Seleccionada"))
+                current.detectedSimLabel
+              else matched.detectedSimLabel,
+            isSavedContact = true,
+          ),
+        liveSubtitleText = "Guardado como ${matched.displayName} (${matched.detectionSource}).",
       )
     }
   }
@@ -915,6 +948,25 @@ class AlphaAppViewModel(
         if (attachment?.isPdf == true) "Resume brevemente este documento PDF."
         else "Analiza esta imagen de forma clara y útil."
       }
+
+    if (attachment == null) {
+      val localDirect = LocalVoiceCommandRouter.routeDirectCommand(effectivePrompt)
+      if (localDirect is LocalVoiceCommand.PlaceCall) {
+        _uiState.update {
+          it.copy(composerText = if (overrideText == null) "" else it.composerText)
+        }
+        _effects.tryEmit(
+          MobileUiEffect.ResolveCallAction(
+            MobileActionItem.CallAction(
+              contactName = localDirect.contactName,
+              phoneNumber = localDirect.phoneNumber,
+              simPreference = localDirect.simPreference,
+            ),
+          ),
+        )
+        return
+      }
+    }
 
     val userMessage =
       ChatMessage(
@@ -1205,6 +1257,14 @@ class AlphaAppViewModel(
               voice.speak("call-cancel-${System.nanoTime()}", "Llamada cancelada.", prefs, flush = true)
               return@startListening
             }
+            is PendingCallVoiceReply.SaveContact -> {
+              awaitingCallVoiceConfirm = true
+              val msg = "Abriendo ficha para guardar el contacto."
+              _uiState.update { it.copy(liveSubtitleText = msg) }
+              _effects.tryEmit(MobileUiEffect.OpenSaveContact(pendingCall.phoneNumber, reply.suggestedName))
+              voice.speak("call-save-${System.nanoTime()}", msg, prefs, flush = true)
+              return@startListening
+            }
             is PendingCallVoiceReply.SelectSim -> {
               val simMatch = pendingCall.availableSims.firstOrNull { it.slotIndex == reply.slot }
               val simLabel = simMatch?.displayLabel ?: "SIM ${reply.slot}"
@@ -1226,12 +1286,14 @@ class AlphaAppViewModel(
               val updated =
                 pendingCall.copy(
                   phoneNumber = reply.newNumber,
-                  displayName = if (pendingCall.isSavedContact) pendingCall.displayName else formattedDisplay,
+                  displayName = formattedDisplay,
                   detectionSource = "Editado por voz",
+                  isSavedContact = false,
                 )
               awaitingCallVoiceConfirm = true
-              val msg = "Actualizado al $formattedSpeech por ${updated.detectedSimLabel}. ¿Llamo así o cambiamos algo?"
+              val msg = "Actualizado al $formattedSpeech por ${updated.detectedSimLabel}. ¿Llamo así, lo guardamos o cancelas?"
               _uiState.update { it.copy(pendingCallConfirmation = updated, liveSubtitleText = msg) }
+              _effects.tryEmit(MobileUiEffect.LookupUpdatedPhoneNumber(reply.newNumber))
               voice.speak("call-edit-${System.nanoTime()}", msg, prefs, flush = true)
               return@startListening
             }
@@ -1239,7 +1301,7 @@ class AlphaAppViewModel(
               // No encajó como confirmación ni modificación clara: pedir aclaración sin salir del cuadro ni gastar cuota.
               awaitingCallVoiceConfirm = true
               val retryLine =
-                "No entendí si quieres confirmar. Di 'sí llama', 'cancela', 'por la SIM 2' o corrige los últimos dígitos."
+                "No entendí si quieres confirmar. Di 'sí llama', 'guárdalo', 'cancela', 'por la SIM 2' o corrige los últimos dígitos."
               _uiState.update { it.copy(liveSubtitleText = retryLine) }
               voice.speak("call-clarify-${System.nanoTime()}", retryLine, prefs, flush = true)
               return@startListening

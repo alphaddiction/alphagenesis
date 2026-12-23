@@ -345,6 +345,27 @@ class MainActivity : FragmentActivity() {
                   vm.showHubError("No se pudo iniciar la llamada en este dispositivo.")
                 }
               }
+              is MobileUiEffect.OpenSaveContact -> {
+                val opened =
+                  DualSimCaller.openSaveContactIntent(
+                    appContext,
+                    eff.phoneNumber,
+                    eff.suggestedName,
+                  )
+                if (!opened) {
+                  vm.showHubError("No se pudo abrir la aplicación de Contactos para guardar.")
+                }
+              }
+              is MobileUiEffect.LookupUpdatedPhoneNumber -> {
+                val lookedUp =
+                  DualSimCaller.resolveCallConfirmation(
+                    appContext,
+                    MobileActionItem.CallAction(phoneNumber = eff.phoneNumber),
+                  )
+                if (lookedUp != null && lookedUp.isSavedContact) {
+                  vm.applyLivePhoneLookupMatch(lookedUp)
+                }
+              }
               is MobileUiEffect.ScheduleReminder -> triggerMobileAction(eff.action)
               is MobileUiEffect.SetBackgroundService -> {
                 if (eff.enabled) {
@@ -464,6 +485,12 @@ class MainActivity : FragmentActivity() {
                 onExecuteMobileAction = ::triggerMobileAction,
                 onSelectCallSim = vm::updatePendingCallSim,
                 onUpdateCallNumber = vm::updatePendingCallNumber,
+                onSaveUnsavedContact = { call ->
+                  val opened = DualSimCaller.openSaveContactIntent(appContext, call.phoneNumber)
+                  if (!opened) {
+                    vm.showHubError("No se pudo abrir la app de Contactos en este dispositivo.")
+                  }
+                },
                 onConfirmPlaceCall = { call ->
                   vm.setPendingCallConfirmation(null)
                   val started =
@@ -547,11 +574,23 @@ class MainActivity : FragmentActivity() {
 
   override fun onStart() {
     super.onStart()
-    viewModelRef?.setAppRuntimeState(
+    val vm = viewModelRef
+    vm?.setAppRuntimeState(
       inForeground = true,
       micGranted = hasRecordAudioPermission(),
       batteryExempt = isIgnoringBatteryOptimizations(),
     )
+    val pending = vm?.uiState?.value?.pendingCallConfirmation
+    if (pending != null && !pending.isSavedContact && DualSimCaller.hasBasicSimDetectionPermissions(applicationContext)) {
+      val refreshed =
+        DualSimCaller.resolveCallConfirmation(
+          applicationContext,
+          MobileActionItem.CallAction(phoneNumber = pending.phoneNumber),
+        )
+      if (refreshed != null && refreshed.isSavedContact) {
+        vm.applyLivePhoneLookupMatch(refreshed)
+      }
+    }
   }
 
   override fun onStop() {

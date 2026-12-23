@@ -18,6 +18,7 @@ sealed interface PendingCallVoiceReply {
   data object Cancel : PendingCallVoiceReply
   data class SelectSim(val slot: Int) : PendingCallVoiceReply
   data class UpdateNumber(val newNumber: String) : PendingCallVoiceReply
+  data class SaveContact(val suggestedName: String? = null) : PendingCallVoiceReply
 }
 
 object LocalVoiceCommandRouter {
@@ -45,6 +46,18 @@ object LocalVoiceCommandRouter {
       norm.startsWith("no llam")
     ) {
       return PendingCallVoiceReply.Cancel
+    }
+
+    if (
+      norm.contains("guarda") ||
+      norm.contains("anade") ||
+      norm.contains("agenda") ||
+      norm.startsWith("guardar")
+    ) {
+      val nameMatch = Regex("""(?:como|nombre|llamado)\s+(.+)$""").find(rawSpoken.trim())
+      val suggestedName =
+        nameMatch?.groupValues?.getOrNull(1)?.trim()?.trim('.', ',', '!', '?')?.takeIf { it.isNotBlank() }
+      return PendingCallVoiceReply.SaveContact(suggestedName)
     }
 
     val simSlot = extractSimSlot(norm)

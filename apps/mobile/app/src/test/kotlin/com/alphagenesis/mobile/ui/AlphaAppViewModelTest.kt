@@ -342,6 +342,77 @@ class AlphaAppViewModelTest {
   }
 
   @Test
+  fun unsavedCallSupportsVoiceSaveLiveMatchAndTypedCallRouting() = runTest {
+    val active =
+      SessionConfig(
+        gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+        token = "ALPHA-SAVE-01",
+        username = "Alberto",
+        deviceId = "andr_save",
+        planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse", maxDevices = 2),
+      )
+    val fakeVoice = FakeControllableVoiceController()
+    val vm =
+      AlphaAppViewModel(
+        storage = InMemorySessionStorage(active),
+        gateway = FakeGatewayService(),
+        voice = fakeVoice,
+        splashDelayMs = 0L,
+      )
+    advanceUntilIdle()
+    val collectedEffects = mutableListOf<MobileUiEffect>()
+    val job = launch { vm.effects.collect { collectedEffects.add(it) } }
+
+    vm.setAppRuntimeState(inForeground = true, micGranted = true)
+    vm.presentCallConfirmationAndSpeak(
+      PendingCallConfirmation(
+        displayName = "642 35 12 08",
+        phoneNumber = "642351208",
+        detectedSimLabel = "SIM 1",
+        detectionSource = "No guardado en agenda ni cuentas",
+        selectedAccountHandleId = "sim1_handle",
+        availableSims = listOf(SimSlotInfo(1, "SIM 1", "sim1_handle", 1)),
+        isSavedContact = false,
+      ),
+    )
+    advanceTimeBy(300L)
+    advanceUntilIdle()
+
+    fakeVoice.triggerResult("guárdalo como Juan Taller")
+    advanceUntilIdle()
+    assertTrue(
+      collectedEffects.any {
+        it is MobileUiEffect.OpenSaveContact && it.phoneNumber == "642351208" && it.suggestedName == "Juan Taller"
+      },
+    )
+
+    // Si el número coincide tras guardarlo/editarlo, se actualiza al nombre real guardado
+    vm.applyLivePhoneLookupMatch(
+      PendingCallConfirmation(
+        displayName = "Juan Taller",
+        phoneNumber = "642351208",
+        detectedSimLabel = "SIM 1",
+        detectionSource = "Guardado en Google (alberto@gmail.com)",
+        selectedAccountHandleId = "sim1_handle",
+        availableSims = listOf(SimSlotInfo(1, "SIM 1", "sim1_handle", 1)),
+        isSavedContact = true,
+      ),
+    )
+    assertTrue(vm.uiState.value.pendingCallConfirmation?.isSavedContact == true)
+    assertEquals("Juan Taller", vm.uiState.value.pendingCallConfirmation?.displayName)
+
+    // Teclear un número directo en chat también dispara ResolveCallAction local
+    vm.sendMessage("llama al 612 34 56 78")
+    advanceUntilIdle()
+    assertTrue(
+      collectedEffects.any {
+        it is MobileUiEffect.ResolveCallAction && it.action.phoneNumber == "612345678"
+      },
+    )
+    job.cancel()
+  }
+
+  @Test
   fun sharedMemorySyncLoadsFromGatewayAndSavesActionMemoryTag() = runTest {
     val active =
       SessionConfig(

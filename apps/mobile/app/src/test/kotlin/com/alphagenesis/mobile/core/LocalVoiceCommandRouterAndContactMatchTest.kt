@@ -59,4 +59,25 @@ class LocalVoiceCommandRouterAndContactMatchTest {
     assertTrue(DualSimCaller.scoreContactNameMatch("papa trabajo", "Trabajo - Papá") >= 65)
     assertEquals(0, DualSimCaller.scoreContactNameMatch("papá trabajo", "Carlos Taller"))
   }
+
+  @Test
+  fun matchesPhoneNumbersAcrossCountryCodesAndFormats() {
+    assertTrue(DualSimCaller.phonesMatchForAgenda("642351208", "+34 642 35 12 08"))
+    assertTrue(DualSimCaller.phonesMatchForAgenda("+34642351208", "642 35 12 08"))
+    assertTrue(DualSimCaller.phonesMatchForAgenda("0034 642 35 12 08", "642351208"))
+    assertTrue(!DualSimCaller.phonesMatchForAgenda("642351208", "642351209"))
+    assertTrue(!DualSimCaller.phonesMatchForAgenda("912345678", "612345678"))
+  }
+
+  @Test
+  fun parsesSaveContactRepliesWithOptionalName() {
+    assertEquals(
+      PendingCallVoiceReply.SaveContact(null),
+      LocalVoiceCommandRouter.routePendingCallReply("Sí, guárdalo", "642351208"),
+    )
+    assertEquals(
+      PendingCallVoiceReply.SaveContact("Juan Taller"),
+      LocalVoiceCommandRouter.routePendingCallReply("Guárdalo como Juan Taller", "642351208"),
+    )
+  }
 }

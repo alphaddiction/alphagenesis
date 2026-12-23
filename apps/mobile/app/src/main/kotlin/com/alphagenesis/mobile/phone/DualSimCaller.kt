@@ -109,20 +109,23 @@ object DualSimCaller {
     if (
       ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
         PackageManager.PERMISSION_GRANTED &&
-      (resolvedNumber.isBlank() || resolvedName.isNotBlank())
+      (resolvedNumber.isNotBlank() || resolvedName.isNotBlank())
     ) {
       val contactMatch = findMatchingContact(context, action.contactName, resolvedNumber, availableSims)
       if (contactMatch != null) {
         isSavedContact = true
-        if (resolvedName.isBlank() || contactMatch.name.isNotBlank()) resolvedName = contactMatch.name
+        if (contactMatch.name.isNotBlank()) resolvedName = contactMatch.name
         if (resolvedNumber.isBlank()) resolvedNumber = sanitizePhoneNumber(contactMatch.phone)
         val simSlot = detectContactSimSlot(context, contactMatch, availableSims)
-        if (simSlot != null) {
-          rawSimHintSlot = simSlot
-          detectionSource = "Contacto guardado en SIM $simSlot"
-        } else {
-          detectionSource = "Contacto guardado en tu agenda"
-        }
+        detectionSource =
+          if (simSlot != null) {
+            rawSimHintSlot = simSlot
+            "Guardado en SIM $simSlot"
+          } else {
+            detectAccountSourceLabel(contactMatch.accountType, contactMatch.accountName)
+          }
+      } else {
+        detectionSource = "No guardado en agenda ni cuentas"
       }
     }
 
@@ -213,6 +216,28 @@ object DualSimCaller {
     val accountName: String,
   )
 
+  fun openSaveContactIntent(
+    context: Context,
+    phoneNumber: String,
+    suggestedName: String? = null,
+  ): Boolean {
+    val cleanNumber = sanitizePhoneNumber(phoneNumber)
+    if (cleanNumber.isBlank()) return false
+    val intent =
+      Intent(ContactsContract.Intents.Insert.ACTION).apply {
+        type = ContactsContract.RawContacts.CONTENT_TYPE
+        putExtra(ContactsContract.Intents.Insert.PHONE, cleanNumber)
+        if (!suggestedName.isNullOrBlank()) {
+          putExtra(ContactsContract.Intents.Insert.NAME, suggestedName.trim())
+        }
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    return runCatching {
+      context.startActivity(intent)
+      true
+    }.getOrDefault(false)
+  }
+
   private fun findMatchingContact(
     context: Context,
     queryName: String,
@@ -220,7 +245,20 @@ object DualSimCaller {
     availableSims: List<SimSlotInfo>,
   ): MatchedContact? {
     val cleanQueryDigits = sanitizePhoneNumber(queryPhone)
-    // Consultar solo columnas estándar garantizadas en ContactsContract.CommonDataKinds.Phone
+
+    // 1. Consulta nativa multi-cuenta PhoneLookup (Google, dispositivo local, perfil trabajo, etc.)
+    if (cleanQueryDigits.filter { it.isDigit() }.length >= 6) {
+      lookupViaPhoneLookup(context, cleanQueryDigits)?.let { matched ->
+        if (matched.rawContactId >= 0L) {
+          val (accType, accName) = queryRawAccount(context, matched.rawContactId)
+          return matched.copy(accountType = accType, accountName = accName)
+        }
+        val (accType, accName) = queryRawAccountByContactId(context, matched.contactId)
+        return matched.copy(accountType = accType, accountName = accName)
+      }
+    }
+
+    // 2. Consulta general CommonDataKinds.Phone (cubre todas las cuentas vinculadas y agenda local)
     val projection =
       arrayOf(
         ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
@@ -249,12 +287,12 @@ object DualSimCaller {
         while (cursor.moveToNext()) {
           val name = cursor.getString(colName).orEmpty()
           val phone = cursor.getString(colPhone).orEmpty()
-          val normPhone = sanitizePhoneNumber(phone)
 
           val score =
             when {
-              cleanQueryDigits.length >= 6 && normPhone.endsWith(cleanQueryDigits.takeLast(8)) -> 100
-              else -> scoreContactNameMatch(queryName, name)
+              cleanQueryDigits.isNotBlank() && phonesMatchForAgenda(cleanQueryDigits, phone) -> 100
+              queryName.isNotBlank() -> scoreContactNameMatch(queryName, name)
+              else -> 0
             }
           if (score > bestScore) {
             bestScore = score
@@ -296,8 +334,9 @@ object DualSimCaller {
               val normSimNum = sanitizePhoneNumber(simNum)
               val score =
                 when {
-                  cleanQueryDigits.length >= 6 && normSimNum.endsWith(cleanQueryDigits.takeLast(8)) -> 100
-                  else -> scoreContactNameMatch(queryName, simName)
+                  cleanQueryDigits.isNotBlank() && phonesMatchForAgenda(cleanQueryDigits, simNum) -> 100
+                  queryName.isNotBlank() -> scoreContactNameMatch(queryName, simName)
+                  else -> 0
                 }
               if (score > bestScore && normSimNum.isNotBlank()) {
                 bestScore = score
@@ -318,11 +357,124 @@ object DualSimCaller {
     }
 
     val matched = bestMatch ?: return null
-    if (matched.rawContactId < 0L) return matched
+    if (matched.rawContactId >= 0L) {
+      val (accType, accName) = queryRawAccount(context, matched.rawContactId)
+      return matched.copy(accountType = accType, accountName = accName)
+    }
+    if (matched.contactId >= 0L) {
+      val (accType, accName) = queryRawAccountByContactId(context, matched.contactId)
+      return matched.copy(accountType = accType, accountName = accName)
+    }
+    return matched
+  }
 
-    // Consulta separada y segura a RawContacts para leer ACCOUNT_TYPE / ACCOUNT_NAME sin fallar en OEMs.
-    val (accType, accName) = queryRawAccount(context, matched.rawContactId)
-    return matched.copy(accountType = accType, accountName = accName)
+  private fun lookupViaPhoneLookup(context: Context, cleanQueryDigits: String): MatchedContact? {
+    val candidates = linkedSetOf(cleanQueryDigits)
+    val onlyDigits = cleanQueryDigits.filter { it.isDigit() }
+    if (onlyDigits.length >= 9 && !cleanQueryDigits.startsWith("+")) {
+      candidates.add("+34${onlyDigits.takeLast(9)}")
+    }
+    for (candidate in candidates) {
+      val found =
+        runCatching {
+          val lookupUri =
+            Uri.withAppendedPath(
+              ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+              Uri.encode(candidate),
+            )
+          context.contentResolver.query(
+            lookupUri,
+            arrayOf(
+              ContactsContract.PhoneLookup.CONTACT_ID,
+              ContactsContract.PhoneLookup.DISPLAY_NAME,
+              ContactsContract.PhoneLookup.NUMBER,
+            ),
+            null,
+            null,
+            null,
+          )?.use { c ->
+            if (c.moveToFirst()) {
+              val colId = c.getColumnIndex(ContactsContract.PhoneLookup.CONTACT_ID)
+              val colName = c.getColumnIndex(ContactsContract.PhoneLookup.DISPLAY_NAME)
+              val colNum = c.getColumnIndex(ContactsContract.PhoneLookup.NUMBER)
+              val name = if (colName >= 0) c.getString(colName).orEmpty() else ""
+              val num = if (colNum >= 0) c.getString(colNum).orEmpty() else candidate
+              if (name.isNotBlank() || num.isNotBlank()) {
+                MatchedContact(
+                  contactId = if (colId >= 0) c.getLong(colId) else -1L,
+                  rawContactId = -1L,
+                  name = name,
+                  phone = num,
+                  accountType = "",
+                  accountName = "",
+                )
+              } else null
+            } else null
+          }
+        }.getOrNull()
+      if (found != null) return found
+    }
+    return null
+  }
+
+  private fun queryRawAccountByContactId(context: Context, contactId: Long): Pair<String, String> {
+    if (contactId < 0L) return "" to ""
+    return runCatching {
+      context.contentResolver.query(
+        ContactsContract.RawContacts.CONTENT_URI,
+        arrayOf(
+          ContactsContract.RawContacts.ACCOUNT_TYPE,
+          ContactsContract.RawContacts.ACCOUNT_NAME,
+        ),
+        "${ContactsContract.RawContacts.CONTACT_ID} = ?",
+        arrayOf(contactId.toString()),
+        null,
+      )?.use { c ->
+        if (c.moveToFirst()) {
+          val colT = c.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
+          val colN = c.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
+          val t = if (colT >= 0) c.getString(colT).orEmpty() else ""
+          val n = if (colN >= 0) c.getString(colN).orEmpty() else ""
+          return@use t to n
+        }
+        "" to ""
+      } ?: ("" to "")
+    }.getOrDefault("" to "")
+  }
+
+  private fun detectAccountSourceLabel(accountType: String, accountName: String): String {
+    val typeLower = accountType.lowercase()
+    return when {
+      typeLower.contains("google") ->
+        if (accountName.isNotBlank()) "Guardado en Google ($accountName)" else "Guardado en tu cuenta Google"
+      typeLower.contains("whatsapp") -> "Guardado en agenda / WhatsApp"
+      typeLower.contains("xiaomi") || typeLower.contains("miui") -> "Guardado en cuenta Xiaomi / Teléfono"
+      typeLower.contains("samsung") -> "Guardado en cuenta Samsung / Teléfono"
+      accountName.isNotBlank() && typeLower.isNotBlank() -> "Guardado en cuenta ($accountName)"
+      else -> "Guardado en este teléfono"
+    }
+  }
+
+  internal fun phonesMatchForAgenda(queryRaw: String, candidateRaw: String): Boolean {
+    val qDigits = queryRaw.filter { it.isDigit() }
+    val cDigits = candidateRaw.filter { it.isDigit() }
+    if (qDigits.length < 6 || cDigits.length < 6) return false
+    if (qDigits == cDigits) return true
+
+    fun stripNational(d: String): String =
+      when {
+        d.startsWith("0034") && d.length >= 13 -> d.drop(4)
+        d.startsWith("34") && d.length >= 11 -> d.drop(2)
+        else -> d
+      }
+
+    val qCore = stripNational(qDigits)
+    val cCore = stripNational(cDigits)
+    if (qCore == cCore) return true
+    if (qCore.length >= 9 && cCore.length >= 9) {
+      return qCore.takeLast(9) == cCore.takeLast(9)
+    }
+    return qCore.length >= 7 && cCore.length >= 7 && qCore.takeLast(7) == cCore.takeLast(7)
   }
 
   private fun queryRawAccount(context: Context, rawContactId: Long): Pair<String, String> {

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
@@ -197,6 +198,7 @@ fun AlphaMobileScreen(
   onExecuteMobileAction: (MobileActionItem) -> Unit,
   onSelectCallSim: (String?, String) -> Unit,
   onUpdateCallNumber: (String) -> Unit,
+  onSaveUnsavedContact: (PendingCallConfirmation) -> Unit,
   onConfirmPlaceCall: (PendingCallConfirmation) -> Unit,
   onDismissCallConfirmation: () -> Unit,
   onDismissBanners: () -> Unit,
@@ -355,6 +357,7 @@ fun AlphaMobileScreen(
           horizontalPad = horizontalPad,
           onSelectSim = onSelectCallSim,
           onUpdateNumber = onUpdateCallNumber,
+          onSaveContact = { onSaveUnsavedContact(uiState.pendingCallConfirmation) },
           onConfirm = { onConfirmPlaceCall(uiState.pendingCallConfirmation) },
           onCancel = onDismissCallConfirmation,
         )
@@ -880,6 +883,7 @@ private fun CallConfirmationCard(
   horizontalPad: Dp,
   onSelectSim: (String?, String) -> Unit,
   onUpdateNumber: (String) -> Unit,
+  onSaveContact: () -> Unit,
   onConfirm: () -> Unit,
   onCancel: () -> Unit,
 ) {
@@ -902,9 +906,9 @@ private fun CallConfirmationCard(
       Column(modifier = Modifier.weight(1f)) {
         Text(
           text =
-            if (confirmation.isSavedContact) "Llamar a ${confirmation.displayName}"
-            else "Número dictado (sin guardar)",
-          color = TextPrimary,
+            if (confirmation.isSavedContact) "Guardado como ${confirmation.displayName}"
+            else "Número sin guardar en tu agenda",
+          color = if (confirmation.isSavedContact) AlphaEmerald else TextPrimary,
           fontWeight = FontWeight.Bold,
           fontSize = 14.sp,
         )
@@ -921,7 +925,7 @@ private fun CallConfirmationCard(
         value = confirmation.phoneNumber,
         onValueChange = onUpdateNumber,
         singleLine = true,
-        label = { Text("Número a marcar (puedes corregirlo por voz o aquí)", fontSize = 11.sp) },
+        label = { Text("Número a marcar (verifica y corrige aquí o por voz)", fontSize = 11.sp) },
         keyboardOptions =
           KeyboardOptions(
             keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
@@ -937,7 +941,7 @@ private fun CallConfirmationCard(
         modifier = Modifier.fillMaxWidth(),
       )
       Text(
-        text = "Voz rápida: di \"sí llama\", \"cancela\", \"termina en 09\" o \"por la SIM 2\".",
+        text = "Voz rápida: di \"sí llama\", \"guárdalo como [nombre]\", \"termina en 09\", \"por la SIM 2\" o \"cancela\".",
         color = AlphaPurpleSoft,
         fontSize = 11.sp,
       )
@@ -973,14 +977,33 @@ private fun CallConfirmationCard(
       }
     }
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
       Button(
         onClick = onConfirm,
-        modifier = Modifier.weight(1f),
         shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.buttonColors(containerColor = AlphaEmerald),
       ) {
         Text("Confirmar llamada", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+      }
+      if (!confirmation.isSavedContact) {
+        OutlinedButton(
+          onClick = onSaveContact,
+          shape = RoundedCornerShape(10.dp),
+          border = androidx.compose.foundation.BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.6f)),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.PersonAdd,
+            contentDescription = null,
+            tint = AlphaCyan,
+            modifier = Modifier.size(15.dp),
+          )
+          Spacer(modifier = Modifier.size(5.dp))
+          Text("Guardar contacto", color = AlphaCyan, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+        }
       }
       OutlinedButton(
         onClick = onCancel,
