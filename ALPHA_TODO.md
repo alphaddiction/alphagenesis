@@ -1,7 +1,7 @@
 # ALPHA GENESIS LAB — COSAS QUE HACER (ROADMAP Y PENDIENTES)
 
 > **Estado del E-commerce:** PAUSADO por decisión del fundador (su backlog específico permanece preservado en [PENDIENTES.md](./PENDIENTES.md)).  
-> **Última actualización:** 2026-12-23 (`v0.1.10`)
+> **Última actualización:** 2026-12-23 (`v0.1.11`)
 
 ---
 
@@ -102,7 +102,7 @@
 - [x] **Cifrado de Secretos en Reposo (`apps/desktop/main/secret-vault.js`):** cifrado con `electron.safeStorage` (Windows DPAPI) y migración atómica con saneamiento hacia el renderer.
 - [x] **Escape HTML / Anti-XSS, Hardening Electron y Anti-Prompt Injection:** saneamiento de Markdown/HTML en burbujas y PDFs, `ipc-security.js`, aislamiento en `bootWindow`/`renderWin`, host local fijado a `127.0.0.1` y etiquetado de contenido externo no confiable (`turnTaintRegistry`).
 - [x] **Cuota Persistente, Multi-Dispositivo por Plan, Modo Emergencia y Anti-Fuerza Bruta en `cloud/gateway/src/index.ts`:** límites de dispositivos vinculados en `shared/plans-config.ts` (`Seed`: 1, `Pulse`: 2, `Enterprise`: 5, `Core`: ilimitado), comprobación `X-Alpha-Device-Id`, cuotas diarias/semanales en Cloudflare KV (`ALPHA_TOKENS_KV`), bloqueo por intentos fallidos, revocación/desvinculación (`/v1/token/self-revoke`, `/v1/admin/tokens/unlink-device`) y `emergency-mode.ts` con congelación de herramientas.
-- [x] **Alpha Móvil Nativo en Android (`apps/mobile`, `v0.1.10`):** logotipo móvil exclusivo, verificación universal de números y contactos en **Google, almacenamiento del teléfono y tarjetas SIM** (`PhoneLookup` + normalización `+34`/`0034`), llamadas 100 % manos libres (`LocalVoiceCommandRouter`, `SpanishPhoneNumberParser`, auto-llamada indicando el nombre real si el número existe y confirmación + edición + guardado rápido `"guárdalo como..."` si no está guardado), control de **batería sin restricciones**, **memoria compartida PC ↔ Móvil**, escucha continua en segundo plano con filtro `"Alpha..."`, firma Release permanente y **auto-actualizador integrado**.
+- [x] **Alpha Móvil Nativo en Android (`apps/mobile`, `v0.1.11`):** logotipo móvil exclusivo, **recordatorios hablados por voz** (`AlphaReminderSpeakerService` `mediaPlayback` + `ReminderSpeechHelper` diciendo `«Oye [Nombre]: ...»`, respetando silencio salvo auriculares/Bluetooth, además de detección local instantánea `"avísame en X minutos / a las HH:mm"`), verificación universal de números y contactos en **Google, almacenamiento del teléfono y tarjetas SIM** (`PhoneLookup` + normalización `+34`/`0034`), llamadas 100 % manos libres (`LocalVoiceCommandRouter`, `SpanishPhoneNumberParser`, auto-llamada indicando nombre real y confirmación + edición + guardado rápido `"guárdalo como..."`), control de **batería sin restricciones**, **memoria compartida PC ↔ Móvil**, escucha continua en segundo plano con filtro `"Alpha..."`, firma Release permanente y **auto-actualizador integrado**.
 - [x] **Lista Blanca Estricta en `ShellExecutor`:** entorno mínimo sanitizado y validación de ejecutables con política `shell-policy.ts`.
 - [ ] **Modo Empresa sin Terminal + Audit Log inmutable y 100 % Local:** perfil corporativo con `shell_execute` desactivado salvo perfil IT, registro auditable inmutable y modo 100 % offline (Ollama + Whisper + síntesis local).
 

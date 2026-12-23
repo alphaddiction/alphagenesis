@@ -7,10 +7,14 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.alphagenesis.mobile.MainActivity
 import com.alphagenesis.mobile.R
+import com.alphagenesis.mobile.core.ReminderSpeechHelper
+import com.alphagenesis.mobile.security.AndroidKeyStoreSessionStorage
 import java.util.Calendar
 
 object AlphaReminderScheduler {
@@ -45,10 +49,17 @@ object AlphaReminderScheduler {
     if (alarmMgr != null) {
       val canExact =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmMgr.canScheduleExactAlarms()
-      if (canExact) {
-        alarmMgr.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pending)
-      } else {
-        alarmMgr.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pending)
+      val scheduledExact =
+        if (canExact) {
+          runCatching {
+            alarmMgr.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pending)
+            true
+          }.getOrDefault(false)
+        } else {
+          false
+        }
+      if (!scheduledExact) {
+        runCatching { alarmMgr.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pending) }
       }
     }
 
@@ -122,5 +133,56 @@ class AlphaReminderReceiver : BroadcastReceiver() {
         .build()
 
     mgr.notify(reqId, notification)
+
+    val session = runCatching { AndroidKeyStoreSessionStorage(context.applicationContext).load() }.getOrNull()
+    val prefs = session?.voicePrefs
+    val audioMgr = context.getSystemService(AudioManager::class.java)
+    val ringerMode = audioMgr?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+    val audioMode = audioMgr?.mode ?: AudioManager.MODE_NORMAL
+    val hasHeadsetOrBt = hasAudioAccessoryConnected(audioMgr)
+
+    val shouldSpeak =
+      ReminderSpeechHelper.shouldSpeakReminder(
+        speakRemindersEnabled = prefs?.speakRemindersAloud ?: true,
+        ringerMode = ringerMode,
+        interruptionFilter = mgr.currentInterruptionFilter,
+        audioMode = audioMode,
+        hasHeadsetOrBluetooth = hasHeadsetOrBt,
+      )
+
+    if (shouldSpeak) {
+      val spoken =
+        ReminderSpeechHelper.buildSpokenReminderMessage(
+          username = session?.username.orEmpty(),
+          rawTitle = title,
+        )
+      AlphaReminderSpeakerService.start(
+        context = context,
+        spokenText = spoken,
+        displayTitle = title,
+        speechRate = prefs?.speechRate ?: 1.05f,
+      )
+    }
+  }
+
+  private fun hasAudioAccessoryConnected(audioMgr: AudioManager?): Boolean {
+    if (audioMgr == null) return false
+    val outputs = runCatching { audioMgr.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
+      ?: return false
+    return outputs.any { dev ->
+      when (dev.type) {
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_HEARING_AID -> true
+        else ->
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            (dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+              dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+              dev.type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
+      }
+    }
   }
 }

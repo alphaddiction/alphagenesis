@@ -219,6 +219,12 @@ fun ControlSheet(
           onCheckedChange = { checked -> onUpdateVoicePrefs { it.copy(speakReplies = checked) } },
         )
         SheetToggleRow(
+          title = "Hablar recordatorios en voz alta",
+          subtitle = "Al saltar un aviso dice «Oye [tu nombre]...» (en silencio solo suena con auriculares o Bluetooth)",
+          checked = session.voicePrefs.speakRemindersAloud,
+          onCheckedChange = { checked -> onUpdateVoicePrefs { it.copy(speakRemindersAloud = checked) } },
+        )
+        SheetToggleRow(
           title = "Omitir texto entre paréntesis en voz",
           subtitle = "Solo al leer en alto; en texto se ve completo",
           checked = session.voicePrefs.omitParentheses,

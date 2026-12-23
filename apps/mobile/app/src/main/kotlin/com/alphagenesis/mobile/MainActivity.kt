@@ -114,6 +114,7 @@ class MainActivity : FragmentActivity() {
         var autoSpeakAfterPhoto by remember { mutableStateOf(false) }
         var pendingCallActionAfterPermission by remember { mutableStateOf<MobileActionItem.CallAction?>(null) }
         var launchCallPermissionsPicker by remember { mutableStateOf<(() -> Unit)?>(null) }
+        var requestReminderNotifPerm by remember { mutableStateOf<(() -> Unit)?>(null) }
 
         val voiceStageState =
           when {
@@ -207,6 +208,13 @@ class MainActivity : FragmentActivity() {
                   action.targetTimeHHmm,
                 )
               vm.showHubSuccess(summary)
+              if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) !=
+                  PackageManager.PERMISSION_GRANTED
+              ) {
+                runCatching { requestReminderNotifPerm?.invoke() }
+              }
             }
             is MobileActionItem.WhatsAppAction -> openWhatsAppDraft(action.phone, action.text)
             is MobileActionItem.CalendarAction -> openCalendarInsert(action.title, action.notes)
@@ -243,6 +251,18 @@ class MainActivity : FragmentActivity() {
               Manifest.permission.READ_PHONE_STATE,
             ),
           )
+        }
+
+        val reminderNotifLauncher =
+          rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (!granted) {
+              vm.showHubError("Sin permiso de notificaciones no verás el aviso visual del recordatorio.")
+            }
+          }
+        requestReminderNotifPerm = {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            reminderNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+          }
         }
 
         val galleryPicker =

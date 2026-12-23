@@ -18,6 +18,7 @@ enum class ResponseStyle {
 @Serializable
 data class VoicePreferences(
   val speakReplies: Boolean = true,
+  val speakRemindersAloud: Boolean = true,
   val omitParentheses: Boolean = true,
   val slashMode: SpeechSlashMode = SpeechSlashMode.BARRA,
   val responseStyle: ResponseStyle = ResponseStyle.ADAPTIVE,

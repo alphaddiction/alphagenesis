@@ -89,7 +89,7 @@ data class AlphaUiState(
   val showControlSheet: Boolean = false,
   val emergencyBusy: Boolean = false,
   val biometricError: String? = null,
-  val currentAppVersion: String = "0.1.10",
+  val currentAppVersion: String = "0.1.11",
   val availableUpdate: ReleaseUpdateInfo? = null,
   val updateBusy: Boolean = false,
   val updateDownloadProgress: Int? = null,
@@ -105,7 +105,7 @@ class AlphaAppViewModel(
   private val voice: VoiceController = NoopVoiceController(),
   private val updater: UpdateController = NoopUpdateController(),
   private val deviceModelLabel: String = "Android Mobile",
-  private val appVersion: String = "0.1.10",
+  private val appVersion: String = "0.1.11",
   private val splashDelayMs: Long = 1200L,
   private val startVoiceImmediately: Boolean = false,
 ) : ViewModel() {
@@ -966,6 +966,10 @@ class AlphaAppViewModel(
         )
         return
       }
+      if (localDirect is LocalVoiceCommand.ScheduleReminder) {
+        handleLocalReminderCommand(localDirect, clearComposer = (overrideText == null), speakConfirmation = state.isVoiceMode || state.session.voicePrefs.speakReplies)
+        return
+      }
     }
 
     val userMessage =
@@ -1173,6 +1177,59 @@ class AlphaAppViewModel(
     }
   }
 
+  private fun handleLocalReminderCommand(
+    localCmd: LocalVoiceCommand.ScheduleReminder,
+    clearComposer: Boolean,
+    speakConfirmation: Boolean,
+  ) {
+    val active = _uiState.value.session
+    val firstName = active.username.trim().substringBefore(' ').ifBlank { "amigo" }
+    val whenText =
+      when {
+        localCmd.minutesFromNow != null ->
+          if (localCmd.minutesFromNow == 1) "en 1 minuto" else "en ${localCmd.minutesFromNow} minutos"
+        !localCmd.targetTimeHHmm.isNullOrBlank() -> "a las ${localCmd.targetTimeHHmm}"
+        else -> "pronto"
+      }
+    val replyLine = "Vale $firstName, te aviso $whenText: ${localCmd.title}."
+    val assistantMsg =
+      ChatMessage(
+        id = UUID.randomUUID().toString(),
+        role = MessageRole.ASSISTANT,
+        text = replyLine,
+        timestampLabel = nowHourLabel(),
+        actions =
+          listOf(
+            MobileActionItem.ReminderAction(
+              title = localCmd.title,
+              minutesFromNow = localCmd.minutesFromNow,
+              targetTimeHHmm = localCmd.targetTimeHHmm,
+            ),
+          ),
+      )
+    _uiState.update { curr ->
+      val nextMsgs = curr.messages + assistantMsg
+      if (active.voicePrefs.saveHistoryLocally) storage.saveHistory(nextMsgs)
+      curr.copy(
+        messages = nextMsgs,
+        composerText = if (clearComposer) "" else curr.composerText,
+        liveSubtitleText = replyLine,
+      )
+    }
+    _effects.tryEmit(
+      MobileUiEffect.ScheduleReminder(
+        MobileActionItem.ReminderAction(
+          title = localCmd.title,
+          minutesFromNow = localCmd.minutesFromNow,
+          targetTimeHHmm = localCmd.targetTimeHHmm,
+        ),
+      ),
+    )
+    if (speakConfirmation) {
+      voice.speak("rem-ok-${System.nanoTime()}", replyLine, active.voicePrefs, flush = true)
+    }
+  }
+
   private fun saveSharedMemoryFromAction(act: MobileActionItem.MemorySaveAction) {
     val active = _uiState.value.session
     if (!active.voicePrefs.sharedMemorySyncEnabled) return
@@ -1373,6 +1430,15 @@ class AlphaAppViewModel(
                   simPreference = localCmd.simPreference,
                 ),
               ),
+            )
+            return@startListening
+          }
+          is LocalVoiceCommand.ScheduleReminder -> {
+            pendingShareVoiceStart = false
+            handleLocalReminderCommand(
+              localCmd = localCmd,
+              clearComposer = false,
+              speakConfirmation = true,
             )
             return@startListening
           }

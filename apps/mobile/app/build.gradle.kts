@@ -11,8 +11,8 @@ android {
     applicationId = "com.alphagenesis.mobile"
     minSdk = 26
     targetSdk = 36
-    versionCode = 7
-    versionName = "0.1.10"
+    versionCode = 8
+    versionName = "0.1.11"
     buildConfigField(
       "String",
       "DEFAULT_GATEWAY_URL",

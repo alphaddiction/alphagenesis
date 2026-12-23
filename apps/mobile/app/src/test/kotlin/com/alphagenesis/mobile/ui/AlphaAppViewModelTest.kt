@@ -409,6 +409,15 @@ class AlphaAppViewModelTest {
         it is MobileUiEffect.ResolveCallAction && it.action.phoneNumber == "612345678"
       },
     )
+
+    // Pedir un recordatorio relativo lo programa al instante localmente y lo confirma en voz
+    vm.sendMessage("avísame en 5 minutos de revisar contrato")
+    advanceUntilIdle()
+    assertTrue(
+      collectedEffects.any {
+        it is MobileUiEffect.ScheduleReminder && it.action.minutesFromNow == 5 && it.action.title.contains("Revisar contrato", ignoreCase = true)
+      },
+    )
     job.cancel()
   }
 

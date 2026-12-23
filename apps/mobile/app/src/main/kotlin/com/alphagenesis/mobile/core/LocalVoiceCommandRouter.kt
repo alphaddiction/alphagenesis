@@ -11,6 +11,11 @@ sealed interface LocalVoiceCommand {
     val phoneNumber: String,
     val simPreference: String,
   ) : LocalVoiceCommand
+  data class ScheduleReminder(
+    val title: String,
+    val minutesFromNow: Int?,
+    val targetTimeHHmm: String?,
+  ) : LocalVoiceCommand
 }
 
 sealed interface PendingCallVoiceReply {
@@ -104,6 +109,8 @@ object LocalVoiceCommandRouter {
     if (norm in setOf("modo voz", "pasa a voz", "vuelve a voz", "volver a voz")) {
       return LocalVoiceCommand.SwitchToVoice
     }
+
+    ReminderSpeechHelper.parseLocalReminderCommand(rawSpoken)?.let { return it }
 
     val callMatch = callTriggerRegex.find(norm) ?: return null
     val simSlot = extractSimSlot(norm)
