@@ -11,12 +11,24 @@ import {
     ISpeechPreferences,
     normalizeSpeechPreferences
 } from '../../shared/utils/speech-sanitizer';
+import {
+    buildVoiceProsodySignalsFromAnalysis,
+    compareVoiceprints,
+    extractAcousticFeatures,
+    IAcousticAnalysisResult,
+    IVoiceprintProfile
+} from '../../core/voice/acoustic-analyzer';
+import type { IVoiceProsodySignals } from '../../core/persona-engine/affective-cues';
 
 export interface VoiceManagerCallbacks {
     onListeningStart?: () => void;
     onListeningEnd?: () => void;
     onSpeechDetected?: () => void;
-    onTranscript?: (transcript: string, isFinal: boolean, meta?: { autoSend?: boolean }) => void;
+    onTranscript?: (
+        transcript: string,
+        isFinal: boolean,
+        meta?: { autoSend?: boolean; voiceSignals?: IVoiceProsodySignals }
+    ) => void;
     onSpeakingStart?: () => void;
     onSpeakingEnd?: () => void;
     onTtsEngineUsed?: (meta: {
@@ -47,9 +59,14 @@ export class VoiceManager {
     private language: string = 'es-ES';
     private activeUsername: string = '';
     private handsFreeMode: boolean = true;
-    private silenceDelayMs: number = 1650;
+    private silenceDelayMs: number = 3300;
     private minSpeechMs: number = 300;
     private rmsThreshold: number = 0.013;
+    private proximityFilterEnabled: boolean = true;
+    private speakerVerificationEnabled: boolean = false;
+    private prosodyEnabled: boolean = false;
+    private ownerVoiceprint: IVoiceprintProfile | null = null;
+    private lastTurnAcousticAnalysis: IAcousticAnalysisResult | null = null;
     private vadTimer: ReturnType<typeof setInterval> | null = null;
     private vadAudioContext: AudioContext | null = null;
     private speechSilenceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -89,6 +106,10 @@ export class VoiceManager {
         return VoiceManager.instance;
     }
 
+    public getRate(): number {
+        return this.rate;
+    }
+
     public setCallbacks(callbacks: VoiceManagerCallbacks): void {
         this.callbacks = { ...this.callbacks, ...callbacks };
     }
@@ -101,6 +122,10 @@ export class VoiceManager {
         username?: string;
         handsFreeMode?: boolean;
         silenceDelayMs?: number;
+        proximityFilterEnabled?: boolean;
+        speakerVerificationEnabled?: boolean;
+        prosodyEnabled?: boolean;
+        ownerVoiceprint?: IVoiceprintProfile | null;
         ttsMode?: 'auto' | 'alpha-cloud' | 'voicestudio-local' | 'system';
         ttsVoiceId?: string;
         speechPreferences?: Partial<ISpeechPreferences> | null;
@@ -111,7 +136,14 @@ export class VoiceManager {
         if (opts.volume !== undefined) this.volume = opts.volume;
         if (opts.username !== undefined) this.activeUsername = opts.username;
         if (opts.handsFreeMode !== undefined) this.handsFreeMode = opts.handsFreeMode;
-        if (opts.silenceDelayMs !== undefined) this.silenceDelayMs = Math.max(400, opts.silenceDelayMs);
+        if (opts.silenceDelayMs !== undefined) this.silenceDelayMs = Math.min(6000, Math.max(1200, opts.silenceDelayMs));
+        if (opts.proximityFilterEnabled !== undefined) this.proximityFilterEnabled = opts.proximityFilterEnabled;
+        if (opts.speakerVerificationEnabled !== undefined) this.speakerVerificationEnabled = opts.speakerVerificationEnabled;
+        if (opts.prosodyEnabled !== undefined) {
+            this.prosodyEnabled = opts.prosodyEnabled;
+            if (!opts.prosodyEnabled) this.lastTurnAcousticAnalysis = null;
+        }
+        if (opts.ownerVoiceprint !== undefined) this.ownerVoiceprint = opts.ownerVoiceprint;
         if (opts.ttsMode) this.ttsMode = opts.ttsMode;
         if (opts.ttsVoiceId) this.ttsVoiceId = opts.ttsVoiceId;
         if (opts.speechPreferences !== undefined) {
@@ -190,6 +222,9 @@ export class VoiceManager {
             let hasDetectedSpeech = false;
             let lastSpeechAt = Date.now();
             const pollMs = 60;
+            const ambientCalibrationSamples: number[] = [];
+            let ambientFloorRms = 0.005;
+            let foregroundAnchorRms = 0;
 
             this.vadTimer = setInterval(() => {
                 if (!this.isListening || !this.handsFreeMode) {
@@ -208,9 +243,28 @@ export class VoiceManager {
                 }
                 const rms = Math.sqrt(sumSquares / buffer.length);
 
-                if (rms >= this.rmsThreshold) {
+                // Calibrar ruido de fondo inicial (~240ms) y mantener puerta adaptativa de proximidad
+                if (!hasDetectedSpeech && ambientCalibrationSamples.length < 4) {
+                    ambientCalibrationSamples.push(rms);
+                    ambientFloorRms =
+                        ambientCalibrationSamples.reduce((a, b) => a + b, 0) / ambientCalibrationSamples.length;
+                }
+                const proximityFloor = this.proximityFilterEnabled
+                    ? Math.max(
+                          this.rmsThreshold,
+                          ambientFloorRms * 2.1,
+                          foregroundAnchorRms > 0.045 ? foregroundAnchorRms * 0.4 : 0
+                      )
+                    : this.rmsThreshold;
+
+                if (rms >= proximityFloor) {
                     speechActiveMs += pollMs;
                     lastSpeechAt = Date.now();
+                    if (rms > foregroundAnchorRms) {
+                        foregroundAnchorRms = rms;
+                    } else if (foregroundAnchorRms > 0) {
+                        foregroundAnchorRms = foregroundAnchorRms * 0.96 + rms * 0.04;
+                    }
                     if (!hasDetectedSpeech && speechActiveMs >= this.minSpeechMs) {
                         hasDetectedSpeech = true;
                         this.callbacks.onSpeechDetected?.();
@@ -313,6 +367,40 @@ export class VoiceManager {
             }
 
             return new Blob([wavBuffer], { type: 'audio/wav' });
+        } catch {
+            return null;
+        } finally {
+            try {
+                await decodeCtx?.close();
+            } catch {}
+        }
+    }
+
+    private async analyzeRecordedBlobLocally(blob: Blob): Promise<IAcousticAnalysisResult | null> {
+        if (typeof window === 'undefined') return null;
+        const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return null;
+
+        let decodeCtx: AudioContext | null = null;
+        try {
+            decodeCtx = new AudioCtx();
+            const arrayBuffer = await blob.arrayBuffer();
+            const decoded = await decodeCtx!.decodeAudioData(arrayBuffer.slice(0));
+            const channels = decoded.numberOfChannels;
+            const len = decoded.length;
+            if (len <= 0) return null;
+            const mono = new Float32Array(len);
+            if (channels <= 1) {
+                mono.set(decoded.getChannelData(0));
+            } else {
+                for (let c = 0; c < channels; c++) {
+                    const chData = decoded.getChannelData(c);
+                    for (let i = 0; i < len; i++) {
+                        mono[i] += chData[i] / channels;
+                    }
+                }
+            }
+            return extractAcousticFeatures(mono, decoded.sampleRate);
         } catch {
             return null;
         } finally {
@@ -496,17 +584,50 @@ export class VoiceManager {
                     this.isTranscribing = true;
                     this.callbacks.onListeningEnd?.();
                     this.callbacks.onTranscribing?.();
+                    this.lastTurnAcousticAnalysis = null;
 
                     try {
+                        if (this.proximityFilterEnabled || this.speakerVerificationEnabled || this.prosodyEnabled) {
+                            const localAnalysis = await this.analyzeRecordedBlobLocally(recordedBlob);
+                            if (localAnalysis) {
+                                if (
+                                    this.proximityFilterEnabled &&
+                                    localAnalysis.voicedFrameCount < 8 &&
+                                    localAnalysis.estimatedSnrDb < 3.5
+                                ) {
+                                    this.callbacks.onError?.('Solo se captó murmullo lejano o ruido de fondo.');
+                                    return;
+                                }
+                                if (this.speakerVerificationEnabled && this.ownerVoiceprint) {
+                                    const verify = compareVoiceprints(
+                                        this.ownerVoiceprint,
+                                        localAnalysis.voiceprint,
+                                        localAnalysis.estimatedSnrDb
+                                    );
+                                    if (verify.confidentDecision && !verify.isMatch) {
+                                        this.callbacks.onError?.(
+                                            'Voz ajena detectada y filtrada: no coincide con tu perfil vocal registrado.'
+                                        );
+                                        return;
+                                    }
+                                }
+                                if (this.prosodyEnabled) {
+                                    this.lastTurnAcousticAnalysis = localAnalysis;
+                                }
+                            }
+                        }
+
                         const audioBase64 = await this.blobToBase64(recordedBlob);
                         const payload = {
                             audioBase64,
                             mimeType: effectiveMimeType,
-                            language: this.language
+                            language: this.language,
+                            isolatePrimarySpeaker: this.proximityFilterEnabled
                         };
                         this.lastFailedRecording = payload;
                         await this.executeTranscription(payload);
                     } catch (err: any) {
+                        this.lastTurnAcousticAnalysis = null;
                         console.error('[VoiceManager] Error en transcripción de audio:', err);
                         this.callbacks.onError?.(err?.message || String(err));
                     } finally {
@@ -778,7 +899,7 @@ return await this.startListening();
                         });
                     }
                     this.isSpeaking = false;
-                    this.speakWithBrowserTts(remainingText);
+                    this.speakWithBrowserTts(remainingText, effectiveRate);
                     return;
                 }
 
@@ -814,7 +935,7 @@ return await this.startListening();
                 if (outcome === 'error') {
                     const remainingText = chunks.slice(i).join(' ');
                     this.isSpeaking = false;
-                    this.speakWithBrowserTts(remainingText);
+                    this.speakWithBrowserTts(remainingText, effectiveRate);
                     return;
                 }
             }
@@ -835,7 +956,7 @@ return await this.startListening();
             engineLabel: 'Sistema Windows',
             fallbackUsed: false
         });
-        this.speakWithBrowserTts(cleanText);
+        this.speakWithBrowserTts(cleanText, effectiveRate);
     }
 
   private splitIntoSpeechChunks(text: string): string[] {
@@ -940,7 +1061,7 @@ return await this.startListening();
     }
   }
 
-  private speakWithBrowserTts(cleanText: string): void {
+  private speakWithBrowserTts(cleanText: string, rateOverride?: number): void {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
 
     this.clearSpeechTimers();
@@ -1025,7 +1146,7 @@ return await this.startListening();
       try {
         const utterance = new SpeechSynthesisUtterance(chunk);
         utterance.lang = this.language;
-        utterance.rate = this.rate;
+        utterance.rate = Math.min(1.75, Math.max(0.65, rateOverride ?? this.rate));
         utterance.pitch = this.pitch;
         utterance.volume = this.volume;
 
@@ -1179,9 +1300,19 @@ return await this.startListening();
     }
 
     const result = await window.alphaAPI.voiceTranscribeAudio(payload);
+    const turnAnalysis = this.lastTurnAcousticAnalysis;
+    this.lastTurnAcousticAnalysis = null;
     if (result && result.transcript && result.transcript.trim()) {
+      const cleanTranscript = result.transcript.trim();
       this.lastFailedRecording = null;
-      this.callbacks.onTranscript?.(result.transcript.trim(), true, { autoSend: this.handsFreeMode });
+      const voiceSignals =
+        this.prosodyEnabled && turnAnalysis
+          ? buildVoiceProsodySignalsFromAnalysis(turnAnalysis, cleanTranscript)
+          : undefined;
+      this.callbacks.onTranscript?.(cleanTranscript, true, {
+        autoSend: this.handsFreeMode,
+        ...(voiceSignals ? { voiceSignals } : {})
+      });
       return true;
     }
 
@@ -1317,11 +1448,27 @@ return await this.startListening();
             const blob = new Blob(chunks, { type: effectiveMime });
             if (blob.size < 250) return;
 
+            if (this.speakerVerificationEnabled && this.ownerVoiceprint) {
+              const burstAnalysis = await this.analyzeRecordedBlobLocally(blob);
+              if (burstAnalysis) {
+                const verify = compareVoiceprints(
+                  this.ownerVoiceprint,
+                  burstAnalysis.voiceprint,
+                  burstAnalysis.estimatedSnrDb
+                );
+                if (verify.confidentDecision && !verify.isMatch) {
+                  console.log('[WakeWord] Ráfaga descartada por timbre distinto al propietario.');
+                  return;
+                }
+              }
+            }
+
             const audioBase64 = await this.blobToBase64(blob);
             const res = await window.alphaAPI?.voiceTranscribeAudio?.({
               audioBase64,
               mimeType: effectiveMime,
-              language: this.language
+              language: this.language,
+              isolatePrimarySpeaker: this.proximityFilterEnabled
             });
 
             if (res?.transcript) {

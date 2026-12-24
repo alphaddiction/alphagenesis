@@ -1,4 +1,5 @@
 import { serviceRegistry } from '../genesis-core/service-registry';
+import { isEmotionalLabelOrDiagnosis } from '../persona-engine/affective-cues';
 
 export interface CloudSharedMemoryItem {
   id: string;
@@ -123,8 +124,12 @@ export async function pushSharedCloudMemory(entry: {
 }): Promise<boolean> {
   const cfg = getRuntimeSyncConfig();
   if (!cfg) return false;
+  const cleanTitle = String(entry.title || '').trim();
   const cleanContent = String(entry.content || '').trim().slice(0, 500);
   if (!cleanContent) return false;
+  if (isEmotionalLabelOrDiagnosis(cleanTitle) || isEmotionalLabelOrDiagnosis(cleanContent)) {
+    return false;
+  }
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 3000);

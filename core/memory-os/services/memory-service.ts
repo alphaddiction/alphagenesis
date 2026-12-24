@@ -11,6 +11,28 @@ import {
   emitMemorySearchExecuted
 } from '../events/memory-events';
 import { serviceRegistry } from '../../genesis-core/service-registry';
+import { isEmotionalLabelOrDiagnosis } from '../../persona-engine/affective-cues';
+
+const FORBIDDEN_EMOTIONAL_METADATA_KEYS = new Set([
+  'emotion',
+  'emotionalstate',
+  'affectivestate',
+  'affectivecues',
+  'emotionlabel',
+  'mood',
+  'sentiment',
+  'diagnosis'
+]);
+
+function stripAffectiveMetadata(meta?: Record<string, any>): Record<string, any> | undefined {
+  if (!meta || typeof meta !== 'object') return meta;
+  const cleaned: Record<string, any> = {};
+  for (const [k, v] of Object.entries(meta)) {
+    if (FORBIDDEN_EMOTIONAL_METADATA_KEYS.has(k.toLowerCase())) continue;
+    cleaned[k] = v;
+  }
+  return cleaned;
+}
 
 export class MemoryService implements IMemoryService {
   private repository: IMemoryRepository;
@@ -26,6 +48,13 @@ export class MemoryService implements IMemoryService {
   public async createMemory(
     entryData: Omit<IMemoryEntry, 'createdAt' | 'updatedAt' | 'lastAccess' | 'accessCount'>
   ): Promise<IMemoryEntry> {
+    if (
+      entryData.category !== 'Conversation' &&
+      (isEmotionalLabelOrDiagnosis(entryData.title) || isEmotionalLabelOrDiagnosis(entryData.content))
+    ) {
+      throw new Error('Política de privacidad: no se permite guardar etiquetas emocionales ni diagnósticos en Memory OS.');
+    }
+
     const start = Date.now();
     const now = new Date().toISOString();
     let workspaceId = entryData.workspaceId;
@@ -39,8 +68,14 @@ export class MemoryService implements IMemoryService {
       } catch (e) {}
     }
 
+    const sanitizedTags = Array.isArray(entryData.tags)
+      ? entryData.tags.filter((t) => !/^(emotion|mood|affective|sentiment|diagnostico|etiqueta_emocional)/i.test(String(t || '').trim()))
+      : [];
+
     const entry: IMemoryEntry = {
       ...entryData,
+      tags: sanitizedTags,
+      metadata: stripAffectiveMetadata(entryData.metadata),
       workspaceId: workspaceId || 'default_workspace',
       createdAt: now,
       updatedAt: now,
@@ -117,9 +152,18 @@ export class MemoryService implements IMemoryService {
       const entry = await this.getMemory(id);
       if (!entry) return null;
 
+      if (
+        entry.category !== 'Conversation' &&
+        ((updates.title && isEmotionalLabelOrDiagnosis(updates.title)) ||
+          (updates.content && isEmotionalLabelOrDiagnosis(updates.content)))
+      ) {
+        throw new Error('Política de privacidad: no se permite guardar etiquetas emocionales ni diagnósticos en Memory OS.');
+      }
+
       const updatedEntry: IMemoryEntry = {
         ...entry,
         ...updates,
+        metadata: updates.metadata ? stripAffectiveMetadata(updates.metadata) : entry.metadata,
         updatedAt: new Date().toISOString()
       };
 

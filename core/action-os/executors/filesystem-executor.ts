@@ -6,7 +6,14 @@ export class FilesystemExecutor implements IActionExecutor {
 
   public async execute(action: IAction): Promise<any> {
     const fsService = serviceRegistry.get<any>('core:filesystem-service');
-    const { operation, path: filePath, content, authorizedReadFiles, authorizedRoots } = action.parameters;
+    const {
+      operation,
+      path: filePath,
+      content,
+      authorizedReadFiles,
+      authorizedWriteFiles,
+      authorizedRoots
+    } = action.parameters;
 
     if (!fsService) {
       throw new Error('[FilesystemExecutor] El servicio central de Filesystem OS no está registrado.');
@@ -16,7 +23,7 @@ export class FilesystemExecutor implements IActionExecutor {
       case 'read':
         return await fsService.readFile(filePath, authorizedReadFiles, authorizedRoots);
       case 'write':
-        await fsService.writeFile(filePath, content || '', authorizedRoots);
+        await fsService.writeFile(filePath, content || '', authorizedRoots, authorizedWriteFiles);
         return {
           success: true,
           path: filePath,

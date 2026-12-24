@@ -29,6 +29,9 @@ export interface UserConsents {
   audioSampleStorage?: boolean;
   persistentMemory: boolean;
   adaptiveUserModel: boolean;
+  emotionalAdaptation?: boolean;
+  voiceProsodyAnalysis?: boolean;
+  voiceSpeakerVerification?: boolean;
   cloudFallback: boolean;
   screenCapture?: boolean;
   errorTelemetry?: boolean;
@@ -737,6 +740,21 @@ export function HelpConsentsModal({
                       key: 'adaptiveUserModel' as const,
                       title: 'Adaptarse a tu forma de expresarte',
                       desc: 'Permite ajustar si prefieres respuestas más breves o más detalladas y aprender tus horarios habituales.'
+                    },
+                    {
+                      key: 'emotionalAdaptation' as const,
+                      title: 'Adaptación emocional discreta en sesión',
+                      desc: 'Desactivado por defecto. Si lo activas, adapta tono, extensión y ritmo de respuesta según tu texto y contexto actual, sin diagnosticar ni guardar etiquetas emocionales.'
+                    },
+                    {
+                      key: 'voiceProsodyAnalysis' as const,
+                      title: 'Análisis vocal de ritmo, pausas y entonación (Fase 2)',
+                      desc: 'Desactivado por defecto. Requiere activar la adaptación emocional; evalúa solo en RAM desviaciones respecto a tu propio ritmo al hablar, sin guardar diagnósticos ni audios adicionales.'
+                    },
+                    {
+                      key: 'voiceSpeakerVerification' as const,
+                      title: 'Blindaje anti-voces ajenas (huella vocal local)',
+                      desc: 'Usa tu muestra de 10 segundos (si ya la grabaste) para ignorar voces de terceras personas detrás de ti.'
                     },
                     {
                       key: 'screenCapture' as const,

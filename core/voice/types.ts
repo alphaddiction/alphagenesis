@@ -12,6 +12,7 @@ export interface ITranscribeAudioRequest {
   audioBase64?: string;
   mimeType: string;
   language?: string;
+  isolatePrimarySpeaker?: boolean;
 }
 
 export interface ITranscribeAudioResponse {

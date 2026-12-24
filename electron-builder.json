@@ -9,6 +9,9 @@
   "artifactBuildCompleted": "./scripts/wrap-holo-installer.js",
   "files": [
     "apps/desktop/**/*",
+    "apps/vscode-bridge/dist/**/*",
+    "apps/vscode-bridge/package.json",
+    "apps/vscode-bridge/README.md",
     "core/**/*",
     "shared/**/*",
     "backend/**/*",

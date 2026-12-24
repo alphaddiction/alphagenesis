@@ -1,0 +1,48 @@
+{
+  "name": "alpha-vscode-bridge",
+  "displayName": "Alpha Genesis VS Code MCP Bridge",
+  "description": "Puente MCP local autenticado para que Alpha Genesis consulte contexto vivo de VS Code, diagnósticos y edite código con parches seguros.",
+  "version": "0.1.0",
+  "publisher": "alphagenesis",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "alphaBridge.showMenu",
+        "title": "Alpha MCP: Estado y Opciones del Puente"
+      },
+      {
+        "command": "alphaBridge.toggle",
+        "title": "Alpha MCP: Activar / Pausar Puente Local"
+      },
+      {
+        "command": "alphaBridge.rotateToken",
+        "title": "Alpha MCP: Rotar Token de Sesión"
+      }
+    ],
+    "configuration": {
+      "title": "Alpha Genesis MCP Bridge",
+      "properties": {
+        "alphaBridge.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Iniciar automáticamente el servidor MCP local de Alpha en 127.0.0.1 al abrir VS Code."
+        },
+        "alphaBridge.port": {
+          "type": "number",
+          "default": 47910,
+          "description": "Puerto TCP preferido en 127.0.0.1 para el servidor MCP de VS Code."
+        }
+      }
+    }
+  }
+}

@@ -223,10 +223,13 @@ export default function AlphaStandalonePage() {
   const [openFileFeedback, setOpenFileFeedback] = useState<string>('');
   const [handsFreeVoice, setHandsFreeVoice] = useState<boolean>(true);
   const [continuousVoiceLoop, setContinuousVoiceLoop] = useState<boolean>(false);
+  const [voicePauseDelayMs, setVoicePauseDelayMs] = useState<number>(3300);
+  const [voiceProximityFilterEnabled, setVoiceProximityFilterEnabled] = useState<boolean>(true);
+  const [ownerVoiceprint, setOwnerVoiceprint] = useState<any>(null);
   const [speechDetectedNow, setSpeechDetectedNow] = useState<boolean>(false);
   const soundEnabledRef = useRef<boolean>(true);
   const messagesRef = useRef<Message[]>(messages);
-  const handleSendMessageRef = useRef<(overrideText?: string) => Promise<void>>(async () => {});
+  const handleSendMessageRef = useRef<(overrideText?: string, metaOpts?: { voiceSignals?: any }) => Promise<void>>(async () => {});
   const executeInstantVoiceCommandRef = useRef<(cmd: InstantVoiceCommand) => void>(() => {});
   const continuousVoiceLoopRef = useRef<boolean>(false);
   const shouldRearmMicRef = useRef<boolean>(false);
@@ -340,6 +343,79 @@ export default function AlphaStandalonePage() {
     feedback: '',
     error: ''
   });
+  const [showVscodeConfig, setShowVscodeConfig] = useState<boolean>(false);
+  const [vscodeUrlInput, setVscodeUrlInput] = useState<string>('');
+  const [vscodeTokenInput, setVscodeTokenInput] = useState<string>('');
+  const [vscodeState, setVscodeState] = useState<{
+    configured: boolean;
+    enabled: boolean;
+    connected: boolean;
+    extensionInstalled: boolean;
+    extensionPath: string;
+    url: string;
+    tokenPreview: string;
+    workspaceFolders: string[];
+    activeFile?: string;
+    activeLanguage?: string;
+    cursorLine?: number;
+    cursorColumn?: number;
+    isDirty?: boolean;
+    diagnosticsCount?: number;
+    tools: string[];
+    loading: boolean;
+    feedback: string;
+    error: string;
+  }>({
+    configured: false,
+    enabled: false,
+    connected: false,
+    extensionInstalled: false,
+    extensionPath: '',
+    url: '',
+    tokenPreview: '',
+    workspaceFolders: [],
+    tools: [],
+    loading: false,
+    feedback: '',
+    error: ''
+  });
+  const [showDiscordConfig, setShowDiscordConfig] = useState<boolean>(false);
+  const [discordTokenInput, setDiscordTokenInput] = useState<string>('');
+  const [discordState, setDiscordState] = useState<{
+    authorized: boolean;
+    configured: boolean;
+    enabled: boolean;
+    botId: string;
+    botUsername: string;
+    inviteUrl: string;
+    tokenPreview: string;
+    guildsCount: number;
+    guilds: Array<{ id: string; name: string; owner: boolean }>;
+    gatewayState: 'offline' | 'connecting' | 'online' | 'error';
+    gatewayIntentsError: boolean;
+    gatewayError: string;
+    gatewayPingMs: number | null;
+    loading: boolean;
+    feedback: string;
+    error: string;
+  }>({
+    authorized: false,
+    configured: false,
+    enabled: false,
+    botId: '',
+    botUsername: '',
+    inviteUrl: '',
+    tokenPreview: '',
+    guildsCount: 0,
+    guilds: [],
+    gatewayState: 'offline',
+    gatewayIntentsError: false,
+    gatewayError: '',
+    gatewayPingMs: null,
+    loading: false,
+    feedback: '',
+    error: ''
+  });
   const [minimizeToTray, setMinimizeToTray] = useState<boolean>(false);
   const [backgroundListening, setBackgroundListening] = useState<boolean>(true);
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
@@ -352,6 +428,9 @@ export default function AlphaStandalonePage() {
     audioSampleStorage: true,
     persistentMemory: true,
     adaptiveUserModel: true,
+    emotionalAdaptation: false,
+    voiceProsodyAnalysis: false,
+    voiceSpeakerVerification: false,
     cloudFallback: true,
     screenCapture: true,
     errorTelemetry: true
@@ -531,6 +610,10 @@ export default function AlphaStandalonePage() {
           setStopWordInput(cfg.stopWord || 'para alpha');
           stopWordRef.current = cfg.stopWord || 'para alpha';
           setWakeWordEnabled(cfg.wakeWordEnabled !== undefined ? !!cfg.wakeWordEnabled : true);
+          if (typeof cfg.voicePauseDelayMs === 'number' && Number.isFinite(cfg.voicePauseDelayMs)) {
+            setVoicePauseDelayMs(Math.min(6000, Math.max(1500, cfg.voicePauseDelayMs)));
+          }
+          setVoiceProximityFilterEnabled(cfg.voiceProximityFilterEnabled !== false);
           setMinimizeToTray(!!cfg.minimizeToTray);
           setBackgroundListening(cfg.backgroundListening !== undefined ? !!cfg.backgroundListening : true);
           setIsDeveloperMode(!!cfg.developerMode);
@@ -604,6 +687,67 @@ export default function AlphaStandalonePage() {
               tokenPreview: cfg.notionTokenPreview || ''
             }));
           }
+          if (cfg.vscodeBridgeUrl) {
+            setVscodeUrlInput(cfg.vscodeBridgeUrl);
+          }
+          setVscodeState((prev) => ({
+            ...prev,
+            enabled: Boolean(cfg.vscodeBridgeEnabled === true),
+            url: cfg.vscodeBridgeUrl || prev.url,
+            tokenPreview: cfg.vscodeBridgeTokenPreview || prev.tokenPreview
+          }));
+          window.alphaAPI?.vscodeBridgeStatus?.({ refresh: false }).then((vsRes) => {
+            if (vsRes) {
+              setVscodeState((prev) => ({
+                ...prev,
+                configured: Boolean(vsRes.configured),
+                enabled: Boolean(vsRes.enabled),
+                connected: Boolean(vsRes.connected),
+                extensionInstalled: Boolean(vsRes.extensionInstalled),
+                extensionPath: vsRes.extensionPath || prev.extensionPath,
+                url: vsRes.url || prev.url,
+                tokenPreview: vsRes.tokenPreview || prev.tokenPreview,
+                workspaceFolders: Array.isArray(vsRes.workspaceFolders) ? vsRes.workspaceFolders : prev.workspaceFolders,
+                activeFile: vsRes.activeFile,
+                activeLanguage: vsRes.activeLanguage,
+                cursorLine: vsRes.cursorLine,
+                cursorColumn: vsRes.cursorColumn,
+                isDirty: vsRes.isDirty,
+                diagnosticsCount: vsRes.diagnosticsCount,
+                tools: Array.isArray(vsRes.tools) ? vsRes.tools : prev.tools
+              }));
+            }
+          }).catch(() => {});
+          if (cfg.discordConfigured) {
+            setDiscordState((prev) => ({
+              ...prev,
+              configured: true,
+              enabled: Boolean(cfg.discordEnabled),
+              botId: cfg.discordBotId || '',
+              botUsername: cfg.discordBotUsername || 'Alpha Discord Bot',
+              tokenPreview: cfg.discordTokenPreview || ''
+            }));
+          }
+          window.alphaAPI?.discordStatus?.({ refresh: false, workspaceDir: cfg.workspaceDir }).then((dcRes) => {
+            if (dcRes && dcRes.authorized) {
+              setDiscordState((prev) => ({
+                ...prev,
+                authorized: true,
+                configured: Boolean(dcRes.configured),
+                enabled: Boolean(dcRes.enabled),
+                botId: dcRes.botId || prev.botId,
+                botUsername: dcRes.botUsername || prev.botUsername,
+                inviteUrl: dcRes.inviteUrl || prev.inviteUrl,
+                tokenPreview: dcRes.tokenPreview || prev.tokenPreview,
+                guildsCount: dcRes.guildsCount ?? prev.guildsCount,
+                guilds: Array.isArray(dcRes.guilds) ? dcRes.guilds : prev.guilds,
+                gatewayState: dcRes.gateway?.state || prev.gatewayState,
+                gatewayIntentsError: Boolean(dcRes.gateway?.intentsError),
+                gatewayError: dcRes.gateway?.lastError || '',
+                gatewayPingMs: dcRes.gateway?.pingMs ?? prev.gatewayPingMs
+              }));
+            }
+          }).catch(() => {});
 
           // Si ya completó el asistente
           if (cfg.onboardingCompleted) {
@@ -612,6 +756,7 @@ export default function AlphaStandalonePage() {
               setShowHelpModal(true);
             }
             const resolvedName = cfg.username || '';
+            window.alphaAPI?.voiceGetSpeakerReference?.(resolvedName).then(setOwnerVoiceprint).catch(() => {});
             window.alphaAPI?.voiceIdentityStatus?.(resolvedName).then((status) => {
               setVoiceIdentity(status);
               if (status?.profile) {
@@ -729,7 +874,7 @@ export default function AlphaStandalonePage() {
   useEffect(() => {
     if (typeof window === 'undefined' || !window.alphaAPI) return;
 
-    const unsubscribe = window.alphaAPI.onEvent('chat-stream-chunk', (data: { requestId: string; text: string; done: boolean; toolStatus?: string; mediaItem?: IGeneratedMediaAttachment; createdFileItem?: ICreatedFileAttachment; provider?: string; model?: string; latencyMs?: number }) => {
+    const unsubscribe = window.alphaAPI.onEvent('chat-stream-chunk', (data: { requestId: string; text: string; done: boolean; toolStatus?: string; mediaItem?: IGeneratedMediaAttachment; createdFileItem?: ICreatedFileAttachment; provider?: string; model?: string; latencyMs?: number; ttsRateMultiplier?: number }) => {
       if (data.requestId !== activeRequestIdRef.current) return;
 
       if (data.toolStatus !== undefined) {
@@ -805,7 +950,16 @@ export default function AlphaStandalonePage() {
         }
         // Auto-sintetizar respuesta con Text-to-Speech si el sonido está habilitado
         if (soundEnabledRef.current && streamingTextRef.current) {
-          voiceManager.speak(streamingTextRef.current);
+          const rateMul =
+            typeof data.ttsRateMultiplier === 'number' && Number.isFinite(data.ttsRateMultiplier) && data.ttsRateMultiplier !== 1
+              ? data.ttsRateMultiplier
+              : 1;
+          if (rateMul !== 1) {
+            const modulatedRate = Math.min(1.6, Math.max(0.7, Number((voiceManager.getRate() * rateMul).toFixed(2))));
+            void voiceManager.speak(streamingTextRef.current, { rate: modulatedRate });
+          } else {
+            void voiceManager.speak(streamingTextRef.current);
+          }
         } else if (continuousVoiceLoopRef.current && shouldRearmMicRef.current) {
           shouldRearmMicRef.current = false;
           setTimeout(() => {
@@ -872,7 +1026,11 @@ export default function AlphaStandalonePage() {
       rate: ttsPrefs.rate || 1.05,
       username,
       handsFreeMode: handsFreeVoice,
-      silenceDelayMs: 1650,
+      silenceDelayMs: voicePauseDelayMs,
+      proximityFilterEnabled: voiceProximityFilterEnabled,
+      speakerVerificationEnabled: userConsents.voiceSpeakerVerification === true,
+      prosodyEnabled: userConsents.emotionalAdaptation === true && userConsents.voiceProsodyAnalysis === true,
+      ownerVoiceprint,
       ttsMode: ttsPrefs.mode,
       ttsVoiceId: ttsPrefs.voiceId,
       speechPreferences: speechPrefs
@@ -926,7 +1084,7 @@ export default function AlphaStandalonePage() {
           }
           if (meta?.autoSend) {
             shouldRearmMicRef.current = continuousVoiceLoopRef.current;
-            handleSendMessageRef.current(transcript);
+            handleSendMessageRef.current(transcript, meta.voiceSignals ? { voiceSignals: meta.voiceSignals } : undefined);
             return;
           }
         }
@@ -985,9 +1143,25 @@ export default function AlphaStandalonePage() {
       ttsMode: ttsPrefs.mode,
       ttsVoiceId: ttsPrefs.voiceId,
       rate: ttsPrefs.rate,
+      silenceDelayMs: voicePauseDelayMs,
+      proximityFilterEnabled: voiceProximityFilterEnabled,
+      speakerVerificationEnabled: userConsents.voiceSpeakerVerification === true,
+      prosodyEnabled: userConsents.emotionalAdaptation === true && userConsents.voiceProsodyAnalysis === true,
+      ownerVoiceprint,
       speechPreferences: speechPrefs
     });
-  }, [ttsPrefs.mode, ttsPrefs.voiceId, ttsPrefs.rate, speechPrefs]);
+  }, [
+    ttsPrefs.mode,
+    ttsPrefs.voiceId,
+    ttsPrefs.rate,
+    voicePauseDelayMs,
+    voiceProximityFilterEnabled,
+    userConsents.voiceSpeakerVerification,
+    userConsents.emotionalAdaptation,
+    userConsents.voiceProsodyAnalysis,
+    ownerVoiceprint,
+    speechPrefs
+  ]);
 
   // Escuchar atajo global de micrófono desde Electron y respaldo de teclado en ventana
   useEffect(() => {
@@ -1309,6 +1483,7 @@ export default function AlphaStandalonePage() {
         });
         const fresh = await window.alphaAPI.voiceIdentityStatus(username);
         setVoiceIdentity(fresh);
+        window.alphaAPI?.voiceGetSpeakerReference?.(username).then(setOwnerVoiceprint).catch(() => {});
         if (fresh?.profile) {
           setVoiceStudioVoiceId(fresh.profile.voiceStudioVoiceId || '');
           setClonedVoiceEnabled(!!fresh.profile.clonedVoiceEnabled);
@@ -1588,7 +1763,7 @@ export default function AlphaStandalonePage() {
     setTimeout(() => setProfileSavedNotice(''), 2500);
   };
 
-  const handleSendMessage = async (overrideText?: string) => {
+  const handleSendMessage = async (overrideText?: string, metaOpts?: { voiceSignals?: any }) => {
     if (emergencyState?.frozen) {
       setShowEmergencyModal(true);
       return;
@@ -1637,7 +1812,13 @@ export default function AlphaStandalonePage() {
       if (window.alphaAPI) {
         const requestId = `req_${Date.now()}`;
         activeRequestIdRef.current = requestId;
-        window.alphaAPI.alphaCoreChatStream(requestId, effectivePrompt, currentHistory, workspaceDir);
+        window.alphaAPI.alphaCoreChatStream(
+          requestId,
+          effectivePrompt,
+          currentHistory,
+          workspaceDir,
+          metaOpts?.voiceSignals
+        );
       } else {
         // Fallback simulación navegador
         setTimeout(() => {
@@ -1897,6 +2078,351 @@ export default function AlphaStandalonePage() {
       cancelled = true;
     };
   }, [activeTab, notionState.configured, notionState.sampleItems]);
+
+  const handleRefreshVscode = async () => {
+    if (!window.alphaAPI?.vscodeBridgeStatus) return;
+    setVscodeState((prev) => ({ ...prev, loading: true, error: '', feedback: '' }));
+    try {
+      const res = await window.alphaAPI.vscodeBridgeStatus({
+        url: vscodeUrlInput.trim() || undefined,
+        token: vscodeTokenInput.trim() || undefined,
+        refresh: true
+      });
+      setVscodeState((prev) => ({
+        ...prev,
+        configured: Boolean(res.configured),
+        enabled: Boolean(res.enabled),
+        connected: Boolean(res.connected),
+        extensionInstalled: Boolean(res.extensionInstalled),
+        extensionPath: res.extensionPath || prev.extensionPath,
+        url: res.url || prev.url,
+        tokenPreview: res.tokenPreview || prev.tokenPreview,
+        workspaceFolders: Array.isArray(res.workspaceFolders) ? res.workspaceFolders : [],
+        activeFile: res.activeFile,
+        activeLanguage: res.activeLanguage,
+        cursorLine: res.cursorLine,
+        cursorColumn: res.cursorColumn,
+        isDirty: res.isDirty,
+        diagnosticsCount: res.diagnosticsCount,
+        tools: Array.isArray(res.tools) ? res.tools : [],
+        loading: false,
+        feedback: res.connected
+          ? `Conectado por MCP a VS Code (${res.tools?.length || 0} herramientas activas).`
+          : '',
+        error: res.connected ? '' : res.error || 'VS Code MCP no detectado.'
+      }));
+    } catch (err: unknown) {
+      setVscodeState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Error al comprobar VS Code MCP.'
+      }));
+    }
+  };
+
+  const handleInstallVscodeExtension = async () => {
+    if (!window.alphaAPI?.vscodeBridgeInstallExtension) return;
+    setVscodeState((prev) => ({ ...prev, loading: true, error: '', feedback: '' }));
+    try {
+      const res = await window.alphaAPI.vscodeBridgeInstallExtension();
+      setVscodeState((prev) => ({
+        ...prev,
+        configured: Boolean(res.configured),
+        enabled: Boolean(res.enabled),
+        connected: Boolean(res.connected),
+        extensionInstalled: Boolean(res.extensionInstalled),
+        extensionPath: res.extensionPath || prev.extensionPath,
+        url: res.url || prev.url,
+        workspaceFolders: Array.isArray(res.workspaceFolders) ? res.workspaceFolders : prev.workspaceFolders,
+        tools: Array.isArray(res.tools) ? res.tools : prev.tools,
+        loading: false,
+        feedback: res.installOk
+          ? res.installMessage || 'Extensión instalada en VS Code correctamente.'
+          : '',
+        error: res.installOk ? '' : res.error || 'No se pudo instalar la extensión.'
+      }));
+    } catch (err: unknown) {
+      setVscodeState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Error instalando extensión de VS Code.'
+      }));
+    }
+  };
+
+  const handleConnectVscode = async () => {
+    if (!window.alphaAPI?.vscodeBridgeConnect) return;
+    setVscodeState((prev) => ({ ...prev, loading: true, error: '', feedback: '' }));
+    try {
+      const res = await window.alphaAPI.vscodeBridgeConnect({
+        url: vscodeUrlInput.trim() || undefined,
+        token: vscodeTokenInput.trim() || undefined
+      });
+      if (vscodeTokenInput.trim()) setVscodeTokenInput('');
+      setVscodeState((prev) => ({
+        ...prev,
+        configured: Boolean(res.configured),
+        enabled: Boolean(res.enabled),
+        connected: Boolean(res.connected),
+        extensionInstalled: Boolean(res.extensionInstalled),
+        extensionPath: res.extensionPath || prev.extensionPath,
+        url: res.url || prev.url,
+        tokenPreview: res.tokenPreview || prev.tokenPreview,
+        workspaceFolders: Array.isArray(res.workspaceFolders) ? res.workspaceFolders : [],
+        activeFile: res.activeFile,
+        activeLanguage: res.activeLanguage,
+        cursorLine: res.cursorLine,
+        cursorColumn: res.cursorColumn,
+        isDirty: res.isDirty,
+        diagnosticsCount: res.diagnosticsCount,
+        tools: Array.isArray(res.tools) ? res.tools : [],
+        loading: false,
+        feedback: res.connected
+          ? 'VS Code MCP activado: Alpha ya puede leer contexto, errores y proponer ediciones con confirmación.'
+          : 'Puente MCP activado en Alpha. Abre VS Code (o recarga su ventana) para completar la conexión.',
+        error: res.connected ? '' : res.error || ''
+      }));
+    } catch (err: unknown) {
+      setVscodeState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'No se pudo activar VS Code MCP.'
+      }));
+    }
+  };
+
+  const handleDisconnectVscode = async () => {
+    if (!window.alphaAPI?.vscodeBridgeDisconnect) return;
+    setVscodeState((prev) => ({ ...prev, loading: true, error: '', feedback: '' }));
+    try {
+      const res = await window.alphaAPI.vscodeBridgeDisconnect({ clearCustom: false });
+      setVscodeState((prev) => ({
+        ...prev,
+        enabled: false,
+        connected: Boolean(res.connected),
+        loading: false,
+        feedback: 'Puente VS Code MCP desconectado en Alpha.',
+        error: ''
+      }));
+    } catch (err: unknown) {
+      setVscodeState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Error al desconectar VS Code MCP.'
+      }));
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'marketplace') return;
+    window.alphaAPI?.vscodeBridgeStatus?.({ refresh: false })
+      .then((res) => {
+        if (!res) return;
+        setVscodeState((prev) => ({
+          ...prev,
+          configured: Boolean(res.configured),
+          enabled: Boolean(res.enabled),
+          connected: Boolean(res.connected),
+          extensionInstalled: Boolean(res.extensionInstalled),
+          extensionPath: res.extensionPath || prev.extensionPath,
+          url: res.url || prev.url,
+          tokenPreview: res.tokenPreview || prev.tokenPreview,
+          workspaceFolders: Array.isArray(res.workspaceFolders) ? res.workspaceFolders : prev.workspaceFolders,
+          activeFile: res.activeFile,
+          activeLanguage: res.activeLanguage,
+          cursorLine: res.cursorLine,
+          cursorColumn: res.cursorColumn,
+          isDirty: res.isDirty,
+          diagnosticsCount: res.diagnosticsCount,
+          tools: Array.isArray(res.tools) ? res.tools : prev.tools
+        }));
+      })
+      .catch(() => {});
+  }, [activeTab]);
+
+  const handleRefreshDiscord = async () => {
+    if (!window.alphaAPI?.discordStatus) return;
+    setDiscordState((prev) => ({ ...prev, loading: true, error: '', feedback: '' }));
+    try {
+      const res = await window.alphaAPI.discordStatus({ refresh: true, workspaceDir });
+      setDiscordState((prev) => ({
+        ...prev,
+        authorized: Boolean(res.authorized),
+        configured: Boolean(res.configured),
+        enabled: Boolean(res.enabled),
+        botId: res.botId || prev.botId,
+        botUsername: res.botUsername || prev.botUsername,
+        inviteUrl: res.inviteUrl || prev.inviteUrl,
+        tokenPreview: res.tokenPreview || prev.tokenPreview,
+        guildsCount: res.guildsCount ?? 0,
+        guilds: Array.isArray(res.guilds) ? res.guilds : [],
+        gatewayState: res.gateway?.state || prev.gatewayState,
+        gatewayIntentsError: Boolean(res.gateway?.intentsError),
+        gatewayError: res.gateway?.lastError || '',
+        gatewayPingMs: res.gateway?.pingMs ?? prev.gatewayPingMs,
+        loading: false,
+        feedback: res.ok
+          ? `Bot "${res.botUsername || 'Discord Bot'}" activo · ${res.guildsCount ?? (res.guilds?.length || 0)} servidor(es) detectado(s).`
+          : '',
+        error: res.ok ? '' : res.error || 'No se pudo verificar el bot de Discord.'
+      }));
+    } catch (err: unknown) {
+      setDiscordState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Error comprobando Discord.'
+      }));
+    }
+  };
+
+  const handleToggleDiscordGateway = async () => {
+    setDiscordState((prev) => ({ ...prev, loading: true, error: '', feedback: '' }));
+    try {
+      const isOnlineOrConnecting =
+        discordState.gatewayState === 'online' || discordState.gatewayState === 'connecting';
+      const res = isOnlineOrConnecting
+        ? await window.alphaAPI?.discordGatewayStop?.()
+        : await window.alphaAPI?.discordGatewayStart?.();
+      if (!res) return;
+      const gw = res.gateway;
+      setDiscordState((prev) => ({
+        ...prev,
+        gatewayState: gw?.state || (isOnlineOrConnecting ? 'offline' : 'connecting'),
+        gatewayIntentsError: Boolean(gw?.intentsError),
+        gatewayError: gw?.lastError || '',
+        gatewayPingMs: gw?.pingMs ?? null,
+        loading: false,
+        feedback: isOnlineOrConnecting
+          ? 'Bot de Discord en vivo desconectado.'
+          : gw?.state === 'error'
+          ? ''
+          : 'Bot de Discord conectado en vivo escuchando /alpha-config, chat, moderación y entradas/salidas.',
+        error: res.error || (gw?.state === 'error' ? gw.lastError : '')
+      }));
+    } catch (err: unknown) {
+      setDiscordState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Error cambiando estado en vivo del Bot.'
+      }));
+    }
+  };
+
+  const handleConnectDiscord = async () => {
+    if (!window.alphaAPI?.discordConnect) return;
+    const cleanToken = discordTokenInput.trim();
+    if (!cleanToken && !discordState.configured) {
+      setDiscordState((prev) => ({ ...prev, error: 'Pega primero tu Bot Token de Discord.' }));
+      return;
+    }
+    setDiscordState((prev) => ({ ...prev, loading: true, error: '', feedback: '' }));
+    try {
+      const res = await window.alphaAPI.discordConnect(cleanToken);
+      if (res.ok) {
+        setDiscordTokenInput('');
+        setDiscordState({
+          authorized: true,
+          configured: true,
+          enabled: true,
+          botId: res.botId || '',
+          botUsername: res.botUsername || 'Alpha Discord Bot',
+          inviteUrl: res.inviteUrl || '',
+          tokenPreview: res.tokenPreview || '',
+          guildsCount: res.guildsCount ?? (res.guilds?.length || 0),
+          guilds: Array.isArray(res.guilds) ? res.guilds : [],
+          gatewayState: res.gateway?.state || 'connecting',
+          gatewayIntentsError: Boolean(res.gateway?.intentsError),
+          gatewayError: res.gateway?.lastError || '',
+          gatewayPingMs: res.gateway?.pingMs ?? null,
+          loading: false,
+          feedback: `Bot conectado correctamente (${res.botUsername || 'Discord Bot'}). Detectados ${res.guildsCount ?? (res.guilds?.length || 0)} servidor(es).`,
+          error: ''
+        });
+      } else {
+        setDiscordState((prev) => ({
+          ...prev,
+          loading: false,
+          error: res.error || 'No se pudo conectar el bot con Discord.'
+        }));
+      }
+    } catch (err: unknown) {
+      setDiscordState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Error al conectar Discord.'
+      }));
+    }
+  };
+
+  const handleDisconnectDiscord = async () => {
+    if (!window.alphaAPI?.discordDisconnect) return;
+    setDiscordState((prev) => ({ ...prev, loading: true, error: '', feedback: '' }));
+    try {
+      await window.alphaAPI.discordDisconnect();
+      setDiscordTokenInput('');
+      setDiscordState((prev) => ({
+        ...prev,
+        configured: false,
+        enabled: false,
+        botId: '',
+        botUsername: '',
+        inviteUrl: '',
+        tokenPreview: '',
+        guildsCount: 0,
+        guilds: [],
+        gatewayState: 'offline',
+        gatewayIntentsError: false,
+        gatewayError: '',
+        gatewayPingMs: null,
+        loading: false,
+        feedback: 'Bot de Discord desconectado y token eliminado de la bóveda.',
+        error: ''
+      }));
+    } catch (err: unknown) {
+      setDiscordState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Error al desconectar Discord.'
+      }));
+    }
+  };
+
+  useEffect(() => {
+    if (
+      activeTab !== 'marketplace' ||
+      !discordState.configured ||
+      !discordState.authorized ||
+      discordState.guilds.length > 0
+    ) {
+      return;
+    }
+    let cancelled = false;
+    window.alphaAPI?.discordStatus?.({ refresh: true, workspaceDir })
+      .then((res) => {
+        if (cancelled || !res || !res.authorized) return;
+        setDiscordState((prev) => ({
+          ...prev,
+          authorized: true,
+          configured: Boolean(res.configured),
+          enabled: Boolean(res.enabled),
+          botId: res.botId || prev.botId,
+          botUsername: res.botUsername || prev.botUsername,
+          inviteUrl: res.inviteUrl || prev.inviteUrl,
+          tokenPreview: res.tokenPreview || prev.tokenPreview,
+          guildsCount: res.guildsCount ?? prev.guildsCount,
+          guilds: Array.isArray(res.guilds) ? res.guilds : prev.guilds,
+          gatewayState: res.gateway?.state || prev.gatewayState,
+          gatewayIntentsError: Boolean(res.gateway?.intentsError),
+          gatewayError: res.gateway?.lastError || '',
+          gatewayPingMs: res.gateway?.pingMs ?? prev.gatewayPingMs,
+          error: res.ok ? '' : res.error || prev.error
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, discordState.configured, discordState.authorized, discordState.guilds.length, workspaceDir]);
 
   const handleRefreshGoogle = async () => {
     if (!window.alphaAPI?.googleStatus) return;
@@ -2775,6 +3301,10 @@ export default function AlphaStandalonePage() {
     aiProvider
   });
 
+  const isDiscordOwnerView = Boolean(
+    uiPlan.isOwnerCore || (!creatorAuthority?.isPackaged && creatorAuthority?.isCreator)
+  );
+
   return (
     <div id="alpha-desktop-root" className="flex w-full h-screen bg-[#05050a] text-[#f5f5f0] font-sans antialiased overflow-hidden relative">
       {/* Dynamic Background Grid and Glows */}
@@ -2830,7 +3360,8 @@ export default function AlphaStandalonePage() {
                 {item.id === 'marketplace' && (() => {
                   const activeConnectorsCount =
                     (notionState.configured && notionState.enabled ? 1 : 0) +
-                    (googleState.configured && googleState.enabled ? 1 : 0);
+                    (googleState.configured && googleState.enabled ? 1 : 0) +
+                    (isDiscordOwnerView && discordState.configured && discordState.enabled ? 1 : 0);
                   return (
                     <span
                       className={`text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border ${
@@ -4843,25 +5374,29 @@ export default function AlphaStandalonePage() {
                   </h3>
                   <span
                     className={`text-[9px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${
-                      (notionState.configured && notionState.enabled) || (googleState.configured && googleState.enabled)
+                      (notionState.configured && notionState.enabled) ||
+                      (googleState.configured && googleState.enabled) ||
+                      (vscodeState.enabled && vscodeState.connected) ||
+                      (isDiscordOwnerView && discordState.configured && discordState.enabled)
                         ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
                         : 'bg-purple-500/10 border-purple-500/25 text-purple-300'
                     }`}
                   >
-                    {notionState.configured && notionState.enabled && googleState.configured && googleState.enabled
-                      ? 'Notion + Google Activos'
-                      : notionState.configured && notionState.enabled
-                      ? 'Notion Sync Conectado'
-                      : googleState.configured && googleState.enabled
-                      ? 'Google Sync Conectado'
-                      : '2 Conectores Reales Disponibles'}
+                    {[
+                      notionState.configured && notionState.enabled ? 'Notion' : null,
+                      googleState.configured && googleState.enabled ? 'Google' : null,
+                      vscodeState.enabled && vscodeState.connected ? 'VS Code MCP' : null,
+                      isDiscordOwnerView && discordState.configured && discordState.enabled ? 'Discord Personal' : null
+                    ]
+                      .filter(Boolean)
+                      .join(' + ') || '3 Conectores Reales Disponibles'}
                   </span>
                 </div>
                 <p className="text-[11px] text-gray-500 mb-5 font-medium">
-                  Activa conectores certificados para ampliar el Capability Registry y dar nuevas habilidades reales a Alpha en chat y voz.
+                  Activa conectores certificados para ampliar el Capability Registry y dar nuevas habilidades reales a Alpha en chat, voz y código.
                 </p>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {/* Card 1: Web Scraper */}
                   <div className="p-4 rounded-xl bg-white/[0.01] border border-white/5 hover:bg-white/[0.02] transition-all flex flex-col justify-between min-h-[164px]">
                     <div>
@@ -4993,6 +5528,104 @@ export default function AlphaStandalonePage() {
                         : 'Conectar Google'}
                     </button>
                   </div>
+
+                  {/* Card 5: VS Code Bridge (MCP) */}
+                  <div
+                    className={`p-4 rounded-xl border transition-all flex flex-col justify-between min-h-[164px] ${
+                      vscodeState.enabled && vscodeState.connected
+                        ? 'bg-emerald-500/[0.04] border-emerald-500/30'
+                        : 'bg-cyan-500/[0.04] border-cyan-500/25 hover:border-cyan-400/40'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex justify-between items-start gap-2">
+                        <h4 className="text-xs font-bold text-white font-mono leading-tight">VS Code (MCP)</h4>
+                        <span
+                          className={`text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border shrink-0 ${
+                            vscodeState.enabled && vscodeState.connected
+                              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                              : vscodeState.enabled
+                              ? 'bg-amber-500/15 border-amber-500/30 text-amber-200'
+                              : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-200'
+                          }`}
+                        >
+                          {vscodeState.enabled && vscodeState.connected
+                            ? 'Conectado'
+                            : vscodeState.enabled
+                            ? 'Esperando IDE'
+                            : 'Disponible'}
+                        </span>
+                      </div>
+                      <span className="text-[8px] font-mono text-gray-500">por OpenGenesis · MCP 127.0.0.1</span>
+                      <p className="text-[9px] text-gray-300 mt-2 font-medium leading-normal">
+                        Ve tu archivo abierto, cursor y errores en VS Code, y edita código con parches seguros bajo confirmación.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowVscodeConfig((v) => !v)}
+                      className={`w-full py-1.5 mt-3 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all ${
+                        vscodeState.enabled && vscodeState.connected
+                          ? 'bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/30 text-emerald-200'
+                          : 'bg-cyan-600 hover:bg-cyan-500 text-white shadow-[0_0_12px_rgba(8,145,178,0.3)]'
+                      }`}
+                    >
+                      {showVscodeConfig
+                        ? 'Ocultar configuración'
+                        : vscodeState.enabled
+                        ? 'Gestionar VS Code'
+                        : 'Conectar VS Code'}
+                    </button>
+                  </div>
+
+                  {/* Card 6 (SOLO PROPIETARIO): Discord Bot Personal */}
+                  {isDiscordOwnerView && (
+                    <div
+                      className={`p-4 rounded-xl border transition-all flex flex-col justify-between min-h-[164px] ${
+                        discordState.configured && discordState.enabled
+                          ? 'bg-emerald-500/[0.04] border-emerald-500/30'
+                          : 'bg-indigo-500/[0.06] border-indigo-500/30 hover:border-indigo-400/50'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex justify-between items-start gap-2">
+                          <h4 className="text-xs font-bold text-white font-mono leading-tight">
+                            Discord Bot
+                          </h4>
+                          <span
+                            className={`text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border shrink-0 ${
+                              discordState.configured && discordState.enabled
+                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                                : 'bg-indigo-500/20 border-indigo-500/35 text-indigo-200'
+                            }`}
+                          >
+                            {discordState.configured && discordState.enabled ? 'Conectado' : 'Personal'}
+                          </span>
+                        </div>
+                        <span className="text-[8px] font-mono text-indigo-300/80">
+                          Uso privado propietario · API v10
+                        </span>
+                        <p className="text-[9px] text-gray-300 mt-2 font-medium leading-normal">
+                          Estructura y crea servidores profesionales en Discord (roles, permisos, categorías, canales y embeds fijados).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowDiscordConfig((v) => !v)}
+                        className={`w-full py-1.5 mt-3 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all ${
+                          discordState.configured && discordState.enabled
+                            ? 'bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/30 text-emerald-200'
+                            : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-[0_0_12px_rgba(99,102,241,0.3)]'
+                        }`}
+                      >
+                        {showDiscordConfig
+                          ? 'Ocultar configuración'
+                          : discordState.configured && discordState.enabled
+                          ? `Gestionar Bot (${discordState.guildsCount})`
+                          : 'Conectar Bot Discord'}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Panel interactivo de configuración de Notion Sync */}
@@ -5367,6 +6000,372 @@ export default function AlphaStandalonePage() {
                     )}
                   </div>
                 )}
+
+                {/* Panel interactivo de configuración de VS Code Bridge (MCP) */}
+                {(showVscodeConfig || vscodeState.enabled) && (
+                  <div className="mt-6 p-5 rounded-2xl bg-[#070811]/80 border border-cyan-500/25 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/5 pb-3">
+                      <div className="flex items-center gap-2.5">
+                        <Terminal className="w-4 h-4 text-cyan-400" />
+                        <div>
+                          <h4 className="text-xs font-bold text-white font-mono uppercase tracking-wider">
+                            Puente VS Code (MCP Local)
+                          </h4>
+                          <p className="text-[10px] text-gray-400">
+                            {vscodeState.connected
+                              ? `Conectado por MCP (${vscodeState.url}) · ${vscodeState.workspaceFolders[0] || 'VS Code abierto'}`
+                              : 'Permite que Alpha consulte tu código abierto, cursor y errores en VS Code y proponga o aplique parches confirmados.'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={vscodeState.loading}
+                          onClick={handleRefreshVscode}
+                          className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-mono text-gray-200 flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${vscodeState.loading ? 'animate-spin' : ''}`} />
+                          Comprobar MCP
+                        </button>
+                        {vscodeState.enabled && (
+                          <button
+                            type="button"
+                            disabled={vscodeState.loading}
+                            onClick={handleDisconnectVscode}
+                            className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-[10px] font-mono text-rose-300 flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Power className="w-3 h-3" />
+                            Desactivar
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+                      <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/5 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-bold text-white">1. Extensión puente en VS Code</span>
+                          <span
+                            className={`text-[9px] font-mono px-2 py-0.5 rounded border ${
+                              vscodeState.extensionInstalled
+                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                                : 'bg-amber-500/15 border-amber-500/30 text-amber-200'
+                            }`}
+                          >
+                            {vscodeState.extensionInstalled ? 'Instalada' : 'Pendiente'}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-gray-400">
+                          Instala la extensión local de Alpha en tu perfil de VS Code (~/.vscode/extensions) sin subir nada a la nube.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={vscodeState.loading}
+                          onClick={handleInstallVscodeExtension}
+                          className="w-full py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-cyan-200 text-[10px] font-bold uppercase tracking-wider font-mono flex items-center justify-center gap-2 disabled:opacity-50"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {vscodeState.extensionInstalled
+                            ? 'Actualizar / Reinstalar extensión'
+                            : 'Instalar extensión en VS Code'}
+                        </button>
+                      </div>
+
+                      <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/5 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-bold text-white">2. Enlace MCP en Alpha</span>
+                          <span
+                            className={`text-[9px] font-mono px-2 py-0.5 rounded border ${
+                              vscodeState.enabled && vscodeState.connected
+                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                                : vscodeState.enabled
+                                ? 'bg-amber-500/15 border-amber-500/30 text-amber-200'
+                                : 'bg-white/5 border-white/10 text-gray-400'
+                            }`}
+                          >
+                            {vscodeState.enabled && vscodeState.connected
+                              ? 'Activo'
+                              : vscodeState.enabled
+                              ? 'Habilitado (abre VS Code)'
+                              : 'Desactivado'}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-gray-400">
+                          Activa las herramientas MCP de VS Code en el chat/voz. Toda edición de código pedirá confirmación previa y bloquea `.env*` / núcleo protegido.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={vscodeState.loading}
+                          onClick={handleConnectVscode}
+                          className="w-full py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-[10px] font-bold uppercase tracking-wider font-mono shadow-[0_0_12px_rgba(8,145,178,0.25)]"
+                        >
+                          {vscodeState.loading
+                            ? 'Conectando...'
+                            : vscodeState.enabled
+                            ? 'Reconectar puente MCP'
+                            : 'Activar y conectar con VS Code'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {vscodeState.connected && (
+                      <div className="p-3.5 rounded-xl bg-emerald-500/[0.04] border border-emerald-500/20 text-[10px] font-mono space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-3 text-emerald-200">
+                          <span>Archivo activo: {vscodeState.activeFile || 'Ninguno abierto'}</span>
+                          {typeof vscodeState.cursorLine === 'number' && (
+                            <span className="text-cyan-300">
+                              Línea {vscodeState.cursorLine}:{vscodeState.cursorColumn || 1}
+                            </span>
+                          )}
+                          {typeof vscodeState.diagnosticsCount === 'number' && (
+                            <span className="text-amber-300">
+                              Diagnósticos en VS Code: {vscodeState.diagnosticsCount}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-gray-400">
+                          Herramientas MCP detectadas ({vscodeState.tools.length}): {vscodeState.tools.join(', ')}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="block text-[9px] font-mono uppercase tracking-wider text-gray-500 mb-1">
+                          URL MCP local opcional (por defecto autodescubrimiento)
+                        </label>
+                        <input
+                          type="text"
+                          value={vscodeUrlInput}
+                          onChange={(e) => setVscodeUrlInput(e.target.value)}
+                          placeholder="http://127.0.0.1:47910/mcp"
+                          className="w-full bg-black/50 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-cyan-500/50"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[9px] font-mono uppercase tracking-wider text-gray-500 mb-1">
+                          Token Bearer manual opcional {vscodeState.tokenPreview ? `(${vscodeState.tokenPreview})` : ''}
+                        </label>
+                        <input
+                          type="password"
+                          value={vscodeTokenInput}
+                          onChange={(e) => setVscodeTokenInput(e.target.value)}
+                          placeholder="Automático desde VS Code..."
+                          className="w-full bg-black/50 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white font-mono focus:outline-none focus:border-cyan-500/50"
+                        />
+                      </div>
+                    </div>
+
+                    {vscodeState.feedback && (
+                      <div className="text-[11px] font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-3 py-2 flex items-center gap-2">
+                        <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{vscodeState.feedback}</span>
+                      </div>
+                    )}
+                    {vscodeState.error && (
+                      <div className="text-[11px] font-mono text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
+                        {vscodeState.error}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Panel privado del propietario: Discord Bot Builder (API v10) */}
+                {isDiscordOwnerView && (showDiscordConfig || discordState.configured) && (
+                  <div className="mt-6 p-5 rounded-2xl bg-[#070811]/80 border border-indigo-500/25 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/5 pb-3">
+                      <div className="flex items-center gap-2.5">
+                        <Globe className="w-4 h-4 text-indigo-400" />
+                        <div>
+                          <h4 className="text-xs font-bold text-white font-mono uppercase tracking-wider">
+                            Discord Personal · Constructor Automático de Servidores
+                          </h4>
+                          <p className="text-[10px] text-gray-400">
+                            {discordState.configured
+                              ? `Conectado como ${discordState.botUsername || 'Discord Bot'} · Token cifrado (${discordState.tokenPreview})`
+                              : 'Función privada exclusiva del propietario (oculta en copias públicas y Ayuda).'}
+                          </p>
+                        </div>
+                      </div>
+                      {discordState.configured && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={discordState.loading}
+                            onClick={handleToggleDiscordGateway}
+                            className={`px-3 py-1.5 rounded-lg border text-[10px] font-mono flex items-center gap-1.5 disabled:opacity-50 ${
+                              discordState.gatewayState === 'online'
+                                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-300'
+                                : discordState.gatewayState === 'connecting'
+                                ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-200'
+                                : 'bg-indigo-600/20 hover:bg-indigo-600/35 border-indigo-500/35 text-indigo-200'
+                            }`}
+                          >
+                            <Power className="w-3 h-3" />
+                            {discordState.gatewayState === 'online'
+                              ? 'Bot en Línea (Pausar)'
+                              : discordState.gatewayState === 'connecting'
+                              ? 'Conectando Gateway...'
+                              : 'Activar Bot en Vivo'}
+                          </button>
+                          {discordState.inviteUrl && (
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(discordState.inviteUrl, 'discord-invite')}
+                              className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/35 text-[10px] font-mono text-indigo-200 flex items-center gap-1.5"
+                            >
+                              {copiedId === 'discord-invite' ? (
+                                <Check className="w-3 h-3 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              Copiar link invitación Bot
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={discordState.loading}
+                            onClick={handleRefreshDiscord}
+                            className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-mono text-gray-200 flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${discordState.loading ? 'animate-spin' : ''}`} />
+                            Probar / Refrescar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={discordState.loading}
+                            onClick={handleDisconnectDiscord}
+                            className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-[10px] font-mono text-rose-300 flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Power className="w-3 h-3" />
+                            Desconectar
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {discordState.configured && discordState.gatewayError && (
+                      <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10px] font-mono text-amber-200">
+                        {discordState.gatewayIntentsError
+                          ? 'Acción necesaria en Discord Developer Portal -> Bot -> Privileged Gateway Intents: activa "Server Members Intent" y "Message Content Intent", y luego pulsa "Activar Bot en Vivo".'
+                          : discordState.gatewayError}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/5 space-y-2 text-[10px] text-gray-300">
+                        <div className="font-mono font-bold text-[10px] uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Cómo vincular y usar Alpha dentro de Discord
+                        </div>
+                        <ol className="list-decimal list-inside space-y-1.5 text-gray-400 leading-relaxed">
+                          <li>
+                            En <span className="font-mono text-cyan-300">discord.com/developers/applications</span> →{' '}
+                            <span className="text-white">Bot</span>: copia el <span className="text-white">Token</span> y activa{' '}
+                            <span className="text-indigo-200">Server Members Intent</span> y{' '}
+                            <span className="text-indigo-200">Message Content Intent</span>.
+                          </li>
+                          <li>
+                            Invítalo con el botón <span className="text-white">Copiar link invitación Bot</span> (<span className="font-mono text-white">bot + applications.commands + Administrator</span>).
+                          </li>
+                          <li>
+                            Dentro de tu servidor escribe <span className="font-mono text-emerald-300">/alpha-config</span> (menú con roles, autorol, entradas/salidas y logs),{' '}
+                            <span className="font-mono text-emerald-200">/autorol</span>, <span className="font-mono text-cyan-300">/mod</span>, <span className="font-mono text-purple-300">/banner</span> o habla con <span className="text-white">@Alpha</span>.
+                          </li>
+                        </ol>
+                      </div>
+
+                      <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/5 space-y-3">
+                        <div>
+                          <label className="block text-[9px] font-mono uppercase tracking-wider text-gray-400 mb-1">
+                            Discord Bot Token {discordState.tokenPreview ? `(Actual: ${discordState.tokenPreview})` : ''}
+                          </label>
+                          <input
+                            type="password"
+                            value={discordTokenInput}
+                            onChange={(e) => setDiscordTokenInput(e.target.value)}
+                            placeholder={
+                              discordState.configured
+                                ? 'Deja vacío para mantener el token actual o pega uno nuevo...'
+                                : 'Pega aquí tu Bot Token oficial...'
+                            }
+                            className="w-full bg-black/50 border border-white/10 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-indigo-500/50"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={discordState.loading || (!discordTokenInput.trim() && !discordState.configured)}
+                            onClick={handleConnectDiscord}
+                            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white text-[10px] font-bold uppercase tracking-wider font-mono transition-all shadow-[0_0_12px_rgba(99,102,241,0.3)]"
+                          >
+                            {discordState.loading
+                              ? 'Verificando...'
+                              : discordState.configured
+                              ? 'Actualizar / Reconectar Bot'
+                              : 'Probar y Conectar Bot'}
+                          </button>
+                          <span className="text-[9px] text-gray-400 font-mono">
+                            Almacenamiento cifrado en bóveda local (safeStorage)
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {discordState.configured && (
+                      <div className="p-3.5 rounded-xl bg-white/[0.015] border border-white/5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-gray-400">
+                            Servidores donde está tu Bot ({discordState.guilds.length})
+                          </span>
+                          <span className="text-[9px] text-indigo-300 font-mono">
+                            Tip: &ldquo;Oye Alpha, diseña y monta un Discord profesional en mi servidor para...&rdquo;
+                          </span>
+                        </div>
+                        {discordState.guilds.length === 0 ? (
+                          <p className="text-[10px] text-amber-300/90">
+                            El Bot aún no detecta servidores. Usa el botón &ldquo;Copiar link invitación Bot&rdquo; arriba y añádelo a tu servidor vacío; luego pulsa Probar / Refrescar.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                            {discordState.guilds.map((g) => (
+                              <div
+                                key={g.id}
+                                className="px-3 py-2 rounded-lg bg-white/[0.03] border border-white/10 text-[10px] font-mono flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <span className="text-white font-semibold truncate block">{g.name}</span>
+                                  <span className="text-gray-400 text-[9px]">ID: {g.id}</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => copyToClipboard(g.id, `guild-${g.id}`)}
+                                  className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-[9px] text-indigo-300 shrink-0"
+                                >
+                                  {copiedId === `guild-${g.id}` ? 'Copiado' : 'Copiar ID'}
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {discordState.feedback && (
+                      <div className="text-[11px] font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-3 py-2 flex items-center gap-2">
+                        <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{discordState.feedback}</span>
+                      </div>
+                    )}
+                    {discordState.error && (
+                      <div className="text-[11px] font-mono text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
+                        {discordState.error}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -5593,6 +6592,53 @@ export default function AlphaStandalonePage() {
                         Reiniciar
                       </button>
                     </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 flex items-center justify-between gap-3 md:col-span-2">
+                    <div>
+                      <div className="text-xs font-bold text-white font-mono">Adaptación emocional discreta (en sesión)</div>
+                      <div className="text-[10px] text-gray-400">
+                        {userConsents.emotionalAdaptation === true
+                          ? 'Activo: calibra tono, brevedad y ritmo según tu texto actual. Sin diagnósticos ni etiquetas guardadas.'
+                          : 'Desactivado por defecto: comportamiento estándar sin inferencia afectiva.'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void toggleUserConsentKey('emotionalAdaptation')}
+                      className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border shrink-0 ${
+                        userConsents.emotionalAdaptation === true
+                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                          : 'bg-white/5 border-white/15 text-gray-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {userConsents.emotionalAdaptation === true ? 'Desactivar' : 'Activar'}
+                    </button>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 flex items-center justify-between gap-3 md:col-span-2">
+                    <div>
+                      <div className="text-xs font-bold text-white font-mono">Análisis vocal de ritmo, pausas y entonación (Fase 2)</div>
+                      <div className="text-[10px] text-gray-400">
+                        {userConsents.emotionalAdaptation !== true
+                          ? 'Activa primero la adaptación emocional para habilitar la prosodia vocal (opcional).'
+                          : userConsents.voiceProsodyAnalysis === true
+                            ? 'Activo en RAM: mide cambios relativos respecto a tu propia cadencia y pausas sin guardar etiquetas.'
+                            : 'Desactivado por defecto: solo analiza texto aunque hables por micrófono.'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={userConsents.emotionalAdaptation !== true}
+                      onClick={() => void toggleUserConsentKey('voiceProsodyAnalysis')}
+                      className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border shrink-0 disabled:opacity-40 ${
+                        userConsents.emotionalAdaptation === true && userConsents.voiceProsodyAnalysis === true
+                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                          : 'bg-white/5 border-white/15 text-gray-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {userConsents.emotionalAdaptation === true && userConsents.voiceProsodyAnalysis === true ? 'Desactivar' : 'Activar'}
+                    </button>
                   </div>
                 </div>
 
@@ -6869,6 +7915,82 @@ export default function AlphaStandalonePage() {
                   </button>
                 </div>
 
+                {/* Pausa al pensar & Blindaje anti-voces ajenas */}
+                <div className="pt-3 border-t border-white/5 space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+                    <div>
+                      <h4 className="text-xs font-bold text-white font-mono">Pausa natural al pensar</h4>
+                      <p className="text-[10px] text-gray-500">Tiempo de silencio que espera Alpha antes de enviar tu turno (evita cortar si dudas 2-3 s).</p>
+                    </div>
+                    <AlphaSelect
+                      value={String(voicePauseDelayMs)}
+                      onChange={async (val) => {
+                        const ms = Math.min(6000, Math.max(1500, Number(val) || 3300));
+                        setVoicePauseDelayMs(ms);
+                        await window.alphaAPI?.saveConfig?.({ voicePauseDelayMs: ms }).catch(() => {});
+                        addLog(`Voz: Pausa natural ajustada a ${(ms / 1000).toFixed(1)} s.`);
+                      }}
+                      options={[
+                        { value: '1800', label: '1,8 s · Respuesta rápida' },
+                        { value: '3300', label: '3,3 s · Natural (Recomendada)' },
+                        { value: '4500', label: '4,5 s · Larga para pensar' }
+                      ]}
+                    />
+                  </div>
+
+                  <div className="flex justify-between items-center gap-3">
+                    <div>
+                      <h4 className="text-xs font-bold text-white font-mono">Filtro contra voces lejanas de fondo</h4>
+                      <p className="text-[10px] text-gray-500">Ignora murmullos o terceras personas detrás de ti ajustando la puerta acústica y aislando tu voz principal.</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const next = !voiceProximityFilterEnabled;
+                        setVoiceProximityFilterEnabled(next);
+                        await window.alphaAPI?.saveConfig?.({ voiceProximityFilterEnabled: next }).catch(() => {});
+                      }}
+                      className={`w-11 h-6 rounded-full transition-all duration-300 relative border shrink-0 ${
+                        voiceProximityFilterEnabled
+                          ? 'bg-emerald-600 border-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.3)]'
+                          : 'bg-white/5 border-white/10'
+                      }`}
+                    >
+                      <span className={`absolute top-0.5 w-4.5 h-4.5 rounded-full bg-white transition-all duration-300 ${
+                        voiceProximityFilterEnabled ? 'left-5.5' : 'left-0.5'
+                      }`} />
+                    </button>
+                  </div>
+
+                  <div className="flex justify-between items-center gap-3">
+                    <div>
+                      <h4 className="text-xs font-bold text-white font-mono">Blindaje por huella vocal (muestra 10 s)</h4>
+                      <p className="text-[10px] text-gray-500">
+                        {ownerVoiceprint
+                          ? 'Huella local lista: verifica tu timbre para descartar voces ajenas cerca del micrófono.'
+                          : 'Graba primero tu muestra de 10 s arriba para poder verificar tu timbre de voz en local.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const freshRef = await window.alphaAPI?.voiceGetSpeakerReference?.(username).catch(() => null);
+                        if (freshRef) setOwnerVoiceprint(freshRef);
+                        await toggleUserConsentKey('voiceSpeakerVerification');
+                      }}
+                      className={`w-11 h-6 rounded-full transition-all duration-300 relative border shrink-0 ${
+                        userConsents.voiceSpeakerVerification === true
+                          ? 'bg-cyan-600 border-cyan-500 shadow-[0_0_8px_rgba(6,182,212,0.3)]'
+                          : 'bg-white/5 border-white/10'
+                      }`}
+                    >
+                      <span className={`absolute top-0.5 w-4.5 h-4.5 rounded-full bg-white transition-all duration-300 ${
+                        userConsents.voiceSpeakerVerification === true ? 'left-5.5' : 'left-0.5'
+                      }`} />
+                    </button>
+                  </div>
+                </div>
+
                 {uiPlan.isOwnerCore && sttStatus && !sttStatus.installed && (
                   <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[10px] font-mono text-amber-200 space-y-1">
                     <span className="font-bold block">Componentes faltantes:</span>
@@ -7898,6 +9020,34 @@ export default function AlphaStandalonePage() {
                   <div className="text-[10px] text-amber-300 uppercase">Abrir Enlace Externo en Navegador:</div>
                   <div className="text-cyan-300 break-all">{pendingApproval.arguments?.url}</div>
                 </>
+              ) : pendingApproval.toolName === 'vscode_edit_code' ? (
+                <>
+                  <div className="text-[10px] text-cyan-300 uppercase">Edición de Código en VS Code (MCP):</div>
+                  <div className="text-white font-bold break-all">
+                    Archivo: {pendingApproval.arguments?.filePath || 'archivo activo'}
+                  </div>
+                  <div className="text-cyan-200">
+                    Parches solicitados:{' '}
+                    {Array.isArray(pendingApproval.arguments?.edits)
+                      ? pendingApproval.arguments.edits.length
+                      : pendingApproval.arguments?.createIfMissing
+                      ? 'Crear archivo nuevo'
+                      : 'Reemplazo'}
+                    {pendingApproval.arguments?.saveAfterEdit === false ? ' · Sin guardar en disco' : ' · Guardar tras editar'}
+                  </div>
+                  {Array.isArray(pendingApproval.arguments?.edits) &&
+                    pendingApproval.arguments.edits.slice(0, 2).map((ed: any, idx: number) => (
+                      <div key={idx} className="mt-1 pt-1 border-t border-white/10 text-[10px]">
+                        {ed?.startLine ? (
+                          <span className="text-amber-300">Líneas {ed.startLine}-{ed.endLine || ed.startLine}: </span>
+                        ) : null}
+                        <span className="text-emerald-300 break-all">
+                          {String(ed?.newText || '').slice(0, 180)}
+                          {String(ed?.newText || '').length > 180 ? '...' : ''}
+                        </span>
+                      </div>
+                    ))}
+                </>
               ) : pendingApproval.toolName === 'notion_create_item' ? (
                 <>
                   <div className="text-[10px] text-amber-300 uppercase">Crear Elemento en Notion:</div>
@@ -8006,6 +9156,67 @@ export default function AlphaStandalonePage() {
                   {pendingApproval.arguments?.prompt && (
                     <div className="text-gray-300 text-[10px] font-sans">Prompt: {String(pendingApproval.arguments.prompt).slice(0, 260)}</div>
                   )}
+                </>
+              ) : pendingApproval.toolName === 'discord_build_server_blueprint' ? (
+                <>
+                  <div className="text-[10px] text-indigo-300 uppercase">Construir Servidor Profesional en Discord:</div>
+                  <div className="text-white font-bold">
+                    {pendingApproval.arguments?.serverName || 'Servidor Discord'} (ID: {pendingApproval.arguments?.guildId})
+                  </div>
+                  <div className="text-cyan-300 text-[11px]">
+                    Roles: {Array.isArray(pendingApproval.arguments?.roles) ? pendingApproval.arguments.roles.length : 0} · Categorías:{' '}
+                    {Array.isArray(pendingApproval.arguments?.categories) ? pendingApproval.arguments.categories.length : 0}
+                  </div>
+                  {pendingApproval.arguments?.cleanExistingChannels && (
+                    <div className="text-rose-300 text-[10px] font-bold">
+                      Aviso: se eliminarán primero los canales vacíos existentes antes de crear la nueva estructura.
+                    </div>
+                  )}
+                </>
+              ) : pendingApproval.toolName === 'discord_moderate_member' ? (
+                <>
+                  <div className="text-[10px] text-amber-300 uppercase">Moderación Oficial en Discord:</div>
+                  <div className="text-white font-bold">
+                    Acción: {pendingApproval.arguments?.action} · Usuario ID: {pendingApproval.arguments?.userId}
+                  </div>
+                  {pendingApproval.arguments?.durationMinutes && (
+                    <div className="text-cyan-300">Duración: {pendingApproval.arguments.durationMinutes} min</div>
+                  )}
+                  {pendingApproval.arguments?.reason && (
+                    <div className="text-gray-300">Motivo: {pendingApproval.arguments.reason}</div>
+                  )}
+                </>
+              ) : pendingApproval.toolName === 'discord_purge_messages' ? (
+                <>
+                  <div className="text-[10px] text-rose-300 uppercase">Limpiar Mensajes en Canal Discord:</div>
+                  <div className="text-white font-bold">
+                    Canal ID: {pendingApproval.arguments?.channelId} · Cantidad: {pendingApproval.arguments?.count}
+                  </div>
+                </>
+              ) : pendingApproval.toolName === 'discord_create_banner' ? (
+                <>
+                  <div className="text-[10px] text-indigo-300 uppercase">Generar y Publicar Banner Discord:</div>
+                  <div className="text-white font-bold">
+                    {pendingApproval.arguments?.title}{' '}
+                    ({pendingApproval.arguments?.animated === false ? 'PNG decorado' : 'GIF animado'})
+                  </div>
+                  <div className="text-cyan-300 text-[11px]">
+                    Tema: {pendingApproval.arguments?.theme || 'primal_swamp'} · Destino: {pendingApproval.arguments?.applyAs || 'channel'}
+                  </div>
+                </>
+              ) : pendingApproval.toolName === 'discord_delete_resource' ? (
+                <>
+                  <div className="text-[10px] text-rose-300 uppercase">Eliminar Recurso en Discord:</div>
+                  <div className="text-white font-bold">
+                    Tipo: {pendingApproval.arguments?.resourceType} · ID: {pendingApproval.arguments?.targetId}
+                  </div>
+                </>
+              ) : pendingApproval.toolName?.startsWith('discord_') ? (
+                <>
+                  <div className="text-[10px] text-indigo-300 uppercase">Acción en Discord ({pendingApproval.toolName}):</div>
+                  <pre className="mt-1 text-[10px] text-gray-300 whitespace-pre-wrap break-all">
+                    {JSON.stringify(pendingApproval.arguments || {}, null, 2).slice(0, 380)}
+                  </pre>
                 </>
               ) : (
                 <>

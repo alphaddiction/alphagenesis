@@ -23,6 +23,7 @@ export interface IPersonaRepository {
 
 export interface IComposePersonaOptions {
   activeUserName?: string;
+  affectiveGuidanceBlock?: string;
 }
 
 export interface IPersonaComposer {

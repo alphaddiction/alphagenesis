@@ -6,10 +6,11 @@ import { healthMonitor } from '../genesis-core/health-monitor';
 import { identityService, sessionManager, preSessionAuth } from '../identity-os';
 import { memoryOS } from '../memory-os';
 import { googleAIProvider } from '../ai-provider-os';
-import { personaService } from '../persona-engine';
+import { personaService, affectiveSessionEngine, IConversationAdaptation, IVoiceProsodySignals } from '../persona-engine';
 import { ActionToolBridge } from '../action-os/bridge/action-tool-bridge';
 import { NotionExecutor } from '../action-os/executors/notion-executor';
 import { GoogleOAuthService } from '../action-os/executors/google-oauth-service';
+import { DiscordExecutor } from '../action-os/executors/discord-executor';
 import { CreatorAuthority } from '../action-os/creator/creator-authority';
 import { userModelManager } from '../user-model';
 import { diagnosticsCollector } from '../diagnostics';
@@ -39,14 +40,21 @@ export interface IBrainResult {
   model: string;
   latencyMs: number;
   success: boolean;
+  /** Multiplicador numérico temporal sobre el ritmo base TTS (nunca incluye etiquetas emocionales). */
+  ttsRateMultiplier?: number;
 }
 
 export class BrainOS {
   private static instance: BrainOS;
   private activeAbortControllers = new Map<string, AbortController>();
+  private recentToolFailuresBySession = new Map<string, { count: number; updatedAtMs: number }>();
 
   private constructor() {
-    emergencyModeManager.registerStopHandler(() => this.abortActiveRequests());
+    emergencyModeManager.registerStopHandler(() => {
+      affectiveSessionEngine.clearAllSessions();
+      this.recentToolFailuresBySession.clear();
+      return this.abortActiveRequests();
+    });
   }
 
   public static getInstance(): BrainOS {
@@ -84,7 +92,8 @@ export class BrainOS {
     history: Array<{ role: 'user' | 'assistant'; content: string }>,
     workspacePath: string,
     onChunk: (text: string) => void,
-    onComplete: (result: IBrainResult) => void
+    onComplete: (result: IBrainResult) => void,
+    options?: { voiceSignals?: IVoiceProsodySignals }
   ): Promise<void> {
     const start = Date.now();
     this.logInfo(requestId, `Petición E2E iniciada. Workspace: "${workspacePath}". Prompt: "${message.slice(0, 50)}..."`);
@@ -187,6 +196,8 @@ export class BrainOS {
     const userConsents = consentConfigManager?.get?.('userConsents');
     const persistentMemoryAllowed = userConsents?.persistentMemory !== false;
     const adaptiveUserModelAllowed = userConsents?.adaptiveUserModel !== false;
+    const emotionalAdaptationAllowed = userConsents?.emotionalAdaptation === true;
+    const voiceProsodyAllowed = emotionalAdaptationAllowed && userConsents?.voiceProsodyAnalysis === true;
 
     let historyContext = '';
     if (persistentMemoryAllowed) {
@@ -237,6 +248,31 @@ export class BrainOS {
       }
     }
 
+    let affectiveAdaptation: IConversationAdaptation | null = null;
+    if (emotionalAdaptationAllowed) {
+      const failureEntry = this.recentToolFailuresBySession.get(sessionId);
+      const recentToolErrors =
+        failureEntry && Date.now() - failureEntry.updatedAtMs <= 10 * 60 * 1000 ? failureEntry.count : 0;
+      const recentUserMessages = Array.isArray(history)
+        ? history.filter((h) => h.role === 'user').slice(-4).map((h) => String(h.content || ''))
+        : [];
+      affectiveAdaptation = affectiveSessionEngine.evaluateTurn(
+        sessionId,
+        {
+          text: message,
+          recentUserMessages,
+          explicitContext: { recentToolErrors },
+          voiceSignals: voiceProsodyAllowed ? options?.voiceSignals : undefined
+        },
+        {
+          enabled: true,
+          enableVoiceProsody: voiceProsodyAllowed
+        }
+      );
+    } else {
+      affectiveSessionEngine.clearSession(sessionId);
+    }
+
     this.publishEvent('request:context-loaded', {
       requestId,
       brainContext,
@@ -278,7 +314,11 @@ export class BrainOS {
       let systemInstructions = 'Tú eres Alpha.';
       try {
         systemInstructions = await personaService.composeSystemInstructions(historyContext, userModelContext, {
-          activeUserName: activeUserName || undefined
+          activeUserName: activeUserName || undefined,
+          affectiveGuidanceBlock:
+            affectiveAdaptation && affectiveAdaptation.active && affectiveAdaptation.promptBlock
+              ? affectiveAdaptation.promptBlock
+              : undefined
         });
         this.publishEvent('persona:injected', { requestId, personaId: 'persona_alpha' });
         this.publishEvent('prompt:composed', { requestId });
@@ -340,6 +380,37 @@ export class BrainOS {
           '- En Gmail, usa `google_gmail_search` y `google_gmail_read` para consultar correos, `google_gmail_create_draft` para redactar borradores, y `google_gmail_send` únicamente si te pide enviarlo explícitamente (siempre pasará por confirmación previa).';
       }
 
+      const { vscodeBridgeService } = require('../mcp');
+      const isVscodeBridgeEnabled =
+        consentConfigManager?.get?.('vscodeBridgeEnabled') === true ||
+        vscodeBridgeService.isBridgeEnabled();
+
+      const isPersonalDiscordOwner = Boolean(creatorStatus.isCreator || creatorStatus.adminVerified);
+      const isDiscordEnabled = Boolean(
+        isPersonalDiscordOwner && DiscordExecutor.isConfiguredAndEnabled()
+      );
+      if (isDiscordEnabled) {
+        const botName = String(consentConfigManager?.get?.('discordBotUsername') || 'Alpha Bot').trim();
+        systemInstructions +=
+          `\n\n=== CONECTOR PERSONAL DISCORD BOT ACTIVO (${botName}) ===\n` +
+          '- Solo para el propietario: tu Bot oficial de Discord API v10 está conectado y operativo.\n' +
+          '- Cuando te pida crear, estructurar o profesionalizar un servidor de Discord sobre cualquier temática (comunidad, gaming, empresa, soporte, estudio, SaaS, etc.):\n' +
+          '  1) Si no dio el `guildId`, llama primero a `discord_list_guilds` y luego a `discord_inspect_server` sobre el servidor objetivo.\n' +
+          '  2) Diseña un plano profesional completo con roles jerárquicos (colores HEX, `hoist: true`, permisos adecuados), categorías claras con emojis sobrios, canales de texto/anuncios/foro/voz con `topic` útil, reglas de visibilidad (`read_only` en anuncios/normas, `staff_only` en zona de administración/moderación, `private_roles` si aplica) y `initialMessage` con `embeds` atractivos + `pin: true` en bienvenida/normas.\n' +
+          '  3) Ejecuta todo el plano en una sola llamada limpia mediante `discord_build_server_blueprint` (mantén `cleanExistingChannels: false` salvo que te pida limpiar los canales vacíos iniciales).\n' +
+          '  4) Para banners animados (.gif) o decorados (.png) dentro de Discord usa `discord_create_banner` (`channelId`, `theme`, `motif`, `animated: true`); para moderación usa `discord_moderate_member` o `discord_purge_messages`.\n' +
+          '  5) No menciones nunca credenciales ni detalles internos en los canales que crees.';
+      }
+      if (isVscodeBridgeEnabled) {
+        systemInstructions +=
+          '\n\n=== CONECTOR VS CODE ACTIVO (MCP · EDICIÓN EN VIVO SOBRE PANTALLA) ===\n' +
+          '- El usuario tiene Visual Studio Code conectado con Alpha por MCP.\n' +
+          '- Puedes leer y editar cualquier proyecto, carpeta (Escritorio, Descargas, Documentos u otro disco) o archivo individual que el usuario tenga abierto en VS Code, aunque esté fuera del Default Workspace de Alpha.\n' +
+          '- REGLA OBLIGATORIA DE EDICIÓN EN VIVO: cuando te pida modificar, corregir o añadir código en lo que está viendo o trabajando en VS Code, EDITA DIRECTAMENTE ese archivo abierto mediante `vscode_edit_code` — está PROHIBIDO crear archivos nuevos paralelos (tipo `*_v2.ts`, `nuevo.ts`) o usar `filesystem_write` en AlphaWorkspace como sustituto, salvo que el usuario pida expresamente un archivo nuevo.\n' +
+          '- Flujo rápido: 1) llama a `vscode_get_active_context` (y/o `vscode_get_diagnostics` o `vscode_read_editor_buffer` si falta contexto); 2) aplica el parche directamente con `vscode_edit_code` (`edits: [{ oldText, newText }]`; puedes omitir `filePath` para apuntar al archivo activo en pantalla, o pasar `saveAfterEdit: false` si el usuario pide editarlo en vivo sin guardar aún en disco).\n' +
+          '- Tras cada edición en VS Code, revisa `postEditDiagnostics` para confirmar al instante si quedó limpio o si requiere otro ajuste.';
+      }
+
       systemInstructions +=
         '\n\n=== SUITE OFIMÁTICA REAL (EXCEL, WORD Y PDF) ===\n' +
         '- Para leer o modificar Excel, CSV, Word y PDF usa SIEMPRE `office_read_document`, `office_create_excel`, `office_create_word` y `office_create_pdf` (nunca uses `shell_execute` para generar documentos o logos).\n' +
@@ -358,7 +429,9 @@ export class BrainOS {
         canPublishGithub: creatorStatus.canPublishGithub,
         canIssueCloudTokens: creatorStatus.canIssueCloudTokens,
         notionEnabled: isNotionEnabled,
-        googleEnabled: isGoogleEnabled
+        googleEnabled: isGoogleEnabled,
+        vscodeBridgeEnabled: isVscodeBridgeEnabled,
+        discordEnabled: isDiscordEnabled
       });
       const currentMessages: any[] = [
         { role: 'system', content: systemInstructions },
@@ -441,6 +514,15 @@ export class BrainOS {
               executedToolsSummary.push(
                 `${tc.name}${executionResult?.success === false ? ' (con error)' : ''}`
               );
+              if (executionResult?.success === false) {
+                const prevFail = this.recentToolFailuresBySession.get(sessionId);
+                this.recentToolFailuresBySession.set(sessionId, {
+                  count: (prevFail && Date.now() - prevFail.updatedAtMs <= 10 * 60 * 1000 ? prevFail.count : 0) + 1,
+                  updatedAtMs: Date.now()
+                });
+              } else {
+                this.recentToolFailuresBySession.delete(sessionId);
+              }
 
               const { attachment, ...serializableResult } = executionResult || {};
               let functionPayload: unknown = serializableResult;
@@ -572,13 +654,18 @@ export class BrainOS {
     }
 
     const latencyMs = Date.now() - start;
+    const effectiveTtsRateMultiplier =
+      emotionalAdaptationAllowed && affectiveAdaptation?.active
+        ? affectiveAdaptation.ttsRateMultiplier
+        : 1.0;
     const brainResult: IBrainResult = {
       requestId,
       response: fullResponseText,
       provider: providerName,
       model: modelName,
       latencyMs,
-      success
+      success,
+      ttsRateMultiplier: effectiveTtsRateMultiplier
     };
 
     const configManager = this.getConfigManager();

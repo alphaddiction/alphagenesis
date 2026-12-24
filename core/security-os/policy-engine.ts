@@ -55,7 +55,20 @@ const UNTRUSTED_DATA_READ_TOOLS = new Set<string>([
   'office_inspect_pdf_design',
   'office_preview_pdf_draft',
   'filesystem_read',
-  'clipboard_read'
+  'clipboard_read',
+  'vscode_get_active_context',
+  'vscode_get_diagnostics',
+  'vscode_read_editor_buffer',
+  'discord_inspect_server',
+  'discord_read_messages'
+]);
+
+const IDE_ONLY_READ_TOOLS = new Set<string>([
+  'vscode_get_active_context',
+  'vscode_get_diagnostics',
+  'vscode_read_editor_buffer',
+  'discord_inspect_server',
+  'discord_read_messages'
 ]);
 
 const SESSION_APPROVAL_ELIGIBLE_TOOLS = new Set<string>([
@@ -63,7 +76,14 @@ const SESSION_APPROVAL_ELIGIBLE_TOOLS = new Set<string>([
   'google_calendar_create_event',
   'google_calendar_update_event',
   'notion_create_item',
-  'notion_update_page'
+  'notion_update_page',
+  'discord_create_role',
+  'discord_create_channel',
+  'discord_update_channel_or_role',
+  'discord_send_message',
+  'discord_setup_webhook',
+  'discord_create_banner',
+  'discord_configure_guild'
 ]);
 
 const ALWAYS_SINGLE_CONFIRM_TOOLS = new Set<string>([
@@ -72,7 +92,11 @@ const ALWAYS_SINGLE_CONFIRM_TOOLS = new Set<string>([
   'open_external_url',
   'creator_github_publish',
   'creator_issue_access_token',
-  'creator_telemetry_clear'
+  'creator_telemetry_clear',
+  'discord_build_server_blueprint',
+  'discord_delete_resource',
+  'discord_moderate_member',
+  'discord_purge_messages'
 ]);
 
 /**
@@ -99,6 +123,12 @@ class TurnTaintRegistry {
   public isTainted(requestId: string | undefined): boolean {
     if (!requestId) return false;
     return this.taintedTurns.has(requestId);
+  }
+
+  public hasNonIdeTaint(requestId: string | undefined): boolean {
+    if (!requestId) return false;
+    const sources = this.taintedTurns.get(requestId) || [];
+    return sources.some((src) => !IDE_ONLY_READ_TOOLS.has(src));
   }
 
   public getSources(requestId: string | undefined): string[] {
@@ -160,6 +190,8 @@ export interface IEvaluateToolInput {
   args: any;
   workspacePath: string;
   authorizedRoots?: string[];
+  ideWorkspaceRoots?: string[];
+  ideOpenFiles?: string[];
   authorizedReadFiles?: string[];
   requestId?: string;
 }
@@ -249,6 +281,8 @@ export class CapabilityPolicyEngine {
       args = {},
       workspacePath,
       authorizedRoots,
+      ideWorkspaceRoots,
+      ideOpenFiles,
       authorizedReadFiles,
       requestId
     } = input;
@@ -266,13 +300,113 @@ export class CapabilityPolicyEngine {
     }
 
     try {
+      if (
+        toolName === 'vscode_get_active_context' ||
+        toolName === 'vscode_list_open_tabs' ||
+        toolName === 'vscode_get_diagnostics'
+      ) {
+        if (toolName === 'vscode_get_diagnostics' && typeof args?.filePath === 'string' && args.filePath.trim()) {
+          const combinedRoots = [...(authorizedRoots || []), ...(ideWorkspaceRoots || [])];
+          const combinedReadFiles = [...(authorizedReadFiles || []), ...(ideOpenFiles || [])];
+          const ideBaseRoot = ideWorkspaceRoots?.[0] || workspacePath;
+          const checked = resolveSafeWorkspacePath({
+            targetPath: args.filePath.trim(),
+            workspacePath: ideBaseRoot,
+            authorizedRoots: combinedRoots,
+            authorizedReadFiles: combinedReadFiles,
+            operation: 'read'
+          });
+          return {
+            decision: 'allow',
+            allowSession: true,
+            riskReason: 'Lectura de diagnósticos de VS Code dentro del proyecto autorizado.',
+            requiresConfirmation: false,
+            taintedTurn: tainted,
+            resolvedPaths: { target: checked }
+          };
+        }
+        return {
+          decision: 'allow',
+          allowSession: true,
+          riskReason: 'Consulta de contexto vivo y errores del editor VS Code vía MCP.',
+          requiresConfirmation: false,
+          taintedTurn: tainted
+        };
+      }
+
+      if (toolName === 'vscode_read_editor_buffer') {
+        const combinedRoots = [...(authorizedRoots || []), ...(ideWorkspaceRoots || [])];
+        const combinedReadFiles = [...(authorizedReadFiles || []), ...(ideOpenFiles || [])];
+        const ideBaseRoot = ideWorkspaceRoots?.[0] || workspacePath;
+        if (typeof args?.filePath === 'string' && args.filePath.trim()) {
+          const checked = resolveSafeWorkspacePath({
+            targetPath: args.filePath.trim(),
+            workspacePath: ideBaseRoot,
+            authorizedRoots: combinedRoots,
+            authorizedReadFiles: combinedReadFiles,
+            operation: 'read'
+          });
+          return {
+            decision: 'allow',
+            allowSession: true,
+            riskReason: 'Lectura del buffer abierto en VS Code dentro del proyecto autorizado.',
+            requiresConfirmation: false,
+            taintedTurn: tainted,
+            resolvedPaths: { target: checked }
+          };
+        }
+        return {
+          decision: 'allow',
+          allowSession: true,
+          riskReason: 'Lectura del archivo activo abierto en VS Code.',
+          requiresConfirmation: false,
+          taintedTurn: tainted
+        };
+      }
+
+      if (toolName === 'vscode_edit_code') {
+        const nonIdeTainted = turnTaintRegistry.hasNonIdeTaint(requestId);
+        const combinedRoots = [...(authorizedRoots || []), ...(ideWorkspaceRoots || [])];
+        const ideBaseRoot = ideWorkspaceRoots?.[0] || workspacePath;
+        const checked = resolveSafeWorkspacePath({
+          targetPath: String(args?.filePath || ''),
+          workspacePath: ideBaseRoot,
+          authorizedRoots: combinedRoots,
+          authorizedWriteFiles: ideOpenFiles,
+          operation: 'write'
+        });
+        if (args?.previewOnly === true) {
+          return {
+            decision: 'allow',
+            allowSession: true,
+            riskReason: 'Apertura de vista comparativa Diff en VS Code sin modificar el archivo.',
+            requiresConfirmation: false,
+            taintedTurn: nonIdeTainted,
+            resolvedPaths: { target: checked }
+          };
+        }
+        return {
+          decision: 'confirm',
+          allowSession: !nonIdeTainted,
+          riskReason: nonIdeTainted
+            ? 'Edición de código en VS Code solicitada tras leer correo/web/documento externo: requiere confirmación puntual.'
+            : checked.exists
+              ? 'Modificación en vivo de código en VS Code (puedes aprobar esta vez o activar edición continua durante la sesión).'
+              : 'Creación de archivo de código en VS Code mediante MCP requiere confirmación.',
+          requiresConfirmation: true,
+          taintedTurn: nonIdeTainted,
+          resolvedPaths: { target: checked }
+        };
+      }
+
       // 1. Validación estricta de rutas y contención antes que cualquier acción sobre archivos
       if (toolName === 'filesystem_list') {
         const target = !args?.path ? '.' : String(args.path);
+        const combinedRoots = [...(authorizedRoots || []), ...(ideWorkspaceRoots || [])];
         const checked = resolveSafeWorkspacePath({
           targetPath: target,
           workspacePath,
-          authorizedRoots,
+          authorizedRoots: combinedRoots,
           operation: 'list'
         });
         return {
@@ -286,21 +420,25 @@ export class CapabilityPolicyEngine {
       }
 
       if (toolName === 'filesystem_read') {
+        const combinedRoots = [...(authorizedRoots || []), ...(ideWorkspaceRoots || [])];
+        const combinedReadFiles = [...(authorizedReadFiles || []), ...(ideOpenFiles || [])];
         return evaluateReadablePathPolicy({
           targetPath: String(args?.path || ''),
           workspacePath,
-          authorizedRoots,
-          authorizedReadFiles,
+          authorizedRoots: combinedRoots,
+          authorizedReadFiles: combinedReadFiles,
           tainted,
           allowReason: 'Lectura dentro del espacio autorizado.'
         });
       }
 
       if (toolName === 'filesystem_write') {
+        const combinedRoots = [...(authorizedRoots || []), ...(ideWorkspaceRoots || [])];
         const checked = resolveSafeWorkspacePath({
           targetPath: String(args?.path || ''),
           workspacePath,
-          authorizedRoots,
+          authorizedRoots: combinedRoots,
+          authorizedWriteFiles: ideOpenFiles,
           operation: 'write'
         });
         const ext = resolveExtensionLower(checked.canonicalPath);

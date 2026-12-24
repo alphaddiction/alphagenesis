@@ -36,5 +36,5 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "_backup_deleted", "dist", ".next", "cloud"]
+  "exclude": ["node_modules", "_backup_deleted", "dist", ".next", "cloud", "apps/vscode-bridge/dist"]
 }

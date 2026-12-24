@@ -8,6 +8,7 @@ export interface ISTTRequest {
   mimeType: string;
   language?: string;
   model?: string;
+  isolatePrimarySpeaker?: boolean;
 }
 
 export interface ISTTResult {

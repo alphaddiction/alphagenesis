@@ -8,6 +8,7 @@ import com.alphagenesis.mobile.core.SessionConfig
 import com.alphagenesis.mobile.core.SharedMemoryItem
 import com.alphagenesis.mobile.core.SimSlotInfo
 import com.alphagenesis.mobile.core.VoicePreferences
+import com.alphagenesis.mobile.core.VoiceProsodySignals
 import com.alphagenesis.mobile.media.NoopVoiceController
 import com.alphagenesis.mobile.media.VoiceController
 import com.alphagenesis.mobile.network.GatewayChatReply
@@ -462,6 +463,124 @@ class AlphaAppViewModelTest {
     assertTrue(fakeGateway.memories.any { it.content.contains("Prefiere SIM 2") })
   }
 
+  @Test
+  fun emotionalAdaptationDefaultsOffModulatesOnlyWhenEnabledAndNeverPersistsLabels() = runTest {
+    // 1. Por defecto viene desactivado y no altera ni prompt ni ritmo TTS
+    assertFalse(VoicePreferences().emotionalAdaptationEnabled)
+
+    val storageOff =
+      InMemorySessionStorage(
+        SessionConfig(
+          gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+          token = "ALPHA-TEST-0001",
+          username = "Marta",
+          deviceId = "dev_m",
+          planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse"),
+          voicePrefs = VoicePreferences(speakReplies = true, speechRate = 1.0f),
+        ),
+      )
+    val voiceOff = FakeControllableVoiceController()
+    val gatewayOff = FakeGatewayService(chatReply = "Listo Marta.")
+    val vmOff = AlphaAppViewModel(storageOff, gatewayOff, voiceOff, splashDelayMs = 0L)
+    advanceUntilIdle()
+
+    vmOff.sendMessage("Estoy agotado, no puedo más", forceAutoSpeak = true)
+    advanceUntilIdle()
+    assertFalse(gatewayOff.lastSystemPrompt.orEmpty().contains("CALIBRACIÓN CONVERSACIONAL DE SESIÓN"))
+    assertEquals(1.0f, voiceOff.lastPrefsUsed?.speechRate)
+
+    // 2. Activado: calibra prompt discretamente y ajusta ritmo temporal sin persistir etiqueta ni cambiar speechRate guardado
+    val storageOn =
+      InMemorySessionStorage(
+        SessionConfig(
+          gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+          token = "ALPHA-TEST-0001",
+          username = "Marta",
+          deviceId = "dev_m",
+          planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse"),
+          voicePrefs = VoicePreferences(speakReplies = true, speechRate = 1.0f, emotionalAdaptationEnabled = true),
+        ),
+      )
+    val voiceOn = FakeControllableVoiceController()
+    val gatewayOn =
+      FakeGatewayService(
+        chatReply =
+          "Aquí tienes lo esencial.\n[ACTION_MEMORY|category=Preference|text=El usuario está frustrado y agotado]",
+      )
+    val vmOn = AlphaAppViewModel(storageOn, gatewayOn, voiceOn, splashDelayMs = 0L)
+    advanceUntilIdle()
+
+    vmOn.sendMessage("Estoy agotado, llevo demasiadas horas", forceAutoSpeak = true)
+    advanceUntilIdle()
+    assertTrue(gatewayOn.lastSystemPrompt.orEmpty().contains("CALIBRACIÓN CONVERSACIONAL DE SESIÓN"))
+    assertEquals(0.92f, voiceOn.lastPrefsUsed?.speechRate ?: 0f, 0.001f)
+    assertEquals(1.0f, storageOn.load().voicePrefs.speechRate, 0.001f)
+    assertTrue(vmOn.uiState.value.sharedMemories.isEmpty())
+    assertTrue(gatewayOn.memories.isEmpty())
+
+    // 3. Corrección del usuario descarta inmediatamente la calibración
+    vmOn.sendMessage("Malinterpretaste, no estoy cansado", forceAutoSpeak = true)
+    advanceUntilIdle()
+    assertFalse(gatewayOn.lastSystemPrompt.orEmpty().contains("CALIBRACIÓN CONVERSACIONAL DE SESIÓN"))
+    assertEquals(1.0f, voiceOn.lastPrefsUsed?.speechRate ?: 0f, 0.001f)
+  }
+
+  @Test
+  fun startDictationPassesPauseToleranceBackgroundShieldAndGatesPhase2Prosody() = runTest {
+    val storage =
+      InMemorySessionStorage(
+        SessionConfig(
+          gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+          token = "ALPHA-TEST-0001",
+          username = "Marta",
+          deviceId = "dev_m",
+          planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse"),
+          voicePrefs =
+            VoicePreferences(
+              speakReplies = true,
+              pauseToleranceMs = 4500L,
+              filterBackgroundVoices = true,
+              emotionalAdaptationEnabled = true,
+              voiceProsodyAnalysisEnabled = true,
+            ),
+        ),
+      )
+    val voice = FakeControllableVoiceController()
+    val gateway = FakeGatewayService(chatReply = "Anotado Marta.")
+    val vm = AlphaAppViewModel(storage, gateway, voice, splashDelayMs = 0L)
+    advanceUntilIdle()
+
+    // Sembrar base vocal en turno 1
+    voice.nextTurnVoiceSignals =
+      VoiceProsodySignals(
+        speakingRateWordsPerSec = 3.2f,
+        pauseRatio = 0.08f,
+        rmsEnergyMean = 0.30f,
+        utteranceDurationMs = 2400L,
+        estimatedSnrDb = 15f,
+      )
+    vm.startDictation(autoSendFromVoiceMode = true)
+    assertEquals(4500L, voice.lastPauseDelayMs)
+    assertTrue(voice.lastFilterBackgroundVoices)
+    voice.triggerResult("Vamos a revisar los ingresos de este mes")
+    advanceUntilIdle()
+    assertFalse(gateway.lastSystemPrompt.orEmpty().contains("CALIBRACIÓN CONVERSACIONAL DE SESIÓN"))
+
+    // Turno 2 con caída vocal sostenida -> activa calibración discreta por Fase 2
+    voice.nextTurnVoiceSignals =
+      VoiceProsodySignals(
+        speakingRateWordsPerSec = 1.9f,
+        pauseRatio = 0.38f,
+        rmsEnergyMean = 0.14f,
+        utteranceDurationMs = 3100L,
+        estimatedSnrDb = 15f,
+      )
+    vm.startDictation(autoSendFromVoiceMode = true)
+    voice.triggerResult("Necesito terminar estas líneas antes de cerrar")
+    advanceUntilIdle()
+    assertTrue(gateway.lastSystemPrompt.orEmpty().contains("CALIBRACIÓN CONVERSACIONAL DE SESIÓN"))
+  }
+
   private class FakeControllableVoiceController : VoiceController {
     private val _speaking = MutableStateFlow<String?>(null)
     private val _listening = MutableStateFlow(false)
@@ -477,10 +596,21 @@ class AlphaAppViewModelTest {
 
     var startListeningCalls = 0
     val spokenTexts = mutableListOf<String>()
+    var lastPrefsUsed: VoicePreferences? = null
+    var lastPauseDelayMs: Long = 0L
+    var lastFilterBackgroundVoices: Boolean = false
+    var nextTurnVoiceSignals: VoiceProsodySignals? = null
     private var lastOnResult: ((String) -> Unit)? = null
     private var lastOnSilence: (() -> Unit)? = null
 
+    override fun consumeLastTurnVoiceSignals(): VoiceProsodySignals? {
+      val s = nextTurnVoiceSignals
+      nextTurnVoiceSignals = null
+      return s
+    }
+
     override fun speak(messageId: String, rawText: String, prefs: VoicePreferences, flush: Boolean) {
+      lastPrefsUsed = prefs
       spokenTexts.add(rawText)
       _speaking.value = messageId
       _speaking.value = null
@@ -488,6 +618,7 @@ class AlphaAppViewModelTest {
     }
 
     override fun enqueueStreamChunk(messageId: String, chunkText: String, prefs: VoicePreferences) {
+      lastPrefsUsed = prefs
       spokenTexts.add(chunkText)
       _speaking.value = messageId
       _speaking.value = null
@@ -505,8 +636,12 @@ class AlphaAppViewModelTest {
       onResult: (String) -> Unit,
       onError: (String) -> Unit,
       onSilenceTimeout: () -> Unit,
+      pauseDelayMs: Long,
+      filterBackgroundVoices: Boolean,
     ) {
       startListeningCalls += 1
+      lastPauseDelayMs = pauseDelayMs
+      lastFilterBackgroundVoices = filterBackgroundVoices
       _listening.value = true
       lastOnResult = onResult
       lastOnSilence = onSilenceTimeout
@@ -565,6 +700,7 @@ class AlphaAppViewModelTest {
   ) : GatewayService {
     var selfRevokeCalled = false
     var lastTelemetrySource: String? = null
+    var lastSystemPrompt: String? = null
     val memories = initialMemories
 
     override suspend fun verifyToken(gatewayUrl: String, token: String, deviceId: String) =
@@ -590,6 +726,7 @@ class AlphaAppViewModelTest {
       userText: String,
       attachment: PendingAttachment?,
     ): Result<GatewayChatReply> {
+      lastSystemPrompt = systemPrompt
       chatFailure?.let { return Result.failure(it) }
       return Result.success(GatewayChatReply(text = chatReply, remainingToday = 249))
     }

@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
 import { IDeviceRuntimeContext, IVoiceIdentityProfile } from './types';
+import { extractAcousticFeatures, IVoiceprintProfile, parseWavPcmMono } from './acoustic-analyzer';
 import { eventBus } from '../genesis-core/event-bus';
 import { serviceRegistry } from '../genesis-core/service-registry';
 
@@ -11,6 +12,7 @@ export class VoiceProfileManager {
   private storageFilePath: string = '';
   private samplesDir: string = '';
   private memoryProfiles: Record<string, IVoiceIdentityProfile> = {};
+  private voiceprintCache = new Map<string, { samplePath: string; updatedAt: string; voiceprint: IVoiceprintProfile }>();
 
   private constructor() {
     this.initPaths();
@@ -278,6 +280,38 @@ export class VoiceProfileManager {
     if (!profile.sampleAudioPath || !fs.existsSync(profile.sampleAudioPath)) return null;
     try {
       return fs.readFileSync(profile.sampleAudioPath).toString('base64');
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Extrae únicamente la huella espectral numérica (sin guardar copias extra de audio)
+   * desde la muestra autorizada de 10s para verificar que habla el propietario.
+   */
+  public getOwnerVoiceprint(username: string): IVoiceprintProfile | null {
+    const profile = this.getProfileForController(username);
+    if (!profile || !profile.sampleAudioPath || !fs.existsSync(profile.sampleAudioPath)) {
+      return null;
+    }
+    const cacheKey = profile.profileId;
+    const cached = this.voiceprintCache.get(cacheKey);
+    if (cached && cached.samplePath === profile.sampleAudioPath && cached.updatedAt === profile.updatedAt) {
+      return cached.voiceprint;
+    }
+
+    try {
+      const rawBytes = fs.readFileSync(profile.sampleAudioPath);
+      const parsed = parseWavPcmMono(rawBytes);
+      if (!parsed) return null;
+      const analysis = extractAcousticFeatures(parsed.samples, parsed.sampleRateHz);
+      if (analysis.voiceprint.frameCount < 25) return null;
+      this.voiceprintCache.set(cacheKey, {
+        samplePath: profile.sampleAudioPath,
+        updatedAt: profile.updatedAt,
+        voiceprint: analysis.voiceprint
+      });
+      return analysis.voiceprint;
     } catch {
       return null;
     }

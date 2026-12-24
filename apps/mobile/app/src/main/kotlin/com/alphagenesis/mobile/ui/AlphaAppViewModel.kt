@@ -3,7 +3,11 @@ package com.alphagenesis.mobile.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.alphagenesis.mobile.core.AffectiveSafetyPatterns
+import com.alphagenesis.mobile.core.AffectiveSessionTracker
+import com.alphagenesis.mobile.core.AffectiveTurnInput
 import com.alphagenesis.mobile.core.AlphaMobilePrompt
+import com.alphagenesis.mobile.core.ExplicitConversationContext
 import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.CloudPlanSnapshot
 import com.alphagenesis.mobile.core.LocalVoiceCommand
@@ -20,6 +24,7 @@ import com.alphagenesis.mobile.core.SharedMemoryItem
 import com.alphagenesis.mobile.core.SpanishPhoneNumberParser
 import com.alphagenesis.mobile.core.SpeechSanitizer
 import com.alphagenesis.mobile.core.VoicePreferences
+import com.alphagenesis.mobile.core.VoiceProsodySignals
 import com.alphagenesis.mobile.core.VoiceStageState
 import com.alphagenesis.mobile.core.WakeWordHelper
 import com.alphagenesis.mobile.core.WakeWordMatch
@@ -138,6 +143,8 @@ class AlphaAppViewModel(
   private var hasMicPermission = false
   private var awaitingWakeFollowUp = false
   private var awaitingCallVoiceConfirm = false
+  private val affectiveTracker = AffectiveSessionTracker()
+  private var recentGatewayErrorsCount = 0
   private var foregroundSilenceRetries = 0
   private var backgroundConsecutiveErrors = 0
   private var backgroundReArmJob: Job? = null
@@ -930,7 +937,11 @@ class AlphaAppViewModel(
     }
   }
 
-  fun sendMessage(overrideText: String? = null, forceAutoSpeak: Boolean = false) {
+  fun sendMessage(
+    overrideText: String? = null,
+    forceAutoSpeak: Boolean = false,
+    voiceSignals: VoiceProsodySignals? = null,
+  ) {
     val state = _uiState.value
     val textToSend = (overrideText ?: state.composerText).trim()
     val attachment = state.pendingAttachment
@@ -1007,12 +1018,55 @@ class AlphaAppViewModel(
       val memoriesToInject =
         if (activeSession.voicePrefs.sharedMemorySyncEnabled) _uiState.value.sharedMemories
         else emptyList()
+      val affectiveEnabled = activeSession.voicePrefs.emotionalAdaptationEnabled
+      val prosodyEnabled = affectiveEnabled && activeSession.voicePrefs.voiceProsodyAnalysisEnabled
+      val affectiveAdaptation =
+        if (affectiveEnabled) {
+          affectiveTracker.evaluateTurn(
+            sessionKey = "mobile",
+            input =
+              AffectiveTurnInput(
+                text = effectivePrompt,
+                recentUserMessages =
+                  historyBeforeSend.filter { it.role == MessageRole.USER }.takeLast(4).map { it.text },
+                explicitContext = ExplicitConversationContext(recentToolErrors = recentGatewayErrorsCount),
+                voiceSignals = if (prosodyEnabled) voiceSignals else null,
+              ),
+            enabled = true,
+            enableVoiceProsody = prosodyEnabled,
+          )
+        } else {
+          affectiveTracker.clearSession("mobile")
+          null
+        }
+      val promptGuidance =
+        if (affectiveAdaptation != null && affectiveAdaptation.active && affectiveAdaptation.promptBlock.isNotBlank()) {
+          affectiveAdaptation.promptBlock
+        } else {
+          null
+        }
+      val turnVoicePrefs =
+        if (
+          affectiveEnabled &&
+            affectiveAdaptation != null &&
+            affectiveAdaptation.active &&
+            affectiveAdaptation.ttsRateMultiplier != 1.0f
+        ) {
+          activeSession.voicePrefs.copy(
+            speechRate =
+              (activeSession.voicePrefs.speechRate * affectiveAdaptation.ttsRateMultiplier)
+                .coerceIn(0.75f, 1.45f),
+          )
+        } else {
+          activeSession.voicePrefs
+        }
       val systemPrompt =
         AlphaMobilePrompt.buildSystemInstruction(
           username = activeSession.username,
           planSnapshot = activeSession.planSnapshot,
           responseStyle = activeSession.voicePrefs.responseStyle,
           sharedMemories = memoriesToInject,
+          affectiveGuidanceBlock = promptGuidance,
         )
       val model = activeSession.planSnapshot?.preferredChatModel() ?: "gemini-2.5-flash"
 
@@ -1047,7 +1101,7 @@ class AlphaAppViewModel(
             if (shouldAutoSpeak && !useCloudHd) {
               val ready = chunker.drainCompletedSentences(visiblePreview)
               for (sentence in ready) {
-                voice.enqueueStreamChunk(assistantId, sentence, activeSession.voicePrefs)
+                voice.enqueueStreamChunk(assistantId, sentence, turnVoicePrefs)
               }
             }
           },
@@ -1055,6 +1109,7 @@ class AlphaAppViewModel(
 
       result.fold(
         onSuccess = { reply ->
+          recentGatewayErrorsCount = 0
           val parsed = MobileActionTags.parseResponse(reply.text)
           val finalVisible = parsed.visibleText.ifBlank { reply.text.trim() }
 
@@ -1087,17 +1142,20 @@ class AlphaAppViewModel(
 
           if (shouldAutoSpeak) {
             if (useCloudHd) {
-              speakWithCloudHdOrFallback(assistantId, finalVisible, updatedSession)
+              speakWithCloudHdOrFallback(assistantId, finalVisible, turnVoicePrefs)
             } else {
               val tail = chunker.drainRemaining(finalVisible)
               if (tail.isNotBlank()) {
-                voice.enqueueStreamChunk(assistantId, tail, updatedSession.voicePrefs)
+                voice.enqueueStreamChunk(assistantId, tail, turnVoicePrefs)
               }
             }
           }
         },
         onFailure = { err ->
           val gw = err as? GatewayException
+          if (gw?.locksSession != true) {
+            recentGatewayErrorsCount = (recentGatewayErrorsCount + 1).coerceAtMost(5)
+          }
           if (gw?.locksSession == true) {
             voice.stopSpeaking()
             val locked = storage.clearToken()
@@ -1144,24 +1202,25 @@ class AlphaAppViewModel(
   private suspend fun speakWithCloudHdOrFallback(
     messageId: String,
     visibleText: String,
-    session: SessionConfig,
+    prefsOverride: VoicePreferences,
   ) {
-    val cleanForSpeech = SpeechSanitizer.sanitizeTextForSpeech(visibleText, session.voicePrefs)
+    val activeSession = _uiState.value.session
+    val cleanForSpeech = SpeechSanitizer.sanitizeTextForSpeech(visibleText, prefsOverride)
     if (cleanForSpeech.isBlank()) return
     val hdResult =
       gateway.synthesizeCloudTts(
-        gatewayUrl = session.gatewayUrl,
-        token = session.token,
-        deviceId = session.deviceId,
+        gatewayUrl = activeSession.gatewayUrl,
+        token = activeSession.token,
+        deviceId = activeSession.deviceId,
         text = cleanForSpeech,
-        voiceName = session.voicePrefs.cloudHdVoiceName,
+        voiceName = prefsOverride.cloudHdVoiceName,
       )
     hdResult.fold(
       onSuccess = { audio ->
         voice.speakCloudPcm(messageId, audio.pcmBytes, audio.sampleRateHz)
       },
       onFailure = {
-        voice.speak(messageId, visibleText, session.voicePrefs, flush = true)
+        voice.speak(messageId, visibleText, prefsOverride, flush = true)
       },
     )
   }
@@ -1235,6 +1294,12 @@ class AlphaAppViewModel(
     if (!active.voicePrefs.sharedMemorySyncEnabled) return
     val cleanContent = act.content.trim().take(500)
     if (cleanContent.isBlank()) return
+    if (
+      AffectiveSafetyPatterns.isEmotionalLabelOrDiagnosis(act.title) ||
+        AffectiveSafetyPatterns.isEmotionalLabelOrDiagnosis(cleanContent)
+    ) {
+      return
+    }
 
     val item =
       SharedMemoryItem(
@@ -1267,7 +1332,7 @@ class AlphaAppViewModel(
     } else {
       val s = _uiState.value.session
       if (s.voicePrefs.useCloudHdVoice && s.planSnapshot?.supportsCloudHdTts() == true) {
-        viewModelScope.launch { speakWithCloudHdOrFallback(message.id, message.text, s) }
+        viewModelScope.launch { speakWithCloudHdOrFallback(message.id, message.text, s.voicePrefs) }
       } else {
         voice.speak(message.id, message.text, s.voicePrefs, flush = true)
       }
@@ -1287,12 +1352,17 @@ class AlphaAppViewModel(
     if (resetSilenceRetries) {
       foregroundSilenceRetries = 0
     }
+    val launchPrefs = _uiState.value.session.voicePrefs
     voice.startListening(
       onResult = { spoken ->
+        val rawTurnSignals = voice.consumeLastTurnVoiceSignals()
         foregroundSilenceRetries = 0
         backgroundConsecutiveErrors = 0
         val st = _uiState.value
         val prefs = st.session.voicePrefs
+        val turnVoiceSignals =
+          if (prefs.emotionalAdaptationEnabled && prefs.voiceProsodyAnalysisEnabled) rawTurnSignals
+          else null
 
         // 1. Si hay una confirmación de llamada abierta (número no guardado), atender respuesta por voz al instante (0 cuota).
         val pendingCall = st.pendingCallConfirmation
@@ -1450,6 +1520,7 @@ class AlphaAppViewModel(
           sendMessage(
             overrideText = processedText,
             forceAutoSpeak = !isAppInForeground || autoSendFromVoiceMode,
+            voiceSignals = turnVoiceSignals,
           )
         } else {
           _uiState.update { current ->
@@ -1510,6 +1581,8 @@ class AlphaAppViewModel(
           }
         }
       },
+      pauseDelayMs = launchPrefs.pauseToleranceMs,
+      filterBackgroundVoices = launchPrefs.filterBackgroundVoices,
     )
   }
 
@@ -1552,6 +1625,10 @@ class AlphaAppViewModel(
     } else if (!prevPrefs.sharedMemorySyncEnabled && nextPrefs.sharedMemorySyncEnabled) {
       syncSharedMemories(silent = true)
     }
+    if (!nextPrefs.emotionalAdaptationEnabled) {
+      affectiveTracker.clearSession("mobile")
+      recentGatewayErrorsCount = 0
+    }
     val nextSession = current.copy(voicePrefs = nextPrefs)
     storage.save(nextSession)
     _uiState.update { it.copy(session = nextSession) }
@@ -1564,6 +1641,8 @@ class AlphaAppViewModel(
   }
 
   fun clearConversation() {
+    affectiveTracker.clearSession("mobile")
+    recentGatewayErrorsCount = 0
     voice.stopSpeaking()
     storage.clearHistory()
     _uiState.update {
@@ -1624,6 +1703,8 @@ class AlphaAppViewModel(
 
   private fun executeSelfRevokeOrUnlink(revokeWholeToken: Boolean) {
     val current = _uiState.value.session
+    affectiveTracker.clearSession("mobile")
+    recentGatewayErrorsCount = 0
     continuousPausedByUser = true
     voice.stopSpeaking()
     voice.stopListening()
@@ -1683,6 +1764,7 @@ class AlphaAppViewModel(
   }
 
   override fun onCleared() {
+    affectiveTracker.clearAllSessions()
     voice.release()
     super.onCleared()
   }

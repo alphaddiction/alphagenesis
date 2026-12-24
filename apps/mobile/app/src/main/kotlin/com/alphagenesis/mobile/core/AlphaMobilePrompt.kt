@@ -6,6 +6,7 @@ object AlphaMobilePrompt {
     planSnapshot: CloudPlanSnapshot?,
     responseStyle: ResponseStyle,
     sharedMemories: List<SharedMemoryItem> = emptyList(),
+    affectiveGuidanceBlock: String? = null,
   ): String {
     val cleanName = username.trim().ifBlank { "usuario" }
     val firstName = cleanName.substringBefore(' ').ifBlank { cleanName }
@@ -43,6 +44,12 @@ object AlphaMobilePrompt {
         sharedMemories.take(12).forEach { mem ->
           appendLine("- [${mem.category}] ${mem.content.take(260)}")
         }
+      }
+
+      if (!affectiveGuidanceBlock.isNullOrBlank()) {
+        appendLine()
+        appendLine("=== CALIBRACIÓN CONVERSACIONAL DE SESIÓN ===")
+        appendLine(affectiveGuidanceBlock.trim())
       }
 
       appendLine()

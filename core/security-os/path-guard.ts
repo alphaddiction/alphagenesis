@@ -9,6 +9,7 @@ export interface ISafePathOptions {
   workspacePath: string;
   authorizedRoots?: string[];
   authorizedReadFiles?: string[];
+  authorizedWriteFiles?: string[];
   operation?: PathOperation;
   allowOutsideAuthorizedRoots?: boolean;
 }
@@ -386,8 +387,15 @@ export function resolveSafeWorkspacePath(options: ISafePathOptions): ISafePathRe
       .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
       .map((f) => normalizeForComparison(resolveCanonicalPath(f)))
   );
+  const normalizedAuthorizedWriteFiles = new Set<string>(
+    (Array.isArray(options.authorizedWriteFiles) ? options.authorizedWriteFiles : [])
+      .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      .map((f) => normalizeForComparison(resolveCanonicalPath(f)))
+  );
   const matchesAuthorizedReadFile =
     operation === 'read' && normalizedAuthorizedFiles.has(normalizeForComparison(canonicalTarget));
+  const matchesAuthorizedWriteFile =
+    operation === 'write' && normalizedAuthorizedWriteFiles.has(normalizeForComparison(canonicalTarget));
 
   // Proteger también contra symlinks que apunten fuera aunque el enlace esté dentro del workspace
   if (fs.existsSync(candidateResolved)) {
@@ -398,7 +406,14 @@ export function resolveSafeWorkspacePath(options: ISafePathOptions): ISafePathRe
         const linkInside = authorizedRoots.some((root) => isWithinDirectory(root, realLink));
         const linkIsAuthorizedReadFile =
           operation === 'read' && normalizedAuthorizedFiles.has(normalizeForComparison(realLink));
-        if (!linkInside && !linkIsAuthorizedReadFile && !options.allowOutsideAuthorizedRoots) {
+        const linkIsAuthorizedWriteFile =
+          operation === 'write' && normalizedAuthorizedWriteFiles.has(normalizeForComparison(realLink));
+        if (
+          !linkInside &&
+          !linkIsAuthorizedReadFile &&
+          !linkIsAuthorizedWriteFile &&
+          !options.allowOutsideAuthorizedRoots
+        ) {
           throw new Error('Acceso denegado: enlace simbólico apunta fuera de las carpetas autorizadas.');
         }
       }
@@ -418,7 +433,8 @@ export function resolveSafeWorkspacePath(options: ISafePathOptions): ISafePathRe
     }
   }
 
-  const withinAuthorizedScope = Boolean(matchedRoot) || matchesAuthorizedReadFile;
+  const withinAuthorizedScope =
+    Boolean(matchedRoot) || matchesAuthorizedReadFile || matchesAuthorizedWriteFile;
   if (!withinAuthorizedScope && !options.allowOutsideAuthorizedRoots) {
     throw new Error(
       `Acceso denegado: la ruta "${cleanTarget}" queda fuera del espacio autorizado (${primaryRoot}).`
@@ -428,7 +444,11 @@ export function resolveSafeWorkspacePath(options: ISafePathOptions): ISafePathRe
   return {
     resolvedPath: candidateResolved,
     canonicalPath: canonicalTarget,
-    matchedRoot: matchedRoot || (matchesAuthorizedReadFile ? path.dirname(canonicalTarget) : primaryRoot),
+    matchedRoot:
+      matchedRoot ||
+      (matchesAuthorizedReadFile || matchesAuthorizedWriteFile
+        ? path.dirname(canonicalTarget)
+        : primaryRoot),
     withinAuthorizedScope,
     exists: fs.existsSync(canonicalTarget)
   };

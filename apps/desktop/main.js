@@ -669,6 +669,10 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   app.isQuitting = true;
+  try {
+    const { discordGatewayBot } = require('../../core/action-os/discord/discord-gateway-bot');
+    discordGatewayBot.stop(false);
+  } catch {}
   terminateAllProcesses();
 });
 
@@ -749,6 +753,21 @@ function sanitizeConfigForRenderer(cfg) {
   delete safe.googleClientSecret;
   delete safe.googleAccessToken;
   delete safe.googleRefreshToken;
+
+  safe.vscodeBridgeEnabled = Boolean(safe.vscodeBridgeEnabled === true);
+  safe.vscodeBridgeUrl = String(safe.vscodeBridgeUrl || '').trim();
+  safe.vscodeBridgeTokenConfigured = Boolean(safe.vscodeBridgeToken && String(safe.vscodeBridgeToken).trim());
+  safe.vscodeBridgeTokenPreview = safe.vscodeBridgeTokenConfigured
+    ? maskSecretPreview(safe.vscodeBridgeToken)
+    : '';
+  delete safe.vscodeBridgeToken;
+
+  safe.discordConfigured = Boolean(safe.discordBotToken && String(safe.discordBotToken).trim());
+  safe.discordEnabled = Boolean(safe.discordConfigured && safe.discordEnabled === true);
+  safe.discordBotUsername = String(safe.discordBotUsername || '').trim();
+  safe.discordBotId = String(safe.discordBotId || '').trim();
+  safe.discordTokenPreview = safe.discordConfigured ? maskSecretPreview(safe.discordBotToken) : '';
+  delete safe.discordBotToken;
 
   delete safe.encryptedSecrets;
   delete safe.vaultVersion;
@@ -877,7 +896,9 @@ ipcMain.handle('save-config', async (event, newConfig) => {
     'notionToken',
     'googleClientSecret',
     'googleAccessToken',
-    'googleRefreshToken'
+    'googleRefreshToken',
+    'vscodeBridgeToken',
+    'discordBotToken'
   ];
   for (const secretKey of protectedSecretKeys) {
     if (isEmptyOrMaskedSecretInput(cleanPatch[secretKey])) {
@@ -893,6 +914,15 @@ ipcMain.handle('save-config', async (event, newConfig) => {
   try {
     const { configManager: coreConfigManager } = require('../../core/genesis-core');
     coreConfigManager.loadInitialConfigs({ user: updated });
+    if (
+      updated?.userConsents?.emotionalAdaptation !== true ||
+      updated?.userConsents?.voiceProsodyAnalysis !== true
+    ) {
+      const { affectiveSessionEngine } = require('../../core/persona-engine');
+      if (updated?.userConsents?.emotionalAdaptation !== true) {
+        affectiveSessionEngine.clearAllSessions();
+      }
+    }
     if (
       cleanPatch.ttsEngine !== undefined ||
       cleanPatch.ttsVoiceId !== undefined ||
@@ -1321,6 +1351,98 @@ function ensureNativeDesktopProviders() {
       }
     });
     agendaReminderService.startWatcher(30000);
+
+    // Renderizador aislado Chromium -> RGBA/PNG para banners decorados y GIFs animados de Discord
+    const { DiscordBannerEngine } = require('../../core/action-os/discord/discord-banner-engine');
+    const activeBannerTempUrls = new Set();
+    let bannerSessionReady = false;
+    DiscordBannerEngine.setFrameRenderer(async (htmlContent, width, height) => {
+      const bannerSession = session.fromPartition('alpha-discord-banner-isolated', { cache: false });
+      if (!bannerSessionReady) {
+        bannerSessionReady = true;
+        bannerSession.webRequest.onBeforeRequest((details, callback) => {
+          const reqUrl = String(details.url || '').split('#')[0].split('?')[0].toLowerCase();
+          if (reqUrl.startsWith('data:') || activeBannerTempUrls.has(reqUrl)) {
+            return callback({ cancel: false });
+          }
+          callback({ cancel: true });
+        });
+      }
+
+      const tmpDir = app.getPath('temp');
+      const tmpHtmlPath = path.join(tmpDir, `alpha-banner-${Date.now()}-${Math.random().toString(36).slice(2)}.html`);
+      const expectedFileUrl = pathToFileURL(tmpHtmlPath).toString().split('#')[0].split('?')[0].toLowerCase();
+      activeBannerTempUrls.add(expectedFileUrl);
+      fs.writeFileSync(tmpHtmlPath, String(htmlContent || ''), 'utf8');
+
+      const win = new BrowserWindow({
+        show: false,
+        frame: false,
+        useContentSize: true,
+        width,
+        height,
+        enableLargerThanScreen: true,
+        webPreferences: {
+          session: bannerSession,
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
+          webSecurity: true,
+          javascript: false
+        }
+      });
+
+      try {
+        win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        win.webContents.on('will-attach-webview', (ev) => ev.preventDefault());
+        await win.loadFile(tmpHtmlPath);
+        await new Promise((r) => setTimeout(r, 35));
+        const captured = await win.webContents.capturePage({ x: 0, y: 0, width, height });
+        const sz = captured.getSize();
+        const exactImg =
+          sz.width !== width || sz.height !== height
+            ? captured.resize({ width, height, quality: 'best' })
+            : captured;
+        const bgra = exactImg.toBitmap();
+        const rgba = new Uint8Array(bgra.length);
+        for (let i = 0; i < bgra.length; i += 4) {
+          rgba[i] = bgra[i + 2];
+          rgba[i + 1] = bgra[i + 1];
+          rgba[i + 2] = bgra[i];
+          rgba[i + 3] = bgra[i + 3];
+        }
+        return {
+          rgba,
+          pngBuffer: exactImg.toPNG()
+        };
+      } finally {
+        activeBannerTempUrls.delete(expectedFileUrl);
+        try {
+          if (!win.isDestroyed()) win.destroy();
+        } catch {}
+        try {
+          fs.unlinkSync(tmpHtmlPath);
+        } catch {}
+      }
+    });
+
+    // Arrancar Bot de Discord en vivo si el propietario lo dejó conectado y habilitado
+    const bootCfg = configManager.getConfig();
+    if (
+      bootCfg.discordEnabled === true &&
+      bootCfg.discordGatewayAutoStart !== false &&
+      bootCfg.discordBotToken &&
+      String(bootCfg.discordBotToken).trim()
+    ) {
+      isPersonalDiscordOwnerAuthorized()
+        .then((authorized) => {
+          if (!authorized) return;
+          const { discordGatewayBot } = require('../../core/action-os/discord/discord-gateway-bot');
+          discordGatewayBot.start(bootCfg.discordBotToken).catch(() => {});
+        })
+        .catch(() => {});
+    }
+
     ensureEmergencyModeBindings();
   } catch (e) {
     console.error('[Main] No se pudieron registrar proveedores nativos de escritorio:', e);
@@ -1358,6 +1480,14 @@ function ensureEmergencyModeBindings() {
       clearMainFolderPermissions();
       clearMainFileReadGrants();
       clearMainCreatedPathGrants();
+      try {
+        const { vscodeBridgeService } = require('../../core/mcp');
+        vscodeBridgeService.disconnect();
+      } catch {}
+      try {
+        const { discordGatewayBot } = require('../../core/action-os/discord/discord-gateway-bot');
+        discordGatewayBot.stop(false);
+      } catch {}
 
       try {
         agendaReminderService.stopWatcher();
@@ -1465,7 +1595,7 @@ ipcMain.handle('action-approval-respond', async (event, { approvalId, decision }
   return false;
 });
 
-ipcMain.on('alpha-core-chat-stream', async (event, { requestId, message, history, workspaceDir }) => {
+ipcMain.on('alpha-core-chat-stream', async (event, { requestId, message, history, workspaceDir, voiceSignals }) => {
   ensureActionApprovalHandler();
   ensureScreenCaptureProvider();
   ensureNativeDesktopProviders();
@@ -1476,6 +1606,7 @@ ipcMain.on('alpha-core-chat-stream', async (event, { requestId, message, history
   let unsubGeneratedMedia = null;
   let unsubCreatedFile = null;
   try {
+    syncUpdatedConfigToCore(configManager.getConfig());
     const effectiveWorkspaceDir = resolveAuthorizedWorkspaceForIpc(
       workspaceDir,
       configManager.getConfig(),
@@ -1534,6 +1665,35 @@ ipcMain.on('alpha-core-chat-stream', async (event, { requestId, message, history
         });
       } catch {}
     });
+    const cfgSnapshot = configManager.getConfig();
+    const allowVoiceProsody =
+      cfgSnapshot?.userConsents?.emotionalAdaptation === true &&
+      cfgSnapshot?.userConsents?.voiceProsodyAnalysis === true;
+    let safeVoiceSignals;
+    if (allowVoiceProsody && voiceSignals && typeof voiceSignals === 'object') {
+      safeVoiceSignals = {
+        ...(Number.isFinite(voiceSignals.speakingRateWordsPerSec)
+          ? { speakingRateWordsPerSec: Number(voiceSignals.speakingRateWordsPerSec) }
+          : {}),
+        ...(Number.isFinite(voiceSignals.pauseRatio) ? { pauseRatio: Number(voiceSignals.pauseRatio) } : {}),
+        ...(Number.isFinite(voiceSignals.rmsEnergyMean) ? { rmsEnergyMean: Number(voiceSignals.rmsEnergyMean) } : {}),
+        ...(Number.isFinite(voiceSignals.rmsEnergyVariance)
+          ? { rmsEnergyVariance: Number(voiceSignals.rmsEnergyVariance) }
+          : {}),
+        ...(Number.isFinite(voiceSignals.pitchMeanHz) ? { pitchMeanHz: Number(voiceSignals.pitchMeanHz) } : {}),
+        ...(Number.isFinite(voiceSignals.pitchVarianceHz)
+          ? { pitchVarianceHz: Number(voiceSignals.pitchVarianceHz) }
+          : {}),
+        ...(Number.isFinite(voiceSignals.utteranceDurationMs)
+          ? { utteranceDurationMs: Number(voiceSignals.utteranceDurationMs) }
+          : {}),
+        ...(Number.isFinite(voiceSignals.estimatedSnrDb)
+          ? { estimatedSnrDb: Number(voiceSignals.estimatedSnrDb) }
+          : {}),
+        speakerQualityOk: voiceSignals.speakerQualityOk !== false
+      };
+    }
+
     await brainOS.executeChatStream(
       requestId,
       message,
@@ -1552,9 +1712,11 @@ ipcMain.on('alpha-core-chat-stream', async (event, { requestId, message, history
           toolStatus: '',
           provider: finalResult.provider,
           model: finalResult.model,
-          latencyMs: finalResult.latencyMs
+          latencyMs: finalResult.latencyMs,
+          ttsRateMultiplier: finalResult.ttsRateMultiplier ?? 1
         });
-      }
+      },
+      safeVoiceSignals ? { voiceSignals: safeVoiceSignals } : undefined
     );
   } catch (err) {
     try {
@@ -1836,13 +1998,29 @@ ipcMain.handle('voice-sanitize-text', async (event, text) => {
   return voiceService.sanitizeTextForSpeech(text);
 });
 
-ipcMain.handle('voice-transcribe-audio', async (event, { audioBuffer, audioBase64, mimeType, language }) => {
-  const consents = configManager.getConfig().userConsents || {};
+ipcMain.handle('voice-transcribe-audio', async (event, { audioBuffer, audioBase64, mimeType, language, isolatePrimarySpeaker }) => {
+  const cfg = configManager.getConfig();
+  const consents = cfg.userConsents || {};
   if (consents.voiceCapture === false) {
     throw new Error('La captura y transcripción de voz está desactivada en Privacidad y Consentimientos.');
   }
   const { voiceService } = require('../../core/voice');
-  return voiceService.transcribeAudio({ audioBuffer, audioBase64, mimeType, language });
+  const isolate =
+    isolatePrimarySpeaker !== undefined
+      ? Boolean(isolatePrimarySpeaker)
+      : cfg.voiceProximityFilterEnabled !== false;
+  return voiceService.transcribeAudio({
+    audioBuffer,
+    audioBase64,
+    mimeType,
+    language,
+    isolatePrimarySpeaker: isolate
+  });
+});
+
+ipcMain.handle('voice-get-speaker-reference', async (event, username) => {
+  const { voiceService } = require('../../core/voice');
+  return voiceService.getOwnerVoiceprint(String(username || ''));
 });
 
 // Handlers IPC para Subsistema STT (Whisper Local + Preferencias de Privacidad)
@@ -2258,6 +2436,332 @@ ipcMain.handle('notion-disconnect', async () => {
   return { ok: true, configured: false, enabled: false };
 });
 
+// Conector real del Marketplace: VS Code Bridge (MCP local)
+ipcMain.handle('vscode-bridge-status', async (event, options) => {
+  try {
+    const { vscodeBridgeService } = require('../../core/mcp');
+    const cfg = configManager.getConfig();
+    const status = await vscodeBridgeService.getStatus({
+      url: options?.url || undefined,
+      token: options?.token || undefined,
+      refresh: Boolean(options?.refresh)
+    });
+    return {
+      ...status,
+      enabled: Boolean(cfg.vscodeBridgeEnabled === true)
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: false,
+      enabled: false,
+      connected: false,
+      extensionInstalled: false,
+      extensionPath: '',
+      url: '',
+      tokenPreview: '',
+      workspaceFolders: [],
+      tools: [],
+      error: err?.message || 'Error comprobando el puente VS Code MCP.'
+    };
+  }
+});
+
+ipcMain.handle('vscode-bridge-install-extension', async () => {
+  try {
+    const { vscodeBridgeService } = require('../../core/mcp');
+    const installRes = vscodeBridgeService.installExtensionFromRepo(rootDir);
+    const status = await vscodeBridgeService.getStatus({ refresh: true });
+    return {
+      ...status,
+      installOk: installRes.ok,
+      installMessage: installRes.message,
+      error: installRes.ok ? status.error : installRes.error
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      installOk: false,
+      error: err?.message || 'No se pudo instalar la extensión puente en VS Code.'
+    };
+  }
+});
+
+ipcMain.handle('vscode-bridge-connect', async (event, payload) => {
+  try {
+    const { vscodeBridgeService, isLoopbackHttpUrl } = require('../../core/mcp');
+    const customUrl = String(payload?.url || '').trim();
+    const customToken = String(payload?.token || '').trim();
+
+    if (customUrl && !isLoopbackHttpUrl(customUrl)) {
+      return {
+        ok: false,
+        connected: false,
+        error: 'Por seguridad, el puente VS Code MCP solo permite direcciones locales (http://127.0.0.1 o localhost).'
+      };
+    }
+
+    const patch = {
+      vscodeBridgeEnabled: true,
+      ...(customUrl ? { vscodeBridgeUrl: customUrl } : {}),
+      ...(customToken && !isEmptyOrMaskedSecretInput(customToken)
+        ? { vscodeBridgeToken: customToken }
+        : {})
+    };
+    const updated = configManager.saveConfig(patch);
+    syncUpdatedConfigToCore(updated);
+
+    const status = await vscodeBridgeService.getStatus({
+      url: customUrl || undefined,
+      token: customToken || undefined,
+      refresh: true
+    });
+    return {
+      ...status,
+      enabled: true,
+      ok: Boolean(status.connected)
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      connected: false,
+      error: err?.message || 'No se pudo conectar con el puente MCP de VS Code.'
+    };
+  }
+});
+
+// Conector personal privado del propietario: Discord Bot API v10
+async function isPersonalDiscordOwnerAuthorized(workspaceDirOverride) {
+  try {
+    const { CreatorAuthority } = require('../../core/action-os/creator/creator-authority');
+    const cfg = configManager.getConfig();
+    const effectiveWs = resolveAuthorizedWorkspaceForIpc(
+      workspaceDirOverride || '',
+      cfg,
+      configManager.getDefaultWorkspaceDir()
+    );
+    const status = await CreatorAuthority.getStatus(effectiveWs, { verifyRemote: false });
+    if (status?.isCreator || status?.adminVerified || Boolean(cfg.cloudAdminSecret && String(cfg.cloudAdminSecret).trim())) {
+      return true;
+    }
+    if (cfg.cloudGatewayToken && cfg.cloudGatewayUrl) {
+      const planRes = await checkGatewayStatusForCredentials(cfg.cloudGatewayUrl, cfg.cloudGatewayToken);
+      if (
+        planRes?.ok &&
+        planRes?.valid &&
+        (planRes.role === 'admin' || planRes.planId === 'owner' || planRes.unlimited)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+ipcMain.handle('discord-status', async (event, options) => {
+  const authorized = await isPersonalDiscordOwnerAuthorized(options?.workspaceDir);
+  if (!authorized) {
+    return {
+      ok: false,
+      authorized: false,
+      configured: false,
+      enabled: false,
+      guilds: [],
+      guildsCount: 0,
+      error: 'Conector disponible únicamente para la edición personal del propietario.'
+    };
+  }
+
+  const cfg = configManager.getConfig();
+  const configured = Boolean(cfg.discordBotToken && String(cfg.discordBotToken).trim());
+  const enabled = Boolean(configured && cfg.discordEnabled === true);
+  const { discordGatewayBot } = require('../../core/action-os/discord/discord-gateway-bot');
+  const { discordGuildStore } = require('../../core/action-os/discord/discord-guild-store');
+  const baseStatus = {
+    authorized: true,
+    configured,
+    enabled,
+    botId: cfg.discordBotId || '',
+    botUsername: cfg.discordBotUsername || '',
+    inviteUrl: cfg.discordBotId
+      ? `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(String(cfg.discordBotId))}&permissions=8&scope=${encodeURIComponent('bot applications.commands')}`
+      : '',
+    tokenPreview: configured ? maskSecretPreview(cfg.discordBotToken) : '',
+    guilds: [],
+    guildsCount: 0,
+    gateway: discordGatewayBot.getStatus(),
+    guildConfigs: discordGuildStore.listAllGuildConfigs()
+  };
+
+  if (!configured || !options?.refresh) {
+    return { ok: true, ...baseStatus };
+  }
+
+  try {
+    const { DiscordExecutor } = require('../../core/action-os/executors/discord-executor');
+    const check = await DiscordExecutor.testConnection(cfg.discordBotToken);
+    if (check.ok) {
+      const updated = configManager.saveConfig({
+        discordBotId: check.botId || baseStatus.botId,
+        discordBotUsername: check.botUsername || baseStatus.botUsername
+      });
+      syncUpdatedConfigToCore(updated);
+    }
+    return {
+      ...baseStatus,
+      ...check,
+      authorized: true,
+      enabled,
+      botId: check.botId || baseStatus.botId,
+      botUsername: check.botUsername || baseStatus.botUsername,
+      inviteUrl: check.inviteUrl || baseStatus.inviteUrl,
+      guilds: check.guilds || [],
+      guildsCount: typeof check.guildsCount === 'number' ? check.guildsCount : (check.guilds || []).length,
+      gateway: discordGatewayBot.getStatus(),
+      guildConfigs: discordGuildStore.listAllGuildConfigs()
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      ...baseStatus,
+      error: err?.message || 'Error comprobando el bot de Discord.'
+    };
+  }
+});
+
+ipcMain.handle('discord-connect', async (event, payload) => {
+  const authorized = await isPersonalDiscordOwnerAuthorized(payload?.workspaceDir);
+  if (!authorized) {
+    return {
+      ok: false,
+      authorized: false,
+      configured: false,
+      enabled: false,
+      error: 'Función privada no autorizada en esta instalación.'
+    };
+  }
+
+  const cfg = configManager.getConfig();
+  const inputToken = String(payload?.token || '').trim();
+  const effectiveToken =
+    inputToken && !isEmptyOrMaskedSecretInput(inputToken)
+      ? inputToken.replace(/^Bot\s+/i, '').trim()
+      : String(cfg.discordBotToken || '').replace(/^Bot\s+/i, '').trim();
+
+  if (!effectiveToken) {
+    return { ok: false, authorized: true, error: 'Introduce tu Bot Token de Discord.' };
+  }
+
+  try {
+    const { DiscordExecutor } = require('../../core/action-os/executors/discord-executor');
+    const check = await DiscordExecutor.testConnection(effectiveToken);
+    if (!check.ok) {
+      return { ...check, authorized: true };
+    }
+
+    const updated = configManager.saveConfig({
+      discordBotToken: effectiveToken,
+      discordEnabled: true,
+      discordGatewayAutoStart: true,
+      discordBotId: check.botId || '',
+      discordBotUsername: check.botUsername || 'Alpha Discord Bot'
+    });
+    syncUpdatedConfigToCore(updated);
+
+    const { discordGatewayBot } = require('../../core/action-os/discord/discord-gateway-bot');
+    const gatewayStatus = await discordGatewayBot.start(effectiveToken);
+
+    return {
+      ok: true,
+      authorized: true,
+      configured: true,
+      enabled: true,
+      botId: updated.discordBotId,
+      botUsername: updated.discordBotUsername,
+      inviteUrl: check.inviteUrl || '',
+      tokenPreview: maskSecretPreview(effectiveToken),
+      guilds: check.guilds || [],
+      guildsCount: check.guildsCount || 0,
+      gateway: gatewayStatus
+    };
+  } catch (err) {
+    return { ok: false, authorized: true, error: err?.message || 'No se pudo conectar el Bot de Discord.' };
+  }
+});
+
+ipcMain.handle('discord-disconnect', async () => {
+  const authorized = await isPersonalDiscordOwnerAuthorized();
+  if (!authorized) {
+    return { ok: false, authorized: false, configured: false, enabled: false };
+  }
+  const { discordGatewayBot } = require('../../core/action-os/discord/discord-gateway-bot');
+  discordGatewayBot.stop(true);
+  const updated = configManager.saveConfig({
+    discordBotToken: '',
+    discordEnabled: false,
+    discordGatewayAutoStart: false,
+    discordBotId: '',
+    discordBotUsername: ''
+  });
+  syncUpdatedConfigToCore(updated);
+  return {
+    ok: true,
+    authorized: true,
+    configured: false,
+    enabled: false,
+    guilds: [],
+    guildsCount: 0,
+    gateway: discordGatewayBot.getStatus()
+  };
+});
+
+ipcMain.handle('discord-gateway-start', async () => {
+  const authorized = await isPersonalDiscordOwnerAuthorized();
+  if (!authorized) {
+    return { ok: false, authorized: false, error: 'No autorizado.' };
+  }
+  const cfg = configManager.getConfig();
+  if (!cfg.discordBotToken) {
+    return { ok: false, authorized: true, error: 'Configura primero tu Bot Token de Discord.' };
+  }
+  const updated = configManager.saveConfig({ discordEnabled: true, discordGatewayAutoStart: true });
+  syncUpdatedConfigToCore(updated);
+  const { discordGatewayBot } = require('../../core/action-os/discord/discord-gateway-bot');
+  const gateway = await discordGatewayBot.start(cfg.discordBotToken);
+  return { ok: gateway.state !== 'error', authorized: true, gateway };
+});
+
+ipcMain.handle('discord-gateway-stop', async () => {
+  const authorized = await isPersonalDiscordOwnerAuthorized();
+  if (!authorized) {
+    return { ok: false, authorized: false };
+  }
+  const updated = configManager.saveConfig({ discordGatewayAutoStart: false });
+  syncUpdatedConfigToCore(updated);
+  const { discordGatewayBot } = require('../../core/action-os/discord/discord-gateway-bot');
+  const gateway = discordGatewayBot.stop(true);
+  return { ok: true, authorized: true, gateway };
+});
+
+ipcMain.handle('vscode-bridge-disconnect', async (event, options) => {
+  const { vscodeBridgeService } = require('../../core/mcp');
+  vscodeBridgeService.disconnect();
+  const clearCustom = Boolean(options?.clearCustom);
+  const updated = configManager.saveConfig({
+    vscodeBridgeEnabled: false,
+    ...(clearCustom ? { vscodeBridgeUrl: '', vscodeBridgeToken: '' } : {})
+  });
+  syncUpdatedConfigToCore(updated);
+  const status = await vscodeBridgeService.getStatus({ refresh: false });
+  return {
+    ...status,
+    ok: true,
+    enabled: false
+  };
+});
+
 // Conectores reales del Marketplace: Google Calendar & Gmail (OAuth 2.0 + Agenda Watcher)
 ipcMain.handle('google-status', async (event, options) => {
   const cfg = configManager.getConfig();
@@ -2476,6 +2980,10 @@ ipcMain.handle('user-model-get', async () => {
 
 ipcMain.handle('user-model-reset', async () => {
   const { userModelManager } = require('../../core/genesis-core');
+  try {
+    const { affectiveSessionEngine } = require('../../core/persona-engine');
+    affectiveSessionEngine.clearAllSessions();
+  } catch {}
   return userModelManager.resetProfile(await resolveActiveUserId());
 });
 
@@ -2593,6 +3101,10 @@ ipcMain.handle('memory-delete', async (event, id) => {
 });
 
 ipcMain.handle('memory-clear-all', async (event, options) => {
+  try {
+    const { affectiveSessionEngine } = require('../../core/persona-engine');
+    affectiveSessionEngine.clearAllSessions();
+  } catch {}
   const { memoryOS } = require('../../core/memory-os');
   const all = await collectMemoriesForWorkspace({ workspaceId: options?.workspaceId });
   let deletedCount = 0;

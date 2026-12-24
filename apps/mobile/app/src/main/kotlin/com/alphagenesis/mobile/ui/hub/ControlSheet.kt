@@ -263,6 +263,38 @@ fun ControlSheet(
           }
         }
 
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "Pausa para pensar antes de enviar",
+            color = TextPrimary,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            StylePillButton(
+              label = "1.8s Rápida",
+              selected = session.voicePrefs.pauseToleranceMs < 2400L,
+              onClick = { onUpdateVoicePrefs { it.copy(pauseToleranceMs = 1800L) } },
+              modifier = Modifier.weight(1f),
+            )
+            StylePillButton(
+              label = "3.3s Natural",
+              selected = session.voicePrefs.pauseToleranceMs in 2400L..3900L,
+              onClick = { onUpdateVoicePrefs { it.copy(pauseToleranceMs = 3300L) } },
+              modifier = Modifier.weight(1f),
+            )
+            StylePillButton(
+              label = "4.5s Larga",
+              selected = session.voicePrefs.pauseToleranceMs > 3900L,
+              onClick = { onUpdateVoicePrefs { it.copy(pauseToleranceMs = 4500L) } },
+              modifier = Modifier.weight(1f),
+            )
+          }
+        }
+
         if (plan?.supportsCloudHdTts() == true) {
           SheetToggleRow(
             title = "Voz HD Alpha en la Nube (Gemini)",
@@ -395,6 +427,35 @@ fun ControlSheet(
           checked = session.voicePrefs.sharedMemorySyncEnabled,
           onCheckedChange = { checked ->
             onUpdateVoicePrefs { it.copy(sharedMemorySyncEnabled = checked) }
+          },
+        )
+        SheetToggleRow(
+          title = "Filtro contra voces de fondo",
+          subtitle = "Ignora murmullos lejanos de terceras personas priorizando tu voz cercana",
+          checked = session.voicePrefs.filterBackgroundVoices,
+          onCheckedChange = { checked ->
+            onUpdateVoicePrefs { it.copy(filterBackgroundVoices = checked) }
+          },
+        )
+        SheetToggleRow(
+          title = "Adaptación emocional discreta (en sesión)",
+          subtitle = "Ajusta tono, extensión y ritmo según tu texto actual (desactivado por defecto). Sin diagnósticos ni etiquetas guardadas",
+          checked = session.voicePrefs.emotionalAdaptationEnabled,
+          onCheckedChange = { checked ->
+            onUpdateVoicePrefs { it.copy(emotionalAdaptationEnabled = checked) }
+          },
+        )
+        SheetToggleRow(
+          title = "Análisis vocal de ritmo y pausas (Fase 2)",
+          subtitle =
+            if (session.voicePrefs.emotionalAdaptationEnabled)
+              "Opcional y en RAM: detecta cambios respecto a tu propia cadencia de voz sin guardar etiquetas (desactivado por defecto)"
+            else "Activa primero la adaptación emocional para habilitar la prosodia vocal",
+          checked = session.voicePrefs.emotionalAdaptationEnabled && session.voicePrefs.voiceProsodyAnalysisEnabled,
+          onCheckedChange = { checked ->
+            if (session.voicePrefs.emotionalAdaptationEnabled) {
+              onUpdateVoicePrefs { it.copy(voiceProsodyAnalysisEnabled = checked) }
+            }
           },
         )
         if (session.voicePrefs.sharedMemorySyncEnabled) {

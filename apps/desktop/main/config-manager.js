@@ -60,6 +60,8 @@ class ConfigManager {
       wakeWord: 'oye alpha',
       stopWord: 'para alpha',
       wakeWordEnabled: true,
+      voicePauseDelayMs: 3300,
+      voiceProximityFilterEnabled: true,
       theme: 'dark',
       developerMode: true,
       soundEnabled: true,
@@ -79,6 +81,14 @@ class ConfigManager {
       googleRefreshToken: '',
       googleAccessExpiresAt: 0,
       googleUserEmail: '',
+      vscodeBridgeEnabled: false,
+      vscodeBridgeUrl: '',
+      vscodeBridgeToken: '',
+      discordEnabled: false,
+      discordGatewayAutoStart: true,
+      discordBotToken: '',
+      discordBotUsername: '',
+      discordBotId: '',
       profileAvatarDataUrl: '',
       userConsents: {
         voiceCapture: true,
@@ -89,6 +99,9 @@ class ConfigManager {
         cloudFallback: true,
         persistentMemory: true,
         adaptiveUserModel: true,
+        emotionalAdaptation: false,
+        voiceProsodyAnalysis: false,
+        voiceSpeakerVerification: false,
         screenCapture: true,
         errorTelemetry: true
       }
@@ -139,6 +152,9 @@ class ConfigManager {
       cloudFallback: true,
       persistentMemory: true,
       adaptiveUserModel: true,
+      emotionalAdaptation: false,
+      voiceProsodyAnalysis: false,
+      voiceSpeakerVerification: false,
       screenCapture: true,
       errorTelemetry: true,
       ...(currentConsents && typeof currentConsents === 'object' ? currentConsents : {})
@@ -147,6 +163,9 @@ class ConfigManager {
       ...base,
       ...(patchConsents && typeof patchConsents === 'object' ? patchConsents : {})
     };
+    next.emotionalAdaptation = next.emotionalAdaptation === true;
+    next.voiceProsodyAnalysis = next.voiceProsodyAnalysis === true;
+    next.voiceSpeakerVerification = next.voiceSpeakerVerification === true;
 
     const patch = patchConsents && typeof patchConsents === 'object' ? patchConsents : {};
     if (patch.audioCloudTransmission !== undefined && patch.cloudFallback === undefined) {
@@ -330,6 +349,16 @@ class ConfigManager {
         merged.homeWorkspaceAuthorized = false;
       }
       this.homeWorkspaceWasRestricted = false;
+    }
+
+    if (incoming.voicePauseDelayMs !== undefined) {
+      const parsedDelay = Number(incoming.voicePauseDelayMs);
+      merged.voicePauseDelayMs = Number.isFinite(parsedDelay)
+        ? Math.min(6000, Math.max(1500, Math.round(parsedDelay)))
+        : 3300;
+    }
+    if (incoming.voiceProximityFilterEnabled !== undefined) {
+      merged.voiceProximityFilterEnabled = incoming.voiceProximityFilterEnabled !== false;
     }
 
     this.config = merged;

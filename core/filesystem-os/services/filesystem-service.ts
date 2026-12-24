@@ -83,10 +83,17 @@ export class FilesystemService implements IFileService {
   public async writeFile(
     filePath: string,
     content: string,
-    extraAuthorizedRoots?: string[]
+    extraAuthorizedRoots?: string[],
+    authorizedWriteFiles?: string[]
   ): Promise<void> {
     const start = Date.now();
-    const resolved = await this.sanitizePath(filePath, 'write', undefined, extraAuthorizedRoots);
+    const resolved = await this.sanitizePath(
+      filePath,
+      'write',
+      undefined,
+      extraAuthorizedRoots,
+      authorizedWriteFiles
+    );
     this.logInfo(`Escritura de archivo: "${resolved}"`);
     try {
       await this.provider.writeFile(resolved, content);
@@ -203,7 +210,8 @@ export class FilesystemService implements IFileService {
     filePath: string,
     operation: PathOperation = 'read',
     authorizedReadFiles?: string[],
-    extraAuthorizedRoots?: string[]
+    extraAuthorizedRoots?: string[],
+    authorizedWriteFiles?: string[]
   ): Promise<string> {
     if (!this.activeWorkspaceRoot) {
       try {
@@ -241,6 +249,7 @@ export class FilesystemService implements IFileService {
       workspacePath: this.activeWorkspaceRoot!,
       authorizedRoots: combinedRoots.length > 0 ? combinedRoots : undefined,
       authorizedReadFiles,
+      authorizedWriteFiles,
       operation
     });
 

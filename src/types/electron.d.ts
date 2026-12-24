@@ -1,4 +1,6 @@
 import type { ISpeechPreferences } from '../../shared/utils/speech-sanitizer';
+import type { IVoiceProsodySignals } from '../../core/persona-engine/affective-cues';
+import type { IVoiceprintProfile } from '../../core/voice/acoustic-analyzer';
 
 export interface AlphaConfig {
   shortcut: string;
@@ -6,6 +8,8 @@ export interface AlphaConfig {
   wakeWord?: string;
   stopWord?: string;
   wakeWordEnabled?: boolean;
+  voicePauseDelayMs?: number;
+  voiceProximityFilterEnabled?: boolean;
   minimizeToTray?: boolean;
   backgroundListening?: boolean;
   autoStart: boolean;
@@ -52,6 +56,16 @@ export interface AlphaConfig {
   googleConfigured?: boolean;
   googleEnabled?: boolean;
   googleUserEmail?: string;
+  vscodeBridgeEnabled?: boolean;
+  vscodeBridgeUrl?: string;
+  vscodeBridgeToken?: string;
+  vscodeBridgeTokenConfigured?: boolean;
+  vscodeBridgeTokenPreview?: string;
+  discordEnabled?: boolean;
+  discordConfigured?: boolean;
+  discordBotUsername?: string;
+  discordBotId?: string;
+  discordTokenPreview?: string;
   updateFeedUrl?: string;
   localAiEndpoint?: string;
   localModelName?: string;
@@ -70,6 +84,9 @@ export interface AlphaConfig {
     audioSampleStorage?: boolean;
     persistentMemory?: boolean;
     adaptiveUserModel?: boolean;
+    emotionalAdaptation?: boolean;
+    voiceProsodyAnalysis?: boolean;
+    voiceSpeakerVerification?: boolean;
     cloudFallback?: boolean;
     screenCapture?: boolean;
     errorTelemetry?: boolean;
@@ -150,6 +167,60 @@ export interface ICreatedFileAttachment {
   folderPath: string;
 }
 
+export interface IDiscordGuildSummary {
+  id: string;
+  name: string;
+  owner: boolean;
+}
+
+export interface IDiscordGatewayUiStatus {
+  state: 'offline' | 'connecting' | 'online' | 'error';
+  botId: string;
+  botUsername: string;
+  intentsError: boolean;
+  lastError: string;
+  connectedGuildsCount: number;
+  connectedGuilds: Array<{ id: string; name: string; memberCount: number }>;
+  lastEventAt: string;
+  pingMs: number | null;
+}
+
+export interface IDiscordUiStatus {
+  ok: boolean;
+  authorized?: boolean;
+  configured: boolean;
+  enabled: boolean;
+  botId?: string;
+  botUsername?: string;
+  inviteUrl?: string;
+  tokenPreview?: string;
+  guildsCount?: number;
+  guilds?: IDiscordGuildSummary[];
+  gateway?: IDiscordGatewayUiStatus;
+  error?: string;
+}
+
+export interface IVscodeBridgeUiStatus {
+  ok: boolean;
+  configured: boolean;
+  enabled: boolean;
+  connected: boolean;
+  extensionInstalled: boolean;
+  extensionPath: string;
+  url: string;
+  tokenPreview: string;
+  pid?: number;
+  workspaceFolders: string[];
+  activeFile?: string;
+  activeLanguage?: string;
+  cursorLine?: number;
+  cursorColumn?: number;
+  isDirty?: boolean;
+  diagnosticsCount?: number;
+  tools: string[];
+  error?: string;
+}
+
 export interface AlphaAPI {
   getSystemStatus(): Promise<{
     cpuUsagePercent: number;
@@ -186,7 +257,8 @@ export interface AlphaAPI {
     requestId: string,
     message: string,
     history: Array<{ role: 'user' | 'assistant'; content: string; timestamp?: string }>,
-    workspaceDir: string
+    workspaceDir: string,
+    voiceSignals?: IVoiceProsodySignals
   ): void;
   getOrchestratorHistory(): Promise<Array<{
     timestamp: string;
@@ -273,6 +345,7 @@ export interface AlphaAPI {
     audioBase64?: string;
     mimeType: string;
     language?: string;
+    isolatePrimarySpeaker?: boolean;
   }): Promise<{
     transcript: string;
     confidence: number;
@@ -312,6 +385,7 @@ export interface AlphaAPI {
     profile: any | null;
     shouldPromptSample: boolean;
   }>;
+  voiceGetSpeakerReference(username: string): Promise<IVoiceprintProfile | null>;
   voiceProfilesList(): Promise<any[]>;
   voiceSampleRegister(payload: {
     username: string;
@@ -539,6 +613,15 @@ export interface AlphaAPI {
     error?: string;
   }>;
   notionDisconnect(): Promise<{ ok: boolean; configured: boolean; enabled: boolean }>;
+  vscodeBridgeStatus(options?: { url?: string; token?: string; refresh?: boolean }): Promise<IVscodeBridgeUiStatus>;
+  vscodeBridgeInstallExtension(): Promise<IVscodeBridgeUiStatus & { installOk?: boolean; installMessage?: string }>;
+  vscodeBridgeConnect(payload?: { url?: string; token?: string }): Promise<IVscodeBridgeUiStatus>;
+  vscodeBridgeDisconnect(options?: { clearCustom?: boolean }): Promise<IVscodeBridgeUiStatus>;
+  discordStatus(options?: { refresh?: boolean; workspaceDir?: string }): Promise<IDiscordUiStatus>;
+  discordConnect(token: string): Promise<IDiscordUiStatus>;
+  discordDisconnect(): Promise<IDiscordUiStatus>;
+  discordGatewayStart(): Promise<{ ok: boolean; authorized?: boolean; gateway?: IDiscordGatewayUiStatus; error?: string }>;
+  discordGatewayStop(): Promise<{ ok: boolean; authorized?: boolean; gateway?: IDiscordGatewayUiStatus; error?: string }>;
   googleStatus(options?: { refresh?: boolean; checkGateway?: boolean }): Promise<{
     ok: boolean;
     gatewayOAuthReady?: boolean;

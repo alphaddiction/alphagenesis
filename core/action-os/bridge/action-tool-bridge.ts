@@ -13,17 +13,22 @@ import { ScreenCaptureExecutor } from '../executors/screen-capture-executor';
 import { PdfDesignInspector } from '../executors/pdf-clone-analyzer';
 import { NotionExecutor } from '../executors/notion-executor';
 import { GoogleOAuthService } from '../executors/google-oauth-service';
+import { DiscordExecutor } from '../executors/discord-executor';
+import { discordGuildStore } from '../discord/discord-guild-store';
+import { CreatorAuthority } from '../creator/creator-authority';
 import { desktopTimerService } from '../timers/desktop-timer-service';
 import { agendaReminderService } from '../timers/agenda-reminder-service';
 import { diagnosticsCollector } from '../../diagnostics';
 import {
   capabilityPolicyEngine,
+  frameExternalUntrustedData,
   isUntrustedExternalTool,
   turnTaintRegistry
 } from '../../security-os/policy-engine';
 import { resolveSafeWorkspacePath } from '../../security-os/path-guard';
 import { findUserDocumentsSafe } from '../../security-os/document-finder';
 import { emergencyModeManager } from '../../security-os/emergency-mode';
+import { vscodeBridgeService } from '../../mcp';
 import { IMAGE_GENERATION_ENABLED } from '../../../shared/plans-config';
 
 export type ToolApprovalDecision = 'allow_once' | 'allow_session' | 'deny';
@@ -124,7 +129,9 @@ export class ActionToolBridge {
     canIssueCloudTokens?: boolean;
     notionEnabled?: boolean;
     googleEnabled?: boolean;
+    vscodeBridgeEnabled?: boolean;
     imageGenerationEnabled?: boolean;
+    discordEnabled?: boolean;
   }): IToolDeclaration[] {
     const baseTools: IToolDeclaration[] = [
       {
@@ -1319,6 +1326,117 @@ export class ActionToolBridge {
       );
     }
 
+    const isVscodeEnabled =
+      options?.vscodeBridgeEnabled !== undefined
+        ? Boolean(options.vscodeBridgeEnabled)
+        : vscodeBridgeService.isBridgeEnabled();
+
+    if (isVscodeEnabled) {
+      baseTools.push(
+        {
+          name: 'vscode_get_active_context',
+          description:
+            'Consulta en tiempo real qué archivo tiene abierto el usuario en VS Code, posición del cursor, texto seleccionado, pestañas abiertas y fragmento visible alrededor del cursor.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              includeSnippet: {
+                type: 'BOOLEAN',
+                description: 'Incluir líneas numeradas alrededor del cursor (por defecto true).'
+              }
+            }
+          }
+        },
+        {
+          name: 'vscode_list_open_tabs',
+          description: 'Lista todas las pestañas abiertas en VS Code y cuáles tienen cambios sin guardar.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {}
+          }
+        },
+        {
+          name: 'vscode_get_diagnostics',
+          description:
+            'Lee errores y advertencias del panel Problems de VS Code (TypeScript, ESLint, C#, Python, etc.).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              filePath: { type: 'STRING', description: 'Opcional: ruta del archivo concreto a inspeccionar.' },
+              severity: { type: 'STRING', description: '"error", "warning" o "all" (por defecto "all").' },
+              maxItems: { type: 'NUMBER', description: 'Máximo de diagnósticos a devolver (por defecto 40).' }
+            }
+          }
+        },
+        {
+          name: 'vscode_read_editor_buffer',
+          description:
+            'Lee el contenido completo o por rango de líneas de un archivo dentro del editor VS Code (incluyendo cambios no guardados en disco).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              filePath: {
+                type: 'STRING',
+                description: 'Ruta del archivo (relativa o absoluta dentro del workspace). Si se omite, lee el archivo activo.'
+              },
+              startLine: { type: 'NUMBER', description: 'Línea inicial 1-based (opcional).' },
+              endLine: { type: 'NUMBER', description: 'Línea final 1-based (opcional).' }
+            }
+          }
+        },
+        {
+          name: 'vscode_edit_code',
+          description:
+            'Edita código DIRECTAMENTE EN VIVO sobre el archivo abierto en pantalla en VS Code usando parches quirúrgicos WorkspaceEdit (resalta las líneas cambiadas en VS Code, conserva Ctrl+Z y devuelve los diagnósticos). NUNCA uses filesystem_write ni crees archivos duplicados cuando edites código existente en VS Code.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              filePath: {
+                type: 'STRING',
+                description:
+                  'Ruta del archivo del workspace de VS Code. Si se omite, edita directamente el archivo que el usuario tiene activo en pantalla.'
+              },
+              edits: {
+                type: 'ARRAY',
+                description:
+                  'Parches quirúrgicos [{ oldText, newText }] o [{ startLine, endLine, newText }] para reemplazar solo las líneas afectadas.',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    oldText: { type: 'STRING', description: 'Fragmento exacto único a sustituir.' },
+                    newText: { type: 'STRING', description: 'Nuevo código que reemplaza al bloque.' },
+                    startLine: { type: 'NUMBER', description: 'Alternativa: línea inicial 1-based.' },
+                    endLine: { type: 'NUMBER', description: 'Alternativa: línea final 1-based.' }
+                  }
+                }
+              },
+              newContent: {
+                type: 'STRING',
+                description: 'Contenido completo solo cuando createIfMissing=true o replaceWholeFile=true.'
+              },
+              replaceWholeFile: {
+                type: 'BOOLEAN',
+                description: 'Poner en true únicamente si necesitas reemplazar todo el archivo completo.'
+              },
+              createIfMissing: {
+                type: 'BOOLEAN',
+                description: 'Permite crear un archivo nuevo si no existe en el workspace de VS Code.'
+              },
+              saveAfterEdit: {
+                type: 'BOOLEAN',
+                description:
+                  'Guardar en disco tras editar en vivo (por defecto true; pasa false si el usuario pide ver el cambio en vivo sin guardar aún en disco).'
+              },
+              previewOnly: {
+                type: 'BOOLEAN',
+                description: 'Si es true, abre una vista Diff comparativa en VS Code sin modificar todavía el archivo.'
+              }
+            }
+          }
+        }
+      );
+    }
+
     if (options?.canPublishGithub) {
       baseTools.push(
         {
@@ -1353,6 +1471,390 @@ export class ActionToolBridge {
               }
             },
             required: ['commitMessage']
+          }
+        }
+      );
+    }
+
+    const isDiscordPersonalEnabled =
+      options?.discordEnabled !== undefined
+        ? Boolean(options.discordEnabled)
+        : Boolean(DiscordExecutor.isConfiguredAndEnabled() && !CreatorAuthority.isRunningPackaged());
+
+    if (isDiscordPersonalEnabled) {
+      baseTools.push(
+        {
+          name: 'discord_list_guilds',
+          description:
+            '[PERSONAL PROPIETARIO] Lista los servidores de Discord en los que está presente tu Bot (con sus guildId y nombres). Úsalo siempre primero si el usuario no indicó el ID del servidor.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {}
+          }
+        },
+        {
+          name: 'discord_inspect_server',
+          description:
+            '[PERSONAL PROPIETARIO] Inspecciona la estructura actual de un servidor de Discord (roles, categorías y canales existentes).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              guildId: {
+                type: 'STRING',
+                description: 'ID Snowflake del servidor de Discord a inspeccionar.'
+              }
+            },
+            required: ['guildId']
+          }
+        },
+        {
+          name: 'discord_read_messages',
+          description:
+            '[PERSONAL PROPIETARIO] Lee los mensajes recientes de un canal concreto de Discord.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              channelId: { type: 'STRING', description: 'ID Snowflake del canal de Discord.' },
+              limit: { type: 'NUMBER', description: 'Cantidad máxima de mensajes (1 a 50, defecto 15).' }
+            },
+            required: ['channelId']
+          }
+        },
+        {
+          name: 'discord_build_server_blueprint',
+          description:
+            '[PERSONAL PROPIETARIO] Construye o estructura automáticamente un servidor profesional completo en Discord en una sola operación: roles con colores y permisos, categorías con visibilidad privada/pública/solo lectura, canales de texto/voz/anuncios/foro y mensajes o embeds de bienvenida fijados.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              guildId: {
+                type: 'STRING',
+                description: 'ID Snowflake del servidor vacío de destino donde está invitado tu Bot.'
+              },
+              serverName: {
+                type: 'STRING',
+                description: 'Opcional: nuevo nombre profesional del servidor.'
+              },
+              description: {
+                type: 'STRING',
+                description: 'Opcional: descripción breve del servidor.'
+              },
+              cleanExistingChannels: {
+                type: 'BOOLEAN',
+                description:
+                  'Opcional (defecto false): true únicamente si el usuario pidió borrar canales vacíos iniciales (#general) antes de crear la nueva estructura.'
+              },
+              roles: {
+                type: 'ARRAY',
+                description: 'Lista ordenada de roles a crear o reutilizar.',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    name: { type: 'STRING', description: 'Nombre del rol (ej: "Admin", "Moderador", "Miembro", "VIP").' },
+                    color: { type: 'STRING', description: 'Color HEX (#7C3AED) o nombre (gold, blue, emerald, purple, red).' },
+                    hoist: { type: 'BOOLEAN', description: 'Mostrar separado en la barra lateral de miembros.' },
+                    mentionable: { type: 'BOOLEAN', description: 'Permitir mencionarlo con @.' },
+                    permissions: {
+                      type: 'STRING',
+                      description: 'Preset ("admin", "moderator", "member", "readonly") o flags Discord.'
+                    }
+                  },
+                  required: ['name']
+                }
+              },
+              categories: {
+                type: 'ARRAY',
+                description: 'Categorías y sus canales hijos.',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    name: { type: 'STRING', description: 'Nombre de la categoría (ej: "📢 INFORMACIÓN", "💬 COMUNIDAD", "🛡️ STAFF").' },
+                    visibility: {
+                      type: 'STRING',
+                      description: '"public", "read_only", "private_roles" o "staff_only".'
+                    },
+                    allowedRoles: {
+                      type: 'ARRAY',
+                      description: 'Nombres de roles con acceso si visibility="private_roles".',
+                      items: { type: 'STRING' }
+                    },
+                    channels: {
+                      type: 'ARRAY',
+                      items: {
+                        type: 'OBJECT',
+                        properties: {
+                          name: { type: 'STRING', description: 'Nombre del canal.' },
+                          type: {
+                            type: 'STRING',
+                            description: '"text", "voice", "announcement" o "forum".'
+                          },
+                          topic: { type: 'STRING', description: 'Descripción o cabecera del canal.' },
+                          slowmodeSeconds: { type: 'NUMBER', description: 'Modo lento en segundos (0..21600).' },
+                          userLimit: { type: 'NUMBER', description: 'Límite de usuarios en canales de voz.' },
+                          visibility: {
+                            type: 'STRING',
+                            description: 'Sobrescribe visibilidad de la categoría ("public", "read_only", "private_roles", "staff_only").'
+                          },
+                          allowedRoles: {
+                            type: 'ARRAY',
+                            items: { type: 'STRING' }
+                          },
+                          initialMessage: {
+                            type: 'OBJECT',
+                            description: 'Mensaje o embed profesional inicial a publicar en el canal.',
+                            properties: {
+                              content: { type: 'STRING' },
+                              pin: { type: 'BOOLEAN', description: 'Fijar el mensaje automáticamente en el canal.' },
+                              embeds: {
+                                type: 'ARRAY',
+                                items: {
+                                  type: 'OBJECT',
+                                  properties: {
+                                    title: { type: 'STRING' },
+                                    description: { type: 'STRING' },
+                                    color: { type: 'STRING' },
+                                    footer: { type: 'STRING' },
+                                    fields: {
+                                      type: 'ARRAY',
+                                      items: {
+                                        type: 'OBJECT',
+                                        properties: {
+                                          name: { type: 'STRING' },
+                                          value: { type: 'STRING' },
+                                          inline: { type: 'BOOLEAN' }
+                                        },
+                                        required: ['name', 'value']
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        required: ['name']
+                      }
+                    }
+                  },
+                  required: ['name', 'channels']
+                }
+              }
+            },
+            required: ['guildId', 'categories']
+          }
+        },
+        {
+          name: 'discord_create_role',
+          description: '[PERSONAL PROPIETARIO] Crea un rol suelto adicional en un servidor Discord.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              guildId: { type: 'STRING' },
+              name: { type: 'STRING' },
+              color: { type: 'STRING' },
+              hoist: { type: 'BOOLEAN' },
+              mentionable: { type: 'BOOLEAN' },
+              permissions: { type: 'STRING' }
+            },
+            required: ['guildId', 'name']
+          }
+        },
+        {
+          name: 'discord_create_channel',
+          description: '[PERSONAL PROPIETARIO] Crea una categoría o canal individual en un servidor Discord.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              guildId: { type: 'STRING' },
+              name: { type: 'STRING' },
+              type: { type: 'STRING', description: '"text", "voice", "category", "announcement" o "forum".' },
+              categoryId: { type: 'STRING' },
+              categoryName: { type: 'STRING' },
+              topic: { type: 'STRING' },
+              slowmodeSeconds: { type: 'NUMBER' },
+              userLimit: { type: 'NUMBER' },
+              visibility: { type: 'STRING', description: '"public", "read_only", "private_roles" o "staff_only".' },
+              allowedRoles: { type: 'ARRAY', items: { type: 'STRING' } }
+            },
+            required: ['guildId', 'name']
+          }
+        },
+        {
+          name: 'discord_update_channel_or_role',
+          description: '[PERSONAL PROPIETARIO] Modifica nombre, color, topic, slowmode o permisos de un servidor, rol o canal existente.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              targetType: { type: 'STRING', description: '"guild", "role" o "channel".' },
+              guildId: { type: 'STRING', description: 'Obligatorio si targetType="guild" o "role".' },
+              targetId: { type: 'STRING', description: 'ID Snowflake del canal, rol o servidor a editar.' },
+              name: { type: 'STRING' },
+              description: { type: 'STRING' },
+              topic: { type: 'STRING' },
+              color: { type: 'STRING' },
+              hoist: { type: 'BOOLEAN' },
+              permissions: { type: 'STRING' },
+              slowmodeSeconds: { type: 'NUMBER' },
+              categoryId: { type: 'STRING' }
+            },
+            required: ['targetType', 'targetId']
+          }
+        },
+        {
+          name: 'discord_send_message',
+          description: '[PERSONAL PROPIETARIO] Envía un mensaje o embed decorado a un canal de Discord (y opcionalmente lo fija).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              channelId: { type: 'STRING' },
+              content: { type: 'STRING' },
+              pin: { type: 'BOOLEAN' },
+              embeds: {
+                type: 'ARRAY',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    title: { type: 'STRING' },
+                    description: { type: 'STRING' },
+                    color: { type: 'STRING' },
+                    footer: { type: 'STRING' },
+                    fields: {
+                      type: 'ARRAY',
+                      items: {
+                        type: 'OBJECT',
+                        properties: {
+                          name: { type: 'STRING' },
+                          value: { type: 'STRING' },
+                          inline: { type: 'BOOLEAN' }
+                        },
+                        required: ['name', 'value']
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            required: ['channelId']
+          }
+        },
+        {
+          name: 'discord_setup_webhook',
+          description: '[PERSONAL PROPIETARIO] Crea un webhook oficial en un canal de Discord.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              channelId: { type: 'STRING' },
+              name: { type: 'STRING' }
+            },
+            required: ['channelId', 'name']
+          }
+        },
+        {
+          name: 'discord_delete_resource',
+          description: '[PERSONAL PROPIETARIO] Elimina un canal o rol de Discord (siempre requiere confirmación explícita).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              resourceType: { type: 'STRING', description: '"channel" o "role".' },
+              targetId: { type: 'STRING' },
+              guildId: { type: 'STRING', description: 'Obligatorio cuando resourceType="role".' }
+            },
+            required: ['resourceType', 'targetId']
+          }
+        },
+        {
+          name: 'discord_moderate_member',
+          description:
+            '[PERSONAL PROPIETARIO] Aplica moderación oficial en Discord ("timeout", "untimeout", "kick", "ban", "unban" o "warn") con motivo de auditoría.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              guildId: { type: 'STRING', description: 'ID Snowflake del servidor de Discord.' },
+              userId: { type: 'STRING', description: 'ID Snowflake del usuario objetivo.' },
+              action: {
+                type: 'STRING',
+                description: '"timeout", "untimeout", "kick", "ban", "unban" o "warn".'
+              },
+              durationMinutes: { type: 'NUMBER', description: 'Duración del timeout en minutos.' },
+              reason: { type: 'STRING', description: 'Motivo registrado en Audit Log.' }
+            },
+            required: ['guildId', 'userId', 'action']
+          }
+        },
+        {
+          name: 'discord_purge_messages',
+          description: '[PERSONAL PROPIETARIO] Limpia entre 1 y 100 mensajes recientes de un canal de Discord.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              channelId: { type: 'STRING' },
+              count: { type: 'NUMBER' }
+            },
+            required: ['channelId', 'count']
+          }
+        },
+        {
+          name: 'discord_create_banner',
+          description:
+            '[PERSONAL PROPIETARIO] Genera un banner animado (.gif en bucle) o decorado (.png) personalizado para Discord según tu prompt (tema pantano, neon, oro, bosque, obelisco, ruinas, escudo...) y lo publica en un canal o lo aplica en el servidor.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              title: { type: 'STRING', description: 'Título principal en el banner.' },
+              subtitle: { type: 'STRING', description: 'Subtítulo o lema secundario.' },
+              badgeText: { type: 'STRING', description: 'Insignia superior opcional.' },
+              theme: {
+                type: 'STRING',
+                description:
+                  '"primal_swamp", "cyber_neon", "obsidian_purple", "molten_gold", "emerald_forest", "crimson_raid" o "custom".'
+              },
+              primaryColor: { type: 'STRING', description: 'HEX de fondo opcional.' },
+              accentColor: { type: 'STRING', description: 'HEX de brillo/borde opcional.' },
+              animated: { type: 'BOOLEAN', description: 'true (defecto) para banner GIF animado, false para PNG estático.' },
+              animationStyle: {
+                type: 'STRING',
+                description: '"pulse_aura", "shimmer_scan", "embers_drift" o "fog_glow".'
+              },
+              motif: {
+                type: 'STRING',
+                description: '"swamp_ruins", "obelisk", "shield", "fangs", "circuit", "crown" o "none".'
+              },
+              guildId: { type: 'STRING', description: 'Opcional si applyAs es guild_banner o guild_icon.' },
+              channelId: { type: 'STRING', description: 'Canal donde publicar el banner en Discord.' },
+              applyAs: {
+                type: 'STRING',
+                description: '"channel" (defecto si hay channelId), "guild_banner", "guild_icon" o "both".'
+              },
+              pin: { type: 'BOOLEAN' },
+              caption: { type: 'STRING' }
+            },
+            required: ['title']
+          }
+        },
+        {
+          name: 'discord_configure_guild',
+          description:
+            '[PERSONAL PROPIETARIO] Configura ajustes del Bot de Discord para un servidor: Auto-Rol al entrar (`autoRoleIds`, `autoRoleEnabled`), canales de bienvenida/salida/logs, roles administradores de Alpha y textos.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              guildId: { type: 'STRING', description: 'ID Snowflake del servidor Discord.' },
+              autoRoleIds: {
+                type: 'ARRAY',
+                description: 'IDs de roles que se asignarán automáticamente al entrar un jugador.',
+                items: { type: 'STRING' }
+              },
+              autoRoleEnabled: { type: 'BOOLEAN' },
+              welcomeEnabled: { type: 'BOOLEAN' },
+              welcomeChannelId: { type: 'STRING' },
+              goodbyeEnabled: { type: 'BOOLEAN' },
+              goodbyeChannelId: { type: 'STRING' },
+              modLogChannelId: { type: 'STRING' },
+              adminRoleIds: { type: 'ARRAY', items: { type: 'STRING' } },
+              welcomeSendBanner: { type: 'BOOLEAN' },
+              allowPublicChat: { type: 'BOOLEAN' }
+            },
+            required: ['guildId']
           }
         }
       );
@@ -1447,13 +1949,43 @@ export class ActionToolBridge {
         };
       }
 
+      let effectiveArgs = toolArgs && typeof toolArgs === 'object' ? { ...toolArgs } : {};
+      if (
+        toolName === 'vscode_edit_code' ||
+        toolName === 'vscode_read_editor_buffer' ||
+        toolName === 'vscode_get_diagnostics' ||
+        ((toolName === 'filesystem_read' || toolName === 'filesystem_write' || toolName === 'filesystem_list') &&
+          vscodeBridgeService.isBridgeEnabled())
+      ) {
+        const rawPathArg =
+          typeof effectiveArgs.filePath === 'string'
+            ? effectiveArgs.filePath.trim()
+            : typeof effectiveArgs.path === 'string'
+              ? effectiveArgs.path.trim()
+              : '';
+        await vscodeBridgeService.syncScopeFromBridgeIfNeeded(rawPathArg);
+        if (toolName === 'vscode_edit_code' || toolName === 'vscode_read_editor_buffer') {
+          const resolvedIdePath = vscodeBridgeService.resolveIdeTargetPath(rawPathArg);
+          if (resolvedIdePath) {
+            effectiveArgs.filePath = resolvedIdePath;
+          }
+        } else if (toolName === 'vscode_get_diagnostics' && rawPathArg) {
+          effectiveArgs.filePath = vscodeBridgeService.resolveIdeTargetPath(rawPathArg);
+        }
+      }
+
       const authorizedRoots = this.resolveAuthorizedRoots(workspacePath);
+      const vscodeScope = vscodeBridgeService.resolveAuthorizedVscodeScope();
+      const ideWorkspaceRoots = vscodeScope.workspaceRoots;
+      const ideOpenFiles = vscodeScope.openFiles;
       const baseAuthorizedReadFiles = this.getAuthorizedReadFiles();
       const policy = capabilityPolicyEngine.evaluateTool({
         toolName,
-        args: toolArgs,
+        args: effectiveArgs,
         workspacePath,
         authorizedRoots,
+        ideWorkspaceRoots,
+        ideOpenFiles,
         authorizedReadFiles: baseAuthorizedReadFiles,
         requestId
       });
@@ -1494,7 +2026,7 @@ export class ActionToolBridge {
         const decision = await this.approvalHandler({
           approvalId,
           toolName,
-          arguments: toolArgs,
+          arguments: effectiveArgs,
           workspacePath,
           requestId,
           allowSession: policy.allowSession,
@@ -1546,6 +2078,8 @@ export class ActionToolBridge {
       switch (toolName) {
         case 'filesystem_read': {
           this.syncFilesystemRoot(workspacePath);
+          const mergedFsRoots = Array.from(new Set([...authorizedRoots, ...ideWorkspaceRoots]));
+          const mergedReadFiles = Array.from(new Set([...effectiveAuthorizedReadFiles, ...ideOpenFiles]));
           const targetPath =
             policy.resolvedPaths?.target?.canonicalPath ||
             this.resolveSafePath(workspacePath, toolArgs.path, 'read');
@@ -1557,7 +2091,8 @@ export class ActionToolBridge {
             parameters: {
               operation: 'read',
               path: targetPath,
-              authorizedReadFiles: effectiveAuthorizedReadFiles
+              authorizedRoots: mergedFsRoots,
+              authorizedReadFiles: mergedReadFiles
             },
             requestId,
             toolName
@@ -1567,6 +2102,7 @@ export class ActionToolBridge {
 
         case 'filesystem_write': {
           this.syncFilesystemRoot(workspacePath);
+          const mergedFsRoots = Array.from(new Set([...authorizedRoots, ...ideWorkspaceRoots]));
           const targetPath =
             policy.resolvedPaths?.target?.canonicalPath ||
             this.resolveSafePath(workspacePath, toolArgs.path, 'write');
@@ -1579,7 +2115,8 @@ export class ActionToolBridge {
               operation: 'write',
               path: targetPath,
               content: toolArgs.content,
-              authorizedRoots
+              authorizedRoots: mergedFsRoots,
+              authorizedWriteFiles: ideOpenFiles
             },
             requestId,
             toolName
@@ -1620,6 +2157,7 @@ export class ActionToolBridge {
 
         case 'filesystem_list': {
           this.syncFilesystemRoot(workspacePath);
+          const mergedFsRoots = Array.from(new Set([...authorizedRoots, ...ideWorkspaceRoots]));
           const targetPath =
             policy.resolvedPaths?.target?.canonicalPath ||
             (toolArgs.path ? this.resolveSafePath(workspacePath, toolArgs.path, 'list') : workspacePath);
@@ -1628,7 +2166,7 @@ export class ActionToolBridge {
             name: `list:${path.basename(targetPath) || 'root'}`,
             description: `Listado de directorio ${targetPath}`,
             workspacePath,
-            parameters: { operation: 'list', path: targetPath, authorizedRoots },
+            parameters: { operation: 'list', path: targetPath, authorizedRoots: mergedFsRoots },
             requestId,
             toolName
           });
@@ -1707,22 +2245,37 @@ export class ActionToolBridge {
             result = { saved: false, message: 'El usuario desactivó la memoria persistente en Consentimientos.' };
             break;
           }
+          const { isEmotionalLabelOrDiagnosis } = require('../../persona-engine/affective-cues');
+          const rawTitle = String(toolArgs.title || 'Recuerdo').slice(0, 120);
+          const rawContent = String(toolArgs.content || '');
+          const rawTags = typeof toolArgs.tags === 'string'
+            ? toolArgs.tags.split(',').map((t: string) => t.trim()).filter(Boolean)
+            : Array.isArray(toolArgs.tags) ? toolArgs.tags.map((t: unknown) => String(t).trim()).filter(Boolean) : [];
+          if (
+            isEmotionalLabelOrDiagnosis(rawTitle) ||
+            isEmotionalLabelOrDiagnosis(rawContent) ||
+            rawTags.some((t: string) => /^(emotion|mood|affective|sentiment|diagnostico|etiqueta_emocional)/i.test(t) || isEmotionalLabelOrDiagnosis(t))
+          ) {
+            result = {
+              saved: false,
+              blockedReason: 'privacy_no_emotional_profile',
+              message: 'Alpha no guarda etiquetas emocionales temporales ni diagnósticos en la memoria persistente.'
+            };
+            break;
+          }
           const { memoryOS } = require('../../memory-os');
           const { pushSharedCloudMemory } = require('../../memory-os/cloud-memory-sync');
           const validCats = new Set(['Knowledge', 'Preference', 'Decision', 'FileInsight', 'Goal', 'Task', 'Workspace']);
           const category = validCats.has(toolArgs.category) ? toolArgs.category : 'Knowledge';
-          const tags = typeof toolArgs.tags === 'string'
-            ? toolArgs.tags.split(',').map((t: string) => t.trim()).filter(Boolean)
-            : Array.isArray(toolArgs.tags) ? toolArgs.tags : [];
           const importance = Math.max(1, Math.min(10, Number(toolArgs.importance) || 7));
           const created = await memoryOS.createMemory({
             id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             workspaceId: workspacePath,
             userId: 'alberto_genesis_id',
             category,
-            title: String(toolArgs.title || 'Recuerdo').slice(0, 120),
-            content: String(toolArgs.content || ''),
-            tags,
+            title: rawTitle,
+            content: rawContent,
+            tags: rawTags,
             metadata: { requestId, source: 'action_tool_bridge' },
             importance
           });
@@ -1793,11 +2346,23 @@ export class ActionToolBridge {
             break;
           }
           const { userModelManager } = require('../../user-model');
+          const { isEmotionalLabelOrDiagnosis } = require('../../persona-engine/affective-cues');
           const userId = await this.resolveActiveUserId();
           const validCloseness = new Set(['formal', 'equilibrado', 'cercano']);
           const validLength = new Set(['conciso', 'equilibrado', 'detallado']);
           const validDirectness = new Set(['directo', 'didactico']);
           const validFormat = new Set(['conversational_friendly', 'detailed_technical', 'bullet_points_executive']);
+
+          const safeNote = typeof toolArgs.note === 'string' ? toolArgs.note.trim() : undefined;
+          const safeGoal = typeof toolArgs.goalDescription === 'string' ? toolArgs.goalDescription.trim() : undefined;
+          if ((safeNote && isEmotionalLabelOrDiagnosis(safeNote)) || (safeGoal && isEmotionalLabelOrDiagnosis(safeGoal))) {
+            result = {
+              updated: false,
+              blockedReason: 'privacy_no_emotional_profile',
+              message: 'Alpha no guarda etiquetas emocionales temporales ni diagnósticos en el perfil del usuario.'
+            };
+            break;
+          }
 
           const updatedProfile = await userModelManager.updateExplicitPreferences({
             userId,
@@ -1806,10 +2371,8 @@ export class ActionToolBridge {
             preferredLength: validLength.has(toolArgs.preferredLength) ? toolArgs.preferredLength : undefined,
             directness: validDirectness.has(toolArgs.directness) ? toolArgs.directness : undefined,
             format: validFormat.has(toolArgs.format) ? toolArgs.format : undefined,
-            note: typeof toolArgs.note === 'string' ? toolArgs.note : undefined,
-            addGoal: typeof toolArgs.goalDescription === 'string' && toolArgs.goalDescription.trim()
-              ? { description: toolArgs.goalDescription.trim(), priority: 'normal' }
-              : undefined
+            note: safeNote,
+            addGoal: safeGoal ? { description: safeGoal, priority: 'normal' } : undefined
           });
           result = { updated: true, profile: updatedProfile };
           break;
@@ -2479,6 +3042,368 @@ export class ActionToolBridge {
 
         case 'creator_telemetry_clear': {
           result = await clearCreatorTelemetryReports(workspacePath, { id: toolArgs?.id });
+          break;
+        }
+
+        case 'vscode_get_active_context': {
+          const rawCtx = await vscodeBridgeService.callBridgeTool('vscode_get_active_context', {
+            includeSnippet: toolArgs?.includeSnippet !== false
+          });
+          result = frameExternalUntrustedData('vscode_active_editor', rawCtx);
+          break;
+        }
+
+        case 'vscode_list_open_tabs': {
+          result = await vscodeBridgeService.callBridgeTool('vscode_list_open_tabs', {});
+          break;
+        }
+
+        case 'vscode_get_diagnostics': {
+          const rawDiag = await vscodeBridgeService.callBridgeTool('vscode_get_diagnostics', {
+            filePath: policy.resolvedPaths?.target?.canonicalPath || effectiveArgs?.filePath,
+            severity: toolArgs?.severity,
+            maxItems: toolArgs?.maxItems
+          });
+          result = frameExternalUntrustedData('vscode_diagnostics', rawDiag);
+          break;
+        }
+
+        case 'vscode_read_editor_buffer': {
+          const rawBuf = await vscodeBridgeService.callBridgeTool('vscode_read_editor_buffer', {
+            filePath: policy.resolvedPaths?.target?.canonicalPath || effectiveArgs?.filePath,
+            startLine: toolArgs?.startLine,
+            endLine: toolArgs?.endLine
+          });
+          result = frameExternalUntrustedData('vscode_editor_buffer', rawBuf);
+          break;
+        }
+
+        case 'vscode_edit_code': {
+          const targetPath = policy.resolvedPaths?.target?.canonicalPath || effectiveArgs?.filePath;
+          result = await vscodeBridgeService.callBridgeTool('vscode_edit_code', {
+            filePath: targetPath,
+            edits: toolArgs?.edits,
+            newContent: toolArgs?.newContent,
+            replaceWholeFile: Boolean(toolArgs?.replaceWholeFile),
+            createIfMissing: Boolean(toolArgs?.createIfMissing),
+            saveAfterEdit: toolArgs?.saveAfterEdit !== false,
+            previewOnly: Boolean(toolArgs?.previewOnly)
+          });
+          if (result?.applied && typeof targetPath === 'string') {
+            const roots = vscodeBridgeService.resolveAuthorizedVscodeRoots();
+            const lockRoot =
+              roots.find((r) => targetPath.toLowerCase().startsWith(r.toLowerCase())) || workspacePath;
+            vscodeBridgeService.writeIdeLockEntry(lockRoot, targetPath, 'alpha');
+          }
+          break;
+        }
+
+        case 'discord_list_guilds': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:list-guilds',
+            description: 'Listar servidores de Discord donde está el bot',
+            workspacePath,
+            parameters: { operation: 'list_guilds' },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_inspect_server': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:inspect-server',
+            description: `Inspeccionar estructura del servidor Discord ${toolArgs?.guildId || ''}`,
+            workspacePath,
+            parameters: { operation: 'inspect_server', guildId: toolArgs?.guildId },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_read_messages': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:read-messages',
+            description: `Leer mensajes recientes de Discord (${toolArgs?.channelId || ''})`,
+            workspacePath,
+            parameters: {
+              operation: 'read_messages',
+              channelId: toolArgs?.channelId,
+              limit: toolArgs?.limit
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_build_server_blueprint': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:build-server',
+            description: `Construir servidor profesional en Discord (${toolArgs?.serverName || toolArgs?.guildId || ''})`,
+            workspacePath,
+            parameters: {
+              operation: 'build_server_blueprint',
+              guildId: toolArgs?.guildId,
+              serverName: toolArgs?.serverName,
+              description: toolArgs?.description,
+              cleanExistingChannels: Boolean(toolArgs?.cleanExistingChannels),
+              roles: toolArgs?.roles,
+              categories: toolArgs?.categories
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_create_role': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:create-role',
+            description: `Crear rol "${toolArgs?.name || ''}" en Discord`,
+            workspacePath,
+            parameters: {
+              operation: 'create_role',
+              guildId: toolArgs?.guildId,
+              name: toolArgs?.name,
+              color: toolArgs?.color,
+              hoist: toolArgs?.hoist,
+              mentionable: toolArgs?.mentionable,
+              permissions: toolArgs?.permissions
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_create_channel': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:create-channel',
+            description: `Crear canal "${toolArgs?.name || ''}" en Discord`,
+            workspacePath,
+            parameters: {
+              operation: 'create_channel',
+              guildId: toolArgs?.guildId,
+              name: toolArgs?.name,
+              type: toolArgs?.type,
+              categoryId: toolArgs?.categoryId,
+              categoryName: toolArgs?.categoryName,
+              topic: toolArgs?.topic,
+              slowmodeSeconds: toolArgs?.slowmodeSeconds,
+              userLimit: toolArgs?.userLimit,
+              visibility: toolArgs?.visibility,
+              allowedRoles: toolArgs?.allowedRoles
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_update_channel_or_role': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:update-resource',
+            description: `Actualizar ${toolArgs?.targetType || 'recurso'} ${toolArgs?.targetId || ''} en Discord`,
+            workspacePath,
+            parameters: {
+              operation: 'update_channel_or_role',
+              targetType: toolArgs?.targetType,
+              guildId: toolArgs?.guildId,
+              targetId: toolArgs?.targetId,
+              name: toolArgs?.name,
+              description: toolArgs?.description,
+              topic: toolArgs?.topic,
+              color: toolArgs?.color,
+              hoist: toolArgs?.hoist,
+              permissions: toolArgs?.permissions,
+              slowmodeSeconds: toolArgs?.slowmodeSeconds,
+              categoryId: toolArgs?.categoryId
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_send_message': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:send-message',
+            description: `Enviar mensaje/embed en canal Discord ${toolArgs?.channelId || ''}`,
+            workspacePath,
+            parameters: {
+              operation: 'send_message',
+              channelId: toolArgs?.channelId,
+              content: toolArgs?.content,
+              embeds: toolArgs?.embeds,
+              pin: Boolean(toolArgs?.pin)
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_setup_webhook': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:setup-webhook',
+            description: `Crear webhook "${toolArgs?.name || 'Alpha'}" en canal Discord`,
+            workspacePath,
+            parameters: {
+              operation: 'setup_webhook',
+              channelId: toolArgs?.channelId,
+              name: toolArgs?.name
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_delete_resource': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:delete-resource',
+            description: `Eliminar ${toolArgs?.resourceType || 'recurso'} ${toolArgs?.targetId || ''} en Discord`,
+            workspacePath,
+            parameters: {
+              operation: 'delete_resource',
+              resourceType: toolArgs?.resourceType,
+              guildId: toolArgs?.guildId,
+              targetId: toolArgs?.targetId
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_moderate_member': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:moderate-member',
+            description: `Moderar usuario ${toolArgs?.userId || ''} en Discord (${toolArgs?.action || 'timeout'})`,
+            workspacePath,
+            parameters: {
+              operation: 'moderate_member',
+              guildId: toolArgs?.guildId,
+              userId: toolArgs?.userId,
+              action: toolArgs?.action,
+              durationMinutes: toolArgs?.durationMinutes,
+              reason: toolArgs?.reason
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_purge_messages': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:purge-messages',
+            description: `Limpiar mensajes en canal Discord ${toolArgs?.channelId || ''}`,
+            workspacePath,
+            parameters: {
+              operation: 'purge_messages',
+              channelId: toolArgs?.channelId,
+              count: toolArgs?.count
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_create_banner': {
+          const bannerOut = (await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:create-banner',
+            description: `Crear banner Discord "${toolArgs?.title || ''}"`,
+            workspacePath,
+            parameters: {
+              operation: 'create_banner',
+              title: toolArgs?.title,
+              subtitle: toolArgs?.subtitle,
+              badgeText: toolArgs?.badgeText,
+              theme: toolArgs?.theme,
+              primaryColor: toolArgs?.primaryColor,
+              accentColor: toolArgs?.accentColor,
+              animated: toolArgs?.animated,
+              animationStyle: toolArgs?.animationStyle,
+              motif: toolArgs?.motif,
+              guildId: toolArgs?.guildId,
+              channelId: toolArgs?.channelId,
+              applyAs: toolArgs?.applyAs,
+              pin: Boolean(toolArgs?.pin),
+              caption: toolArgs?.caption
+            },
+            requestId,
+            toolName
+          })) as Record<string, any>;
+          if (bannerOut?.base64 && bannerOut?.mimeType) {
+            eventBus.publish('action:generated-media', {
+              requestId,
+              mimeType: bannerOut.mimeType,
+              base64: bannerOut.base64,
+              outputPath: bannerOut.filename || 'alpha-banner',
+              model: bannerOut.rendererUsed || 'discord-banner-engine',
+              caption: `Banner Discord: ${toolArgs?.title || ''} (${bannerOut.animated ? 'GIF animado' : 'PNG'})`
+            });
+          }
+          const { base64: _stripBase64, ...safeBannerSummary } = bannerOut || {};
+          result = safeBannerSummary;
+          break;
+        }
+
+        case 'discord_configure_guild': {
+          const guildId = String(toolArgs?.guildId || '').trim();
+          if (!/^\d{15,22}$/.test(guildId)) {
+            throw new Error('guildId inválido. Indica un ID Snowflake válido de Discord.');
+          }
+          const cleanRoles = (v: unknown) =>
+            Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : undefined;
+          const autoRoleIds = cleanRoles(toolArgs?.autoRoleIds);
+          const adminRoleIds = cleanRoles(toolArgs?.adminRoleIds);
+          const next = discordGuildStore.updateGuildConfig(guildId, {
+            ...(autoRoleIds !== undefined ? { autoRoleIds } : {}),
+            ...(typeof toolArgs?.autoRoleEnabled === 'boolean'
+              ? { autoRoleEnabled: toolArgs.autoRoleEnabled }
+              : {}),
+            ...(typeof toolArgs?.welcomeEnabled === 'boolean'
+              ? { welcomeEnabled: toolArgs.welcomeEnabled }
+              : {}),
+            ...(typeof toolArgs?.welcomeChannelId === 'string'
+              ? { welcomeChannelId: toolArgs.welcomeChannelId || undefined }
+              : {}),
+            ...(typeof toolArgs?.goodbyeEnabled === 'boolean'
+              ? { goodbyeEnabled: toolArgs.goodbyeEnabled }
+              : {}),
+            ...(typeof toolArgs?.goodbyeChannelId === 'string'
+              ? { goodbyeChannelId: toolArgs.goodbyeChannelId || undefined }
+              : {}),
+            ...(typeof toolArgs?.modLogChannelId === 'string'
+              ? { modLogChannelId: toolArgs.modLogChannelId || undefined }
+              : {}),
+            ...(adminRoleIds !== undefined ? { adminRoleIds } : {}),
+            ...(typeof toolArgs?.welcomeSendBanner === 'boolean'
+              ? { welcomeSendBanner: toolArgs.welcomeSendBanner }
+              : {}),
+            ...(typeof toolArgs?.allowPublicChat === 'boolean'
+              ? { allowPublicChat: toolArgs.allowPublicChat }
+              : {})
+          });
+          result = { updated: true, config: next };
           break;
         }
 

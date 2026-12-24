@@ -1,7 +1,7 @@
 # ALPHA GENESIS LAB — COSAS QUE HACER (ROADMAP Y PENDIENTES)
 
 > **Estado del E-commerce:** PAUSADO por decisión del fundador (su backlog específico permanece preservado en [PENDIENTES.md](./PENDIENTES.md)).  
-> **Última actualización:** 2026-12-23 (`v0.1.11`)
+> **Última actualización:** 2026-12-24 (`v0.1.12`)
 
 ---
 
@@ -85,8 +85,9 @@
   - [ ] **Vista previa en tiempo real / edición en vivo de Office (futuro):** visor integrado de Excel/Word/PDF en tiempo real dentro de Alpha (para todos los usuarios) y escritura en vivo opcional sobre Microsoft Excel abierto en Windows vía automatización COM.
 - [x] **Caja Negra de Autodiagnóstico y Telemetría Automática hacia el Creador:**
   - Registrador local sanitizado (`core/diagnostics/diagnostics-collector.ts`, herramienta `diagnostics_get_recent`), envío automático deduplicado de fallos hacia Cloudflare Gateway (`POST /v1/telemetry/errors` en KV) respetando `userConsents.errorTelemetry`, y consulta/resolución exclusiva para el Creador (`GET/DELETE /v1/admin/telemetry`, `creator_telemetry_list`/`clear` y panel en Alpha Administrator).
-- [ ] **Sistema modular completo de Plugins / Servidores MCP y Registry dinámico:**
-  - Ampliar el Marketplace para instalar/desinstalar conectores externos dinámicamente con permisos granulares por extensión sin engordar el núcleo base.
+- [ ] **Sistema modular completo de Plugins / Servidores MCP dinámicos y Marketplace ampliado:**
+  - [x] **Cliente MCP local en Core (`core/mcp/`) + Puente MCP para VS Code (`apps/vscode-bridge/`):** conexión autenticada en `127.0.0.1` para consultar archivo activo, cursor, pestañas abiertas y errores (*Problems*), y editar código quirúrgicamente en el editor bajo `ApprovalGate` y `path-guard.ts`.
+  - [ ] Ampliar el Marketplace para instalar/desinstalar servidores MCP arbitrarios de terceros dinámicamente con permisos granulares por extensión.
 
 ---
 
@@ -96,7 +97,8 @@
 - [x] **Guardia de Núcleo Inmutable y Guardado por Capacidad:** protección determinista de rutas (`core/security-os/path-guard.ts`, `CapabilityPolicyEngine`) bloqueando salidas del workspace, symlinks, `..`, `.env*`, núcleo de seguridad (`core/persona-engine/`, `core/security-os/`, `cloud/gateway/`) y exigiendo confirmación al sobrescribir/borrar/compartir mientras permite crear documentos nuevos sin fricción en carpetas autorizadas.
 - [x] **Herramientas de Workspace/Carpetas y Búsqueda Segura:** `filesystem_create_folder` (`projectFolder`) y `document_find_user_file` en carpetas humanas autorizadas sin exponer rutas críticas del sistema.
 - [x] **Reglas de Locución en Caliente (`speechPreferences`):** ajustes modificables en tiempo real desde Ajustes (omitir paréntesis `(...)`, lectura de `/`, limpieza Markdown y diccionario propio de pronunciación).
-- [ ] **Semáforo Anti-Colisión IDE (`.alpha-data/ide-locks.json`) + Parches con `diff` y `tsc`:** bloqueo temporal de archivos en edición desde el IDE y edición parcial verificada (`npx tsc --noEmit`) antes de confirmar cambios en desarrollo.
+- [x] **Semáforo Anti-Colisión IDE (`.alpha-data/ide-locks.json`) en puente VS Code MCP:** bloqueo/coordinación de ediciones desde VS Code con parches quirúrgicos y retorno inmediato de diagnósticos (`postEditDiagnostics`).
+- [ ] **Parches verificados automáticos con `tsc` en el flujo MCP:** lanzamiento automático opcional de `npx tsc --noEmit` tras cada ronda de parches en VS Code.
 
 ### 2. Endurecimiento de Seguridad ("Blindaje Máximo Propio" → Nivel Empresa)
 - [x] **Cifrado de Secretos en Reposo (`apps/desktop/main/secret-vault.js`):** cifrado con `electron.safeStorage` (Windows DPAPI) y migración atómica con saneamiento hacia el renderer.

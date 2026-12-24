@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { eventBus } from '../genesis-core/event-bus';
+import { isEmotionalLabelOrDiagnosis } from '../persona-engine/affective-cues';
 import {
   IExplicitPreferenceUpdate,
   IObserveInteractionInput,
@@ -286,6 +287,12 @@ export class UserModelManager implements IUserModelManager {
    */
   public async addObservation(observation: IUserObservation): Promise<void> {
     if (!this.observationsFilePath) return;
+    if (
+      isEmotionalLabelOrDiagnosis(observation.inferredValue) ||
+      /^(emotion|mood|affective|sentiment|diagnosis):/i.test(String(observation.inferredValue || '').trim())
+    ) {
+      return;
+    }
     try {
       let observations: IUserObservation[] = [];
       if (fs.existsSync(this.observationsFilePath)) {
@@ -466,14 +473,14 @@ export class UserModelManager implements IUserModelManager {
     }
     if (update.note && update.note.trim()) {
       const cleanNote = update.note.trim();
-      if (!profile.vocabulary.customNotes.includes(cleanNote)) {
+      if (!isEmotionalLabelOrDiagnosis(cleanNote) && !profile.vocabulary.customNotes.includes(cleanNote)) {
         profile.vocabulary.customNotes.push(cleanNote);
         if (profile.vocabulary.customNotes.length > MAX_CUSTOM_NOTES) {
           profile.vocabulary.customNotes = profile.vocabulary.customNotes.slice(-MAX_CUSTOM_NOTES);
         }
       }
     }
-    if (update.addGoal && update.addGoal.description.trim()) {
+    if (update.addGoal && update.addGoal.description.trim() && !isEmotionalLabelOrDiagnosis(update.addGoal.description)) {
       profile.businessGoals.push({
         id: `goal_${Date.now()}`,
         description: update.addGoal.description.trim(),
@@ -499,10 +506,12 @@ export class UserModelManager implements IUserModelManager {
         const userObs = observations.filter((o) => o.userId === userId && o.confidence > 0.7);
 
         const patterns = userObs
-          .filter((o) => o.observedAction === 'behavior_pattern')
+          .filter((o) => o.observedAction === 'behavior_pattern' && !isEmotionalLabelOrDiagnosis(o.inferredValue))
           .map((o) => o.inferredValue);
 
-        profile.detectedPatterns = Array.from(new Set([...profile.detectedPatterns, ...patterns]));
+        profile.detectedPatterns = Array.from(new Set([...profile.detectedPatterns, ...patterns])).filter(
+          (p) => !isEmotionalLabelOrDiagnosis(p)
+        );
         this.recomputePeakHoursAndRoutines(profile);
         await this.saveProfile(profile);
       }

@@ -59,6 +59,13 @@ export class PromptComposer implements IPersonaComposer {
       calibrationLines.join('\n')
     );
 
+    if (options?.affectiveGuidanceBlock && options.affectiveGuidanceBlock.trim()) {
+      sections.push(
+        `=== CALIBRACIÓN CONVERSACIONAL DE SESIÓN ===`,
+        options.affectiveGuidanceBlock.trim()
+      );
+    }
+
     if (recoveredMemoryContext) {
       sections.push(
         `=== MEMORIA SEMÁNTICA RECUPERADA ===`,

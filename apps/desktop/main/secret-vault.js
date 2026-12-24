@@ -15,7 +15,9 @@ const SECRET_CONFIG_KEYS = Object.freeze([
   'notionToken',
   'googleClientSecret',
   'googleAccessToken',
-  'googleRefreshToken'
+  'googleRefreshToken',
+  'vscodeBridgeToken',
+  'discordBotToken'
 ]);
 
 /**

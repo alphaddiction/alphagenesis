@@ -17,6 +17,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.alphagenesis.mobile.core.SpeechSanitizer
 import com.alphagenesis.mobile.core.VoicePreferences
+import com.alphagenesis.mobile.core.VoiceProsodySignals
 import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -48,7 +49,10 @@ interface VoiceController {
     onResult: (String) -> Unit,
     onError: (String) -> Unit,
     onSilenceTimeout: () -> Unit = {},
+    pauseDelayMs: Long = 3300L,
+    filterBackgroundVoices: Boolean = true,
   )
+  fun consumeLastTurnVoiceSignals(): VoiceProsodySignals? = null
   fun stopListening()
   fun clearExternalPause()
   fun clearNotice()
@@ -92,6 +96,8 @@ class NoopVoiceController : VoiceController {
     onResult: (String) -> Unit,
     onError: (String) -> Unit,
     onSilenceTimeout: () -> Unit,
+    pauseDelayMs: Long,
+    filterBackgroundVoices: Boolean,
   ) {
     _listening.value = true
   }
@@ -139,6 +145,7 @@ class AndroidVoiceController(context: Context) : VoiceController {
   private var recognizer: SpeechRecognizer? = null
   private var listeningGeneration = 0L
   private var pendingListenRunnable: Runnable? = null
+  private var pendingTurnVoiceSignals: VoiceProsodySignals? = null
   private var activePcmJob: Job? = null
   private var activeTrack: AudioTrack? = null
   private val pcmStopFlag = AtomicBoolean(false)
@@ -360,14 +367,23 @@ class AndroidVoiceController(context: Context) : VoiceController {
     }
   }
 
+  override fun consumeLastTurnVoiceSignals(): VoiceProsodySignals? {
+    val snap = pendingTurnVoiceSignals
+    pendingTurnVoiceSignals = null
+    return snap
+  }
+
   override fun startListening(
     onResult: (String) -> Unit,
     onError: (String) -> Unit,
     onSilenceTimeout: () -> Unit,
+    pauseDelayMs: Long,
+    filterBackgroundVoices: Boolean,
   ) {
     mainHandler.post {
       pendingListenRunnable?.let { mainHandler.removeCallbacks(it) }
       pendingListenRunnable = null
+      pendingTurnVoiceSignals = null
       val generation = ++listeningGeneration
 
       _pausedByExternalCall.value = false
@@ -377,6 +393,8 @@ class AndroidVoiceController(context: Context) : VoiceController {
         generation = generation,
         retryAttempt = 0,
         languageTag = "es-ES",
+        pauseDelayMs = pauseDelayMs,
+        filterBackgroundVoices = filterBackgroundVoices,
         onResult = onResult,
         onError = onError,
         onSilenceTimeout = onSilenceTimeout,
@@ -388,6 +406,8 @@ class AndroidVoiceController(context: Context) : VoiceController {
     generation: Long,
     retryAttempt: Int,
     languageTag: String,
+    pauseDelayMs: Long,
+    filterBackgroundVoices: Boolean,
     onResult: (String) -> Unit,
     onError: (String) -> Unit,
     onSilenceTimeout: () -> Unit,
@@ -418,21 +438,39 @@ class AndroidVoiceController(context: Context) : VoiceController {
     }
     recognizer = activeRecognizer
 
+    var readyAtMs = System.currentTimeMillis()
+    var speechStartedAtMs = 0L
+    var speechEndedAtMs = 0L
+    val noiseFloorSamplesDb = mutableListOf<Float>()
+    val speechRmsSamplesDb = mutableListOf<Float>()
+
     activeRecognizer.setRecognitionListener(
       object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
           if (generation != listeningGeneration) return
+          readyAtMs = System.currentTimeMillis()
           _isListening.value = true
         }
 
-        override fun onBeginningOfSpeech() {}
+        override fun onBeginningOfSpeech() {
+          if (generation != listeningGeneration) return
+          if (speechStartedAtMs == 0L) speechStartedAtMs = System.currentTimeMillis()
+        }
 
-        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onRmsChanged(rmsdB: Float) {
+          if (generation != listeningGeneration || !rmsdB.isFinite()) return
+          if (speechStartedAtMs == 0L) {
+            if (noiseFloorSamplesDb.size < 8) noiseFloorSamplesDb.add(rmsdB)
+          } else if (speechRmsSamplesDb.size < 240) {
+            speechRmsSamplesDb.add(rmsdB)
+          }
+        }
 
         override fun onBufferReceived(buffer: ByteArray?) {}
 
         override fun onEndOfSpeech() {
           if (generation != listeningGeneration) return
+          speechEndedAtMs = System.currentTimeMillis()
           _isListening.value = false
         }
 
@@ -455,6 +493,8 @@ class AndroidVoiceController(context: Context) : VoiceController {
               retryAttempt = 1,
               delayMs = 150L,
               languageTag = Locale.getDefault().toLanguageTag().ifBlank { "es-ES" },
+              pauseDelayMs = pauseDelayMs,
+              filterBackgroundVoices = filterBackgroundVoices,
               destroyFirst = false,
               onResult = onResult,
               onError = onError,
@@ -475,6 +515,8 @@ class AndroidVoiceController(context: Context) : VoiceController {
               retryAttempt = retryAttempt + 1,
               delayMs = 320L,
               languageTag = languageTag,
+              pauseDelayMs = pauseDelayMs,
+              filterBackgroundVoices = filterBackgroundVoices,
               destroyFirst = true,
               onResult = onResult,
               onError = onError,
@@ -504,11 +546,32 @@ class AndroidVoiceController(context: Context) : VoiceController {
         override fun onResults(results: Bundle?) {
           if (generation != listeningGeneration) return
           _isListening.value = false
+          val nowMs = System.currentTimeMillis()
           val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
           val best = matches?.firstOrNull()?.trim().orEmpty()
           if (best.isNotBlank()) {
+            val scoActive = runCatching { audioManager?.isBluetoothScoOn == true }.getOrDefault(false)
+            val acoustic =
+              buildTurnProsodyAndShieldCheck(
+                transcriptText = best,
+                readyAtMs = readyAtMs,
+                speechStartedAtMs = speechStartedAtMs,
+                speechEndedAtMs = if (speechEndedAtMs > 0L) speechEndedAtMs else nowMs,
+                noiseFloorSamplesDb = noiseFloorSamplesDb,
+                speechRmsSamplesDb = speechRmsSamplesDb,
+                filterBackgroundVoices = filterBackgroundVoices,
+                isBluetoothScoActive = scoActive,
+                nowMs = nowMs,
+              )
+            if (acoustic.blockedAsBackgroundNoise) {
+              pendingTurnVoiceSignals = null
+              onSilenceTimeout()
+              return
+            }
+            pendingTurnVoiceSignals = acoustic.voiceSignals
             onResult(best)
           } else {
+            pendingTurnVoiceSignals = null
             onSilenceTimeout()
           }
         }
@@ -519,6 +582,7 @@ class AndroidVoiceController(context: Context) : VoiceController {
       },
     )
 
+    val boundedPauseMs = pauseDelayMs.coerceIn(1500L, 6000L)
     val intent =
       Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -526,6 +590,9 @@ class AndroidVoiceController(context: Context) : VoiceController {
         putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, boundedPauseMs)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, boundedPauseMs)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
       }
     _isListening.value = true
     runCatching { activeRecognizer.startListening(intent) }
@@ -538,6 +605,8 @@ class AndroidVoiceController(context: Context) : VoiceController {
             retryAttempt = retryAttempt + 1,
             delayMs = 320L,
             languageTag = languageTag,
+            pauseDelayMs = pauseDelayMs,
+            filterBackgroundVoices = filterBackgroundVoices,
             destroyFirst = true,
             onResult = onResult,
             onError = onError,
@@ -554,6 +623,8 @@ class AndroidVoiceController(context: Context) : VoiceController {
     retryAttempt: Int,
     delayMs: Long,
     languageTag: String,
+    pauseDelayMs: Long,
+    filterBackgroundVoices: Boolean,
     destroyFirst: Boolean,
     onResult: (String) -> Unit,
     onError: (String) -> Unit,
@@ -571,6 +642,8 @@ class AndroidVoiceController(context: Context) : VoiceController {
           generation = generation,
           retryAttempt = retryAttempt,
           languageTag = languageTag,
+          pauseDelayMs = pauseDelayMs,
+          filterBackgroundVoices = filterBackgroundVoices,
           onResult = onResult,
           onError = onError,
           onSilenceTimeout = onSilenceTimeout,
@@ -631,4 +704,76 @@ internal fun classifyAudioFocusLossAsCall(audioMode: Int, focusChange: Int): Boo
   return audioMode == AudioManager.MODE_IN_CALL ||
     audioMode == AudioManager.MODE_RINGTONE ||
     audioMode == AudioManager.MODE_IN_COMMUNICATION
+}
+
+internal data class TurnAcousticOutcome(
+  val voiceSignals: VoiceProsodySignals?,
+  val blockedAsBackgroundNoise: Boolean,
+)
+
+internal fun buildTurnProsodyAndShieldCheck(
+  transcriptText: String,
+  readyAtMs: Long,
+  speechStartedAtMs: Long,
+  speechEndedAtMs: Long,
+  noiseFloorSamplesDb: List<Float>,
+  speechRmsSamplesDb: List<Float>,
+  filterBackgroundVoices: Boolean,
+  isBluetoothScoActive: Boolean = false,
+  nowMs: Long = System.currentTimeMillis(),
+): TurnAcousticOutcome {
+  val words = transcriptText.trim().split(Regex("""\s+""")).count { it.isNotEmpty() }
+  val startMs = if (speechStartedAtMs > 0L) speechStartedAtMs else readyAtMs
+  val rawDurationMs = (speechEndedAtMs - startMs).coerceAtLeast(0L)
+  val effectiveDurationMs = if (rawDurationMs > 0L) rawDurationMs else (words * 360L)
+
+  val noiseFloorDb =
+    if (noiseFloorSamplesDb.isNotEmpty()) noiseFloorSamplesDb.average().toFloat() else -2f
+  val meanDb = if (speechRmsSamplesDb.isNotEmpty()) speechRmsSamplesDb.average().toFloat() else null
+  val peakDb = speechRmsSamplesDb.maxOrNull()
+  val varianceDb =
+    if (speechRmsSamplesDb.size > 1 && meanDb != null) {
+      speechRmsSamplesDb.map { (it - meanDb) * (it - meanDb) }.average().toFloat()
+    } else null
+
+  val snrMarginDb =
+    if (peakDb != null) (peakDb - noiseFloorDb).coerceAtLeast(0f) else 10f
+
+  if (
+    filterBackgroundVoices &&
+      speechRmsSamplesDb.size >= 4 &&
+      snrMarginDb < 2.2f &&
+      words <= 4
+  ) {
+    return TurnAcousticOutcome(voiceSignals = null, blockedAsBackgroundNoise = true)
+  }
+
+  val quietThresholdDb = maxOf(noiseFloorDb + 1.8f, (meanDb ?: noiseFloorDb) - 3.2f)
+  val pauseRatio =
+    if (speechRmsSamplesDb.size >= 5) {
+      val quietCount = speechRmsSamplesDb.count { it < quietThresholdDb }
+      (quietCount.toFloat() / speechRmsSamplesDb.size.toFloat()).coerceIn(0f, 0.9f)
+    } else {
+      0f
+    }
+
+  val activeSec = (effectiveDurationMs / 1000f) * (1f - pauseRatio * 0.65f)
+  val wps = if (activeSec >= 0.4f && words > 0) words / activeSec else null
+  val normalizedRmsMean = meanDb?.let { ((it + 2f) / 12f).coerceIn(0.02f, 1f) }
+  val normalizedRmsVar = varianceDb?.let { (it / 25f).coerceIn(0f, 1f) }
+
+  val signals =
+    VoiceProsodySignals(
+      speakingRateWordsPerSec = wps,
+      pauseRatio = pauseRatio,
+      rmsEnergyMean = normalizedRmsMean,
+      rmsEnergyVariance = normalizedRmsVar,
+      pitchMeanHz = null,
+      pitchVarianceHz = null,
+      utteranceDurationMs = effectiveDurationMs,
+      estimatedSnrDb = if (speechRmsSamplesDb.isNotEmpty()) (snrMarginDb + 4f) else 10f,
+      speakerQualityOk = !isBluetoothScoActive,
+      capturedAtMs = nowMs,
+    )
+  return TurnAcousticOutcome(voiceSignals = signals, blockedAsBackgroundNoise = false)
 }

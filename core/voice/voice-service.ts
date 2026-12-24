@@ -145,6 +145,10 @@ export class VoiceService {
     };
   }
 
+  public getOwnerVoiceprint(username: string) {
+    return voiceProfileManager.getOwnerVoiceprint(username);
+  }
+
   public listVoiceProfiles(): IVoiceIdentityProfile[] {
     return voiceProfileManager.listProfiles();
   }

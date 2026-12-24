@@ -9,5 +9,6 @@ export const personaService = new PersonaService(personaRepository, promptCompos
 serviceRegistry.register('core:persona-service', personaService);
 
 export * from './contracts/types';
+export * from './affective-cues';
 export { personaRepository } from './repositories/persona-repository';
 export { promptComposer } from './composer/prompt-composer';
