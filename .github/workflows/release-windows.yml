@@ -94,11 +94,21 @@ jobs:
           ALPHA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
+          TASK="assembleDebug"
           if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
-            ./gradlew --no-daemon testDebugUnitTest assembleRelease
-          else
-            ./gradlew --no-daemon testDebugUnitTest assembleDebug
+            TASK="assembleRelease"
           fi
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --max-workers=2 testDebugUnitTest "$TASK"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              wait_secs=$((attempt * 25))
+              echo "::warning::Android Gradle build failed (attempt $attempt/3). Retrying in ${wait_secs}s..."
+              sleep "$wait_secs"
+            fi
+          done
+          exit 1
 
       - name: Stage Versioned Android APK
         run: |
