@@ -111,6 +111,30 @@ interface DiscordApiChannel {
   topic?: string | null;
 }
 
+export interface IDiscordMemberSummary {
+  userId: string;
+  username: string;
+  globalName?: string;
+  nick?: string;
+  displayName: string;
+  bot: boolean;
+  roleIds: string[];
+}
+
+export interface IDiscordManageMemberRoleResult {
+  ok: true;
+  action: 'add' | 'remove';
+  guildId: string;
+  userId: string;
+  memberDisplay: string;
+  username: string;
+  roleId: string;
+  roleName: string;
+  alreadyInState: boolean;
+  roleIdsAfter: string[];
+  reason?: string;
+}
+
 const DISCORD_API_BASE = 'https://discord.com/api/v10';
 const DISCORD_USER_AGENT = 'DiscordBot (https://alphagenesis.local, 1.0)';
 const SNOWFLAKE_RE = /^\d{15,22}$/;
@@ -772,6 +796,200 @@ export class DiscordExecutor implements IActionExecutor {
     }
   }
 
+  public static extractSnowflake(raw: unknown): string | null {
+    const clean = String(raw ?? '').trim();
+    if (!clean) return null;
+    const mentionOrId = /^(?:<[@#][!&]?(\d{15,22})>|(\d{15,22}))$/.exec(clean);
+    if (mentionOrId) {
+      return mentionOrId[1] || mentionOrId[2] || null;
+    }
+    const embeddedMention = /<[@#][!&]?(\d{15,22})>/.exec(clean);
+    return embeddedMention ? embeddedMention[1] : null;
+  }
+
+  public static normalizeMemberRecord(raw: unknown): IDiscordMemberSummary | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const rec = raw as {
+      user?: { id?: string; username?: string; global_name?: string; bot?: boolean };
+      nick?: string | null;
+      roles?: string[];
+    };
+    const userId = String(rec.user?.id || '').trim();
+    if (!SNOWFLAKE_RE.test(userId)) return null;
+    const username = String(rec.user?.username || 'usuario').trim();
+    const globalName = rec.user?.global_name ? String(rec.user.global_name).trim() : undefined;
+    const nick = rec.nick ? String(rec.nick).trim() : undefined;
+    const displayName = nick || globalName || username;
+    return {
+      userId,
+      username,
+      ...(globalName ? { globalName } : {}),
+      ...(nick ? { nick } : {}),
+      displayName,
+      bot: Boolean(rec.user?.bot),
+      roleIds: Array.isArray(rec.roles) ? rec.roles.map((r) => String(r).trim()).filter(Boolean) : []
+    };
+  }
+
+  public static async findGuildMembers(
+    token: string,
+    guildId: string,
+    query?: string,
+    limit = 15,
+    fetchOverride?: DiscordFetchProvider
+  ): Promise<IDiscordMemberSummary[]> {
+    const gId = assertDiscordSnowflake(guildId, 'guildId');
+    const safeLimit = Math.min(Math.max(Math.floor(Number(limit) || 15), 1), 50);
+    const rawQuery = String(query ?? '').trim();
+    const directId = DiscordExecutor.extractSnowflake(rawQuery);
+
+    if (directId) {
+      try {
+        const rawMember = await DiscordExecutor.request(
+          token,
+          `/guilds/${gId}/members/${directId}`,
+          { method: 'GET' },
+          fetchOverride
+        );
+        const normalized = DiscordExecutor.normalizeMemberRecord(rawMember);
+        return normalized ? [normalized] : [];
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('404')) {
+          return [];
+        }
+        throw err;
+      }
+    }
+
+    const cleanQuery = rawQuery.replace(/^@+/, '').trim();
+    const filterMatches = (items: IDiscordMemberSummary[], needle: string) => {
+      const lower = needle.toLowerCase();
+      return items
+        .filter((m) => {
+          const hay = [m.userId, m.username, m.globalName || '', m.nick || '', m.displayName]
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(lower);
+        })
+        .slice(0, safeLimit);
+    };
+
+    if (cleanQuery) {
+      try {
+        const searched = (await DiscordExecutor.request(
+          token,
+          `/guilds/${gId}/members/search?query=${encodeURIComponent(cleanQuery)}&limit=${safeLimit}`,
+          { method: 'GET' },
+          fetchOverride
+        )) as unknown[];
+        if (Array.isArray(searched)) {
+          const normalized = searched
+            .map((m) => DiscordExecutor.normalizeMemberRecord(m))
+            .filter((m): m is IDiscordMemberSummary => Boolean(m));
+          if (normalized.length > 0) {
+            return normalized.slice(0, safeLimit);
+          }
+        }
+      } catch {
+        // Fallback abajo usando listado /members?limit=100 si el endpoint search falla o requiere paginado
+      }
+
+      const listedRaw = (await DiscordExecutor.request(
+        token,
+        `/guilds/${gId}/members?limit=100`,
+        { method: 'GET' },
+        fetchOverride
+      )) as unknown[];
+      const all = Array.isArray(listedRaw)
+        ? listedRaw
+            .map((m) => DiscordExecutor.normalizeMemberRecord(m))
+            .filter((m): m is IDiscordMemberSummary => Boolean(m))
+        : [];
+      return filterMatches(all, cleanQuery);
+    }
+
+    const listedRaw = (await DiscordExecutor.request(
+      token,
+      `/guilds/${gId}/members?limit=${safeLimit}`,
+      { method: 'GET' },
+      fetchOverride
+    )) as unknown[];
+    return Array.isArray(listedRaw)
+      ? listedRaw
+          .map((m) => DiscordExecutor.normalizeMemberRecord(m))
+          .filter((m): m is IDiscordMemberSummary => Boolean(m))
+          .slice(0, safeLimit)
+      : [];
+  }
+
+  public static async resolveGuildRole(
+    token: string,
+    guildId: string,
+    input: { roleId?: string; roleName?: string },
+    fetchOverride?: DiscordFetchProvider
+  ): Promise<DiscordApiRole> {
+    const gId = assertDiscordSnowflake(guildId, 'guildId');
+    const rolesRaw = (await DiscordExecutor.request(
+      token,
+      `/guilds/${gId}/roles`,
+      { method: 'GET' },
+      fetchOverride
+    )) as DiscordApiRole[];
+    const roles = Array.isArray(rolesRaw) ? rolesRaw : [];
+
+    const candidateId =
+      DiscordExecutor.extractSnowflake(input.roleId) ||
+      DiscordExecutor.extractSnowflake(input.roleName);
+    if (candidateId) {
+      const byId = roles.find((r) => String(r.id) === candidateId);
+      if (byId) return byId;
+      throw new Error(`No existe ningún rol con ID "${candidateId}" en el servidor ${gId}.`);
+    }
+
+    const rawName = String(input.roleName || '')
+      .trim()
+      .replace(/^@+/, '')
+      .trim();
+    if (!rawName) {
+      throw new Error('Debes indicar roleId o roleName para identificar el rol.');
+    }
+
+    const assignableRoles = roles.filter((r) => String(r.id) !== gId);
+    const lower = rawName.toLowerCase();
+
+    const exact = assignableRoles.filter((r) => String(r.name || '').trim().toLowerCase() === lower);
+    if (exact.length === 1) return exact[0];
+    if (exact.length > 1) return exact[0];
+
+    const starts = assignableRoles.filter((r) =>
+      String(r.name || '').trim().toLowerCase().startsWith(lower)
+    );
+    if (starts.length === 1) return starts[0];
+
+    const partial = assignableRoles.filter((r) =>
+      String(r.name || '').trim().toLowerCase().includes(lower)
+    );
+    if (partial.length === 1) return partial[0];
+    if (partial.length > 1) {
+      const sample = partial
+        .slice(0, 6)
+        .map((r) => `${r.name} (${r.id})`)
+        .join(', ');
+      throw new Error(`Hay varios roles que coinciden con "${rawName}": ${sample}. Indica el nombre exacto o el ID.`);
+    }
+
+    const available = assignableRoles
+      .slice()
+      .sort((a, b) => (b.position || 0) - (a.position || 0))
+      .slice(0, 12)
+      .map((r) => r.name)
+      .join(', ');
+    throw new Error(
+      `No encontré el rol "${rawName}" en el servidor. Roles disponibles: ${available || '(ninguno)'}.`
+    );
+  }
+
   public static async assignMemberRole(
     token: string,
     guildId: string,
@@ -792,6 +1010,179 @@ export class DiscordExecutor implements IActionExecutor {
       },
       fetchOverride
     );
+  }
+
+  public static async removeMemberRole(
+    token: string,
+    guildId: string,
+    userId: string,
+    roleId: string,
+    reason?: string,
+    fetchOverride?: DiscordFetchProvider
+  ): Promise<void> {
+    const gId = assertDiscordSnowflake(guildId, 'guildId');
+    const uId = assertDiscordSnowflake(userId, 'userId');
+    const rId = assertDiscordSnowflake(roleId, 'roleId');
+    await DiscordExecutor.request(
+      token,
+      `/guilds/${gId}/members/${uId}/roles/${rId}`,
+      {
+        method: 'DELETE',
+        reason
+      },
+      fetchOverride
+    );
+  }
+
+  public static async resolveAndManageMemberRole(
+    token: string,
+    guildId: string,
+    input: {
+      operation?: string;
+      userId?: string;
+      userQuery?: string;
+      roleId?: string;
+      roleName?: string;
+      reason?: string;
+      modLogChannelId?: string;
+      actorLabel?: string;
+    },
+    fetchOverride?: DiscordFetchProvider
+  ): Promise<IDiscordManageMemberRoleResult> {
+    const gId = assertDiscordSnowflake(guildId, 'guildId');
+    const rawOp = String(input.operation || 'add').trim().toLowerCase();
+    const op: 'add' | 'remove' =
+      rawOp === 'remove' || rawOp === 'quitar' || rawOp === 'remover' || rawOp === 'delete'
+        ? 'remove'
+        : 'add';
+
+    let member: IDiscordMemberSummary | null = null;
+    const directUserId =
+      DiscordExecutor.extractSnowflake(input.userId) ||
+      DiscordExecutor.extractSnowflake(input.userQuery);
+
+    if (directUserId) {
+      const found = await DiscordExecutor.findGuildMembers(token, gId, directUserId, 1, fetchOverride);
+      member = found[0] || null;
+      if (!member) {
+        throw new Error(`No encontré al usuario con ID ${directUserId} dentro del servidor.`);
+      }
+    } else {
+      const q = String(input.userQuery || input.userId || '').trim().replace(/^@+/, '');
+      if (!q) {
+        throw new Error('Debes indicar userId (@mención/ID) o userQuery (nombre del jugador) para cambiar su rol.');
+      }
+      const candidates = await DiscordExecutor.findGuildMembers(token, gId, q, 15, fetchOverride);
+      if (candidates.length === 0) {
+        throw new Error(`No encontré ningún jugador que coincida con "${q}" en este servidor.`);
+      }
+      const qLower = q.toLowerCase();
+      const exact = candidates.filter(
+        (m) =>
+          m.username.toLowerCase() === qLower ||
+          (m.globalName && m.globalName.toLowerCase() === qLower) ||
+          (m.nick && m.nick.toLowerCase() === qLower)
+      );
+      if (exact.length === 1) {
+        member = exact[0];
+      } else if (candidates.length === 1) {
+        member = candidates[0];
+      } else {
+        const list = (exact.length > 1 ? exact : candidates)
+          .slice(0, 6)
+          .map((m) => `${m.displayName} (@${m.username} · ID: ${m.userId})`)
+          .join(', ');
+        throw new Error(
+          `Encontré varios usuarios que coinciden con "${q}": ${list}. Menciona con @usuario o indica el ID exacto.`
+        );
+      }
+    }
+
+    const role = await DiscordExecutor.resolveGuildRole(
+      token,
+      gId,
+      { roleId: input.roleId, roleName: input.roleName },
+      fetchOverride
+    );
+
+    if (role.id === gId) {
+      throw new Error('El rol @everyone no se puede asignar ni quitar manualmente.');
+    }
+    if (role.managed) {
+      throw new Error(
+        `El rol "${role.name}" está gestionado automáticamente por una integración/bot de Discord y no se puede asignar manualmente a usuarios.`
+      );
+    }
+
+    const alreadyHasRole = member.roleIds.includes(String(role.id));
+    const reason =
+      String(input.reason || `Rol ${op === 'add' ? 'asignado' : 'retirado'} por Alpha`).trim().slice(0, 400);
+
+    try {
+      if (op === 'add') {
+        await DiscordExecutor.assignMemberRole(token, gId, member.userId, role.id, reason, fetchOverride);
+      } else {
+        await DiscordExecutor.removeMemberRole(token, gId, member.userId, role.id, reason, fetchOverride);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('(403)') || msg.includes('Permisos insuficientes')) {
+        throw new Error(
+          `Discord rechazó (403) ${op === 'add' ? 'asignar' : 'quitar'} el rol "${role.name}" a ${member.displayName}. Motivo: el rol del bot Alpha debe tener permiso "Gestionar Roles" (o Administrador) y estar POSICIONADO POR ENCIMA de "${role.name}" en Ajustes del Servidor -> Roles.`
+        );
+      }
+      throw err;
+    }
+
+    const roleIdsAfter =
+      op === 'add'
+        ? Array.from(new Set([...member.roleIds, String(role.id)]))
+        : member.roleIds.filter((r) => r !== String(role.id));
+
+    if (input.modLogChannelId && SNOWFLAKE_RE.test(String(input.modLogChannelId).trim())) {
+      try {
+        await DiscordExecutor.request(
+          token,
+          `/channels/${String(input.modLogChannelId).trim()}/messages`,
+          {
+            method: 'POST',
+            body: {
+              embeds: [
+                {
+                  title: op === 'add' ? '🏷️ Rol Asignado' : '🏷️ Rol Retirado',
+                  color: op === 'add' ? 0x10b981 : 0xf59e0b,
+                  description: `${op === 'add' ? 'Se añadió' : 'Se retiró'} el rol **${role.name}** (<@&${role.id}>) ${op === 'add' ? 'a' : 'de'} <@${member.userId}> (${member.displayName}).`,
+                  fields: [
+                    ...(input.actorLabel
+                      ? [{ name: 'Ejecutado por', value: input.actorLabel, inline: true }]
+                      : []),
+                    { name: 'Motivo', value: reason, inline: true }
+                  ],
+                  timestamp: new Date().toISOString()
+                }
+              ]
+            }
+          },
+          fetchOverride
+        );
+      } catch {
+        // Log opcional no bloqueante
+      }
+    }
+
+    return {
+      ok: true,
+      action: op,
+      guildId: gId,
+      userId: member.userId,
+      memberDisplay: member.displayName,
+      username: member.username,
+      roleId: String(role.id),
+      roleName: String(role.name),
+      alreadyInState: op === 'add' ? alreadyHasRole : !alreadyHasRole,
+      roleIdsAfter,
+      reason
+    };
   }
 
   private static async request(
@@ -1835,6 +2226,32 @@ export class DiscordExecutor implements IActionExecutor {
           pinned,
           warning: guildApplyWarning || undefined
         };
+      }
+
+      case 'find_members': {
+        const guildId = assertDiscordSnowflake(params.guildId, 'guildId');
+        const query = params.query ? String(params.query) : undefined;
+        const limit = typeof params.limit === 'number' ? params.limit : 15;
+        const members = await DiscordExecutor.findGuildMembers(token, guildId, query, limit);
+        return {
+          guildId,
+          total: members.length,
+          members
+        };
+      }
+
+      case 'manage_member_role': {
+        const guildId = assertDiscordSnowflake(params.guildId, 'guildId');
+        return await DiscordExecutor.resolveAndManageMemberRole(token, guildId, {
+          operation: params.action ? String(params.action) : params.mode ? String(params.mode) : 'add',
+          userId: params.userId ? String(params.userId) : undefined,
+          userQuery: params.userQuery ? String(params.userQuery) : undefined,
+          roleId: params.roleId ? String(params.roleId) : undefined,
+          roleName: params.roleName ? String(params.roleName) : undefined,
+          reason: params.reason ? String(params.reason) : undefined,
+          modLogChannelId: params.modLogChannelId ? String(params.modLogChannelId) : undefined,
+          actorLabel: params.actorLabel ? String(params.actorLabel) : 'Alpha Desktop'
+        });
       }
 
       default:

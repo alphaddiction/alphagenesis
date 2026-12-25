@@ -60,7 +60,8 @@ const UNTRUSTED_DATA_READ_TOOLS = new Set<string>([
   'vscode_get_diagnostics',
   'vscode_read_editor_buffer',
   'discord_inspect_server',
-  'discord_read_messages'
+  'discord_read_messages',
+  'discord_find_members'
 ]);
 
 const IDE_ONLY_READ_TOOLS = new Set<string>([
@@ -68,7 +69,8 @@ const IDE_ONLY_READ_TOOLS = new Set<string>([
   'vscode_get_diagnostics',
   'vscode_read_editor_buffer',
   'discord_inspect_server',
-  'discord_read_messages'
+  'discord_read_messages',
+  'discord_find_members'
 ]);
 
 const SESSION_APPROVAL_ELIGIBLE_TOOLS = new Set<string>([
@@ -80,10 +82,12 @@ const SESSION_APPROVAL_ELIGIBLE_TOOLS = new Set<string>([
   'discord_create_role',
   'discord_create_channel',
   'discord_update_channel_or_role',
+  'discord_manage_member_role',
   'discord_send_message',
   'discord_setup_webhook',
   'discord_create_banner',
-  'discord_configure_guild'
+  'discord_configure_guild',
+  'discord_configure_translate'
 ]);
 
 const ALWAYS_SINGLE_CONFIRM_TOOLS = new Set<string>([

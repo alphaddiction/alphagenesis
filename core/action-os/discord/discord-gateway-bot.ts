@@ -29,6 +29,10 @@ import {
   isDiscordMemberAdminAuthorized
 } from './discord-guild-store';
 import {
+  applyAutoTranslateChannelAssignment,
+  maybeAutoTranslateDiscordMessage
+} from './discord-translator';
+import {
   announceStreamLiveManually,
   normalizeStreamTarget,
   pollGuildStreamWatchers,
@@ -502,6 +506,62 @@ const DISCORD_SCOPED_CHAT_TOOLS: IToolDeclaration[] = [
       },
       required: ['name', 'startIso']
     }
+  },
+  {
+    name: 'discord_find_members',
+    description:
+      'Busca miembros/jugadores del servidor por nombre, apodo, @mención o ID Snowflake para conocer su userId exacto y los roles que tienen actualmente.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: { type: 'STRING', description: 'Nombre, apodo, @mención o ID Snowflake del miembro (opcional para listar).' },
+        limit: { type: 'NUMBER', description: 'Máximo de resultados (1..50, defecto 15).' }
+      }
+    }
+  },
+  {
+    name: 'discord_manage_member_role',
+    description:
+      'Asigna ("add") o quita ("remove") un rol REAL a un miembro existente del servidor mediante la API oficial de Discord. Úsala SIEMPRE que te pidan dar o quitar un rol a un jugador.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        action: { type: 'STRING', description: '"add" (añadir) o "remove" (quitar). Defecto "add".' },
+        userId: { type: 'STRING', description: 'ID Snowflake o mención <@id> del jugador.' },
+        userQuery: { type: 'STRING', description: 'Nombre de usuario o apodo si no se conoce el ID.' },
+        roleId: { type: 'STRING', description: 'ID Snowflake o <@&id> del rol.' },
+        roleName: { type: 'STRING', description: 'Nombre exacto o parcial del rol si no se conoce el ID.' },
+        reason: { type: 'STRING', description: 'Motivo para el log de auditoría.' }
+      }
+    }
+  },
+  {
+    name: 'discord_configure_translate',
+    description:
+      'Configura la Auto-Traducción ES <-> EN en canales del servidor directamente desde Discord (canales hispanos, ingleses o bilingües).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        enabled: { type: 'BOOLEAN', description: 'Activa o desactiva la auto-traducción.' },
+        spanishChannelIds: {
+          type: 'ARRAY',
+          description: 'Canales hispanos (traduce mensajes en inglés/otros al español).',
+          items: { type: 'STRING' }
+        },
+        englishChannelIds: {
+          type: 'ARRAY',
+          description: 'Canales en inglés (traduce mensajes en español al inglés).',
+          items: { type: 'STRING' }
+        },
+        bilingualChannelIds: {
+          type: 'ARRAY',
+          description: 'Canales bilingües ES <-> EN (traduce en ambos sentidos).',
+          items: { type: 'STRING' }
+        },
+        ignoreShortMessages: { type: 'BOOLEAN' },
+        replyAsEmbed: { type: 'BOOLEAN' }
+      }
+    }
   }
 ];
 
@@ -748,6 +808,55 @@ function buildSlashCommandDefinitions() {
         { name: 'palabras_clave', type: 3, description: 'Palabras clave separadas por comas', required: false },
         { name: 'canal_reglas', type: 7, description: 'Canal del que importar reglas', required: false }
       ]
+    },
+    {
+      name: 'rol',
+      type: 1,
+      description: 'Añade o quita un rol real a un jugador del servidor en el acto',
+      options: [
+        {
+          name: 'accion',
+          type: 3,
+          description: 'Añadir o quitar el rol',
+          required: true,
+          choices: [
+            { name: 'Añadir rol al jugador', value: 'add' },
+            { name: 'Quitar rol al jugador', value: 'remove' }
+          ]
+        },
+        { name: 'usuario', type: 6, description: 'Jugador al que asignar o quitar el rol', required: true },
+        { name: 'rol', type: 8, description: 'Rol de Discord a aplicar', required: true },
+        { name: 'motivo', type: 3, description: 'Motivo opcional del cambio', required: false }
+      ]
+    },
+    {
+      name: 'traductor',
+      type: 1,
+      description: 'Configura la Auto-Traducción ES <-> EN en los canales del servidor',
+      options: [
+        {
+          name: 'accion',
+          type: 3,
+          description: 'Modo del canal o acción del traductor',
+          required: true,
+          choices: [
+            { name: 'Marcar como canal HISPANO (EN → ES)', value: 'spanish' },
+            { name: 'Marcar como canal INGLÉS (ES → EN)', value: 'english' },
+            { name: 'Marcar como canal BILINGÜE (ES ↔ EN)', value: 'bilingual' },
+            { name: 'Activar traductor automático', value: 'enable' },
+            { name: 'Desactivar traductor automático', value: 'disable' },
+            { name: 'Quitar traducción de este canal', value: 'remove_channel' },
+            { name: 'Ver estado actual', value: 'status' },
+            { name: 'Limpiar todos los canales', value: 'clear' }
+          ]
+        },
+        {
+          name: 'canal',
+          type: 7,
+          description: 'Canal a configurar (por defecto el canal actual)',
+          required: false
+        }
+      ]
     }
   ];
 }
@@ -756,7 +865,7 @@ export function buildDiscordConfigMenuPayload(
   guildId: string,
   guildName: string,
   cfg: IDiscordGuildConfig,
-  page: 1 | 2 | 3 | 4 = 1
+  page: 1 | 2 | 3 | 4 | 5 = 1
 ): { embeds: unknown[]; components: unknown[] } {
   const adminRolesText =
     cfg.adminRoleIds.length > 0
@@ -784,12 +893,14 @@ export function buildDiscordConfigMenuPayload(
   const tempVoice = cfg.tempVoice;
   const streams = cfg.streams;
   const faq = cfg.knowledgeFaq;
+  const autoTr = cfg.autoTranslate;
 
-  const pageDescriptions: Record<1 | 2 | 3 | 4, string> = {
+  const pageDescriptions: Record<1 | 2 | 3 | 4 | 5, string> = {
     1: 'Configura directamente desde Discord los canales de **Entradas/Salidas**, el **canal de Logs**, y qué **Roles** pueden editar el servidor y moderar hablando con Alpha.',
     2: 'Ajustes de **Auto-Rol de entrada**, **canal dedicado de chat IA**, **banners automáticos** y textos personalizados.',
     3: 'Configura desde Discord **Auto-Moderación 24/7** (Anti-Scam, Anti-Invite, Anti-Raid, palabras bloqueadas), **Tickets Privados** y **Salas de Voz Temporales**.',
-    4: 'Configura **Avisos de Directos** (Twitch, YouTube, Kick, TikTok) y la **Base de Conocimiento / FAQ Viva** sin salir de Discord.'
+    4: 'Configura **Avisos de Directos** (Twitch, YouTube, Kick, TikTok) y la **Base de Conocimiento / FAQ Viva** sin salir de Discord.',
+    5: 'Configura la **Auto-Traducción ES ↔ EN** directamente desde Discord: elige canales hispanos, ingleses o bilingües y Alpha traducirá en segundo plano.'
   };
 
   const fields =
@@ -826,45 +937,78 @@ export function buildDiscordConfigMenuPayload(
               inline: true
             }
           ]
-        : [
-            {
-              name: '📡 Avisos de Directos',
-              value:
-                `Estado: **${streams.enabled ? 'ON' : 'OFF'}** · Canal defecto: ${
-                  streams.defaultChannelId ? `<#${streams.defaultChannelId}>` : 'Sin seleccionar'
-                } · Mención: ${
-                  streams.defaultMentionRoleId
-                    ? streams.defaultMentionRoleId === 'everyone' || streams.defaultMentionRoleId === 'here'
-                      ? `@${streams.defaultMentionRoleId}`
-                      : `<@&${streams.defaultMentionRoleId}>`
-                    : 'Sin mención'
-                } · Twitch API: ${streams.twitchClientId ? 'Configurada' : 'Pendiente (opcional)'}`,
-              inline: false
-            },
-            {
-              name: '🎥 Creadores Vigilados',
-              value:
-                streams.watchers.length > 0
-                  ? streams.watchers
-                      .slice(0, 8)
-                      .map((w) => `• **${w.platform.toUpperCase()}** \`${w.handle}\` → <#${w.channelId}> ${w.isLive ? '🔴 LIVE' : '⚪'}`)
-                      .join('\n')
-                  : 'Ninguno aún. Pulsa **➕ Añadir Streamer** o usa `/directos agregar`.',
-              inline: false
-            },
-            {
-              name: '📚 FAQ Viva del Servidor',
-              value: `IA FAQ: **${faq.enabled ? 'ON' : 'OFF'}** · Entradas guardadas: **${faq.entries.length}**`,
-              inline: false
-            }
-          ];
+        : page === 4
+          ? [
+              {
+                name: '📡 Avisos de Directos',
+                value:
+                  `Estado: **${streams.enabled ? 'ON' : 'OFF'}** · Canal defecto: ${
+                    streams.defaultChannelId ? `<#${streams.defaultChannelId}>` : 'Sin seleccionar'
+                  } · Mención: ${
+                    streams.defaultMentionRoleId
+                      ? streams.defaultMentionRoleId === 'everyone' || streams.defaultMentionRoleId === 'here'
+                        ? `@${streams.defaultMentionRoleId}`
+                        : `<@&${streams.defaultMentionRoleId}>`
+                      : 'Sin mención'
+                  } · Twitch API: ${streams.twitchClientId ? 'Configurada' : 'Pendiente (opcional)'}`,
+                inline: false
+              },
+              {
+                name: '🎥 Creadores Vigilados',
+                value:
+                  streams.watchers.length > 0
+                    ? streams.watchers
+                        .slice(0, 8)
+                        .map((w) => `• **${w.platform.toUpperCase()}** \`${w.handle}\` → <#${w.channelId}> ${w.isLive ? '🔴 LIVE' : '⚪'}`)
+                        .join('\n')
+                    : 'Ninguno aún. Pulsa **➕ Añadir Streamer** o usa `/directos agregar`.',
+                inline: false
+              },
+              {
+                name: '📚 FAQ Viva del Servidor',
+                value: `IA FAQ: **${faq.enabled ? 'ON' : 'OFF'}** · Entradas guardadas: **${faq.entries.length}**`,
+                inline: false
+              }
+            ]
+          : [
+              {
+                name: '🌐 Auto-Traducción ES ↔ EN',
+                value:
+                  `Estado: **${autoTr.enabled ? 'ON' : 'OFF'}** · Formato: **${autoTr.replyAsEmbed ? 'Embed' : 'Texto silencioso'}** · Filtrar ok/gg/xd: **${autoTr.ignoreShortMessages ? 'ON' : 'OFF'}**`,
+                inline: false
+              },
+              {
+                name: '🇪🇸 Canales Hispanos (Inglés/Otros → Español)',
+                value:
+                  autoTr.spanishChannelIds.length > 0
+                    ? autoTr.spanishChannelIds.map((c) => `<#${c}>`).join(', ')
+                    : 'Ninguno configurado',
+                inline: false
+              },
+              {
+                name: '🇬🇧 Canales Ingleses (Español → Inglés)',
+                value:
+                  autoTr.englishChannelIds.length > 0
+                    ? autoTr.englishChannelIds.map((c) => `<#${c}>`).join(', ')
+                    : 'Ninguno configurado',
+                inline: false
+              },
+              {
+                name: '🔄 Canales Bilingües (Autodetecta ES ↔ EN)',
+                value:
+                  autoTr.bilingualChannelIds.length > 0
+                    ? autoTr.bilingualChannelIds.map((c) => `<#${c}>`).join(', ')
+                    : 'Ninguno configurado',
+                inline: false
+              }
+            ];
 
   const embed = {
     title: `⚙️ Menú de Configuración de Alpha · ${guildName || 'Servidor'}`,
     description: pageDescriptions[page],
     color: page >= 3 ? 0x0ea5e9 : 0x6366f1,
     fields,
-    footer: { text: `Alpha Control Panel · Servidor ${guildId} · Página ${page}/4` }
+    footer: { text: `Alpha Control Panel · Servidor ${guildId} · Página ${page}/5` }
   };
 
   if (page === 2) {
@@ -930,7 +1074,8 @@ export function buildDiscordConfigMenuPayload(
           components: [
             { type: 2, style: 2, label: '← Pág 1', custom_id: 'alpha_cfg_page_1' },
             { type: 2, style: 1, label: 'AutoMod, Tickets y Voz (Pág 3) →', custom_id: 'alpha_cfg_page_3' },
-            { type: 2, style: 1, label: 'Directos y FAQ (Pág 4) →', custom_id: 'alpha_cfg_page_4' }
+            { type: 2, style: 1, label: 'Directos y FAQ (Pág 4) →', custom_id: 'alpha_cfg_page_4' },
+            { type: 2, style: 1, label: '🌐 Traductor (Pág 5) →', custom_id: 'alpha_cfg_page_5' }
           ]
         }
       ]
@@ -1020,7 +1165,8 @@ export function buildDiscordConfigMenuPayload(
             { type: 2, style: 1, label: 'Palabras / Timeout', custom_id: 'alpha_cfg_open_automod_modal' },
             { type: 2, style: 3, label: '🎫 Enviar Panel Tickets', custom_id: 'alpha_cfg_send_ticket_panel' },
             { type: 2, style: 2, label: '← Pág 2', custom_id: 'alpha_cfg_page_2' },
-            { type: 2, style: 1, label: 'Directos & FAQ →', custom_id: 'alpha_cfg_page_4' }
+            { type: 2, style: 1, label: 'Directos & FAQ →', custom_id: 'alpha_cfg_page_4' },
+            { type: 2, style: 1, label: '🌐 Traductor →', custom_id: 'alpha_cfg_page_5' }
           ]
         }
       ]
@@ -1081,6 +1227,90 @@ export function buildDiscordConfigMenuPayload(
               custom_id: 'alpha_cfg_toggle_faq'
             },
             { type: 2, style: 2, label: '← Pág 3', custom_id: 'alpha_cfg_page_3' },
+            { type: 2, style: 1, label: '🌐 Traductor (Pág 5) →', custom_id: 'alpha_cfg_page_5' },
+            { type: 2, style: 2, label: '🏠 Pág 1', custom_id: 'alpha_cfg_page_1' }
+          ]
+        }
+      ]
+    };
+  }
+
+  if (page === 5) {
+    return {
+      embeds: [embed],
+      components: [
+        {
+          type: 1,
+          components: [
+            {
+              type: 8,
+              custom_id: 'alpha_cfg_tr_es_chs',
+              placeholder: '🇪🇸 Canales Hispanos (traduce otros idiomas → Español)...',
+              channel_types: [0, 5],
+              min_values: 0,
+              max_values: 10
+            }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            {
+              type: 8,
+              custom_id: 'alpha_cfg_tr_en_chs',
+              placeholder: '🇬🇧 Canales Ingleses (traduce Español → Inglés)...',
+              channel_types: [0, 5],
+              min_values: 0,
+              max_values: 10
+            }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            {
+              type: 8,
+              custom_id: 'alpha_cfg_tr_bi_chs',
+              placeholder: '🔄 Canales Bilingües (autodetecta y traduce ES ↔ EN)...',
+              channel_types: [0, 5],
+              min_values: 0,
+              max_values: 10
+            }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            {
+              type: 2,
+              style: autoTr.enabled ? 3 : 2,
+              label: `Traductor: ${autoTr.enabled ? 'ON' : 'OFF'}`,
+              custom_id: 'alpha_cfg_toggle_tr'
+            },
+            {
+              type: 2,
+              style: autoTr.ignoreShortMessages ? 3 : 2,
+              label: `Filtrar gg/ok: ${autoTr.ignoreShortMessages ? 'ON' : 'OFF'}`,
+              custom_id: 'alpha_cfg_toggle_tr_short'
+            },
+            {
+              type: 2,
+              style: autoTr.replyAsEmbed ? 3 : 2,
+              label: `Modo: ${autoTr.replyAsEmbed ? 'Embed' : 'Texto'}`,
+              custom_id: 'alpha_cfg_toggle_tr_embed'
+            },
+            {
+              type: 2,
+              style: 4,
+              label: 'Limpiar Canales',
+              custom_id: 'alpha_cfg_tr_clear'
+            }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            { type: 2, style: 2, label: '← Pág 4', custom_id: 'alpha_cfg_page_4' },
             { type: 2, style: 2, label: '🏠 Pág 1', custom_id: 'alpha_cfg_page_1' }
           ]
         }
@@ -2569,6 +2799,64 @@ export class DiscordGatewayBotService {
         });
       }
 
+      case 'discord_find_members': {
+        const members = await DiscordExecutor.findGuildMembers(
+          this.token,
+          guildId,
+          args.query ? String(args.query) : undefined,
+          typeof args.limit === 'number' ? args.limit : 15,
+          this.customFetch || undefined
+        );
+        return { guildId, total: members.length, members };
+      }
+
+      case 'discord_manage_member_role': {
+        const cur = discordGuildStore.getGuildConfig(guildId);
+        return await DiscordExecutor.resolveAndManageMemberRole(
+          this.token,
+          guildId,
+          {
+            operation: args.action ? String(args.action) : 'add',
+            userId: args.userId ? String(args.userId) : undefined,
+            userQuery: args.userQuery ? String(args.userQuery) : undefined,
+            roleId: args.roleId ? String(args.roleId) : undefined,
+            roleName: args.roleName ? String(args.roleName) : undefined,
+            reason: args.reason ? String(args.reason) : undefined,
+            modLogChannelId: cur.modLogChannelId,
+            actorLabel: `<@${params.moderatorId}>`
+          },
+          this.customFetch || undefined
+        );
+      }
+
+      case 'discord_configure_translate': {
+        const cur = discordGuildStore.getGuildConfig(guildId);
+        let nextTr = { ...cur.autoTranslate };
+        const cleanArr = (v: unknown) =>
+          Array.isArray(v)
+            ? Array.from(new Set(v.map((c) => String(c).trim()).filter(Boolean)))
+            : undefined;
+        const esArr = cleanArr(args.spanishChannelIds);
+        const enArr = cleanArr(args.englishChannelIds);
+        const biArr = cleanArr(args.bilingualChannelIds);
+        if (esArr !== undefined) nextTr = applyAutoTranslateChannelAssignment(nextTr, 'spanish', esArr);
+        if (enArr !== undefined) nextTr = applyAutoTranslateChannelAssignment(nextTr, 'english', enArr);
+        if (biArr !== undefined) nextTr = applyAutoTranslateChannelAssignment(nextTr, 'bilingual', biArr);
+        if (typeof args.enabled === 'boolean') {
+          nextTr.enabled = args.enabled;
+        } else if (esArr?.length || enArr?.length || biArr?.length) {
+          nextTr.enabled = true;
+        }
+        if (typeof args.ignoreShortMessages === 'boolean') {
+          nextTr.ignoreShortMessages = args.ignoreShortMessages;
+        }
+        if (typeof args.replyAsEmbed === 'boolean') {
+          nextTr.replyAsEmbed = args.replyAsEmbed;
+        }
+        const saved = discordGuildStore.updateGuildConfig(guildId, { autoTranslate: nextTr });
+        return { updated: true, autoTranslate: saved.autoTranslate };
+      }
+
       default:
         throw new Error(`Herramienta no disponible en Discord: ${toolName}`);
     }
@@ -2630,7 +2918,8 @@ export class DiscordGatewayBotService {
       `Hablas en español natural, directo y útil. Canal actual: ${params.channelId}. Usuario: ${params.authorName} (ID: ${params.userId}).\n` +
       (params.isAuthorizedAdmin
         ? '- El usuario TIENE PERMISOS DE ADMINISTRACIÓN / ROL AUTORIZADO en este servidor.\n' +
-          '- Puedes editar el servidor directamente desde aquí usando las herramientas `discord_*`: crear roles/canales/blueprints, moderar (kick/ban/timeout/purge), activar Auto-Mod 24/7, Salas de Voz Temporales, Paneles de Tickets, Paneles de Roles por Botones, Eventos Programados, FAQ Viva, Avisos de Directos (Twitch/YouTube/Kick/TikTok) o banners animados GIF/PNG.\n' +
+          '- Puedes editar el servidor directamente desde aquí usando las herramientas `discord_*`: crear roles/canales/blueprints, añadir o quitar roles reales a miembros existentes (`discord_manage_member_role` / `discord_find_members`), moderar (kick/ban/timeout/purge), activar Auto-Mod 24/7, Auto-Traducción ES <-> EN por canales (`discord_configure_translate`), Salas de Voz Temporales, Paneles de Tickets, Paneles de Roles por Botones, Eventos Programados, FAQ Viva, Avisos de Directos (Twitch/YouTube/Kick/TikTok) o banners animados GIF/PNG.\n' +
+          '- REGLA CRÍTICA SOBRE ROLES: Para dar o quitar un rol a un usuario existente, ejecuta SIEMPRE `discord_manage_member_role` (buscando primero con `discord_find_members` si hace falta). NUNCA afirmes haber dado o quitado un rol sin que `discord_manage_member_role` devuelva `{ ok: true }`. Si Discord rechaza la operación (por ejemplo error 403 o jerarquía de roles), explica el error real.\n' +
           '- Cuando te pidan un banner con estética específica (por ejemplo dinosaurios, T-Rex, Sarco, pantano, volcán, templo antiguo o una escena concreta), usa `discord_create_banner` indicando `stylePrompt`, un `motif` acorde (`dino_primal`, `sarco_swamp`, `raptor_volcano`, `ziggurat_ruins`...) y, si ayuda a enriquecer la ilustración, dibuja además una escena vectorial `<g>...</g>` limpia sobre 960x420 en `customSvgScene` (usando `<path>`, `<circle>`, `<polygon>`). Si el usuario adjuntó una imagen en el mensaje, pasa su URL en `backgroundImageUrl`.\n' +
           '- Nunca modifiques ningún archivo fuera de Discord; tus herramientas están encapsuladas exclusivamente para este servidor Discord.'
         : '- El usuario NO tiene rol administrativo para modificar el servidor ni moderar. Responde solo de forma conversacional apoyándote en la FAQ del servidor si aplica, sin ejecutar acciones administrativas.') +
@@ -2780,12 +3069,33 @@ export class DiscordGatewayBotService {
       return;
     }
 
-    if (!cfg.chatEnabled) return;
-
     const botId = this.status.botId;
     const mentionRegex = botId ? new RegExp(`^<@!?${botId}>\\s*`, 'i') : null;
     const isPrefix = /^!(alpha|alpha-config)\b/i.test(rawContent);
     const isMention = Boolean(mentionRegex && mentionRegex.test(rawContent)) || (botId ? rawContent.includes(`<@${botId}>`) || rawContent.includes(`<@!${botId}>`) : false);
+
+    // Auto-Traducción silenciosa ES <-> EN en canales configurados (antes del filtro de mención)
+    if (!isPrefix && !isMention && cfg.autoTranslate?.enabled) {
+      try {
+        await maybeAutoTranslateDiscordMessage({
+          token: this.token,
+          guildId,
+          channelId,
+          messageId: String(data.id || ''),
+          authorId: author.id,
+          authorDisplay: member.nick || author.global_name || author.username || 'Jugador',
+          isBot: Boolean(author.bot),
+          content: rawContent,
+          guildConfig: cfg,
+          fetchOverride: this.customFetch || undefined
+        });
+      } catch {
+        // La auto-traducción es auxiliar y no debe interrumpir el flujo del chat
+      }
+    }
+
+    if (!cfg.chatEnabled) return;
+
     const isCommandChannel = Boolean(cfg.commandChannelId && cfg.commandChannelId === channelId);
 
     if (!isPrefix && !isMention && !isCommandChannel) {
@@ -3730,6 +4040,136 @@ export class DiscordGatewayBotService {
         }
         return;
       }
+
+      if (cmdName === 'rol') {
+        if (!isAuthorizedAdmin) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            '🔒 Solo administradores o roles autorizados pueden asignar o quitar roles a jugadores.'
+          );
+          return;
+        }
+        const rolOp = String(opts.get('accion') || 'add').toLowerCase() === 'remove' ? 'remove' : 'add';
+        const targetUserId = String(opts.get('usuario') || '').trim();
+        const targetRoleId = String(opts.get('rol') || '').trim();
+        const motivo = opts.get('motivo') ? String(opts.get('motivo')).trim() : undefined;
+
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+
+        try {
+          const out = await DiscordExecutor.resolveAndManageMemberRole(
+            this.token,
+            guildId,
+            {
+              operation: rolOp,
+              userId: targetUserId,
+              roleId: targetRoleId,
+              reason: motivo,
+              modLogChannelId: cfg.modLogChannelId,
+              actorLabel: `<@${userId}>`
+            },
+            this.customFetch || undefined
+          );
+          const verb = out.action === 'add' ? 'añadido' : 'retirado';
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            {
+              content:
+                `✅ Rol <@&${out.roleId}> (**${out.roleName}**) ${verb} correctamente ${out.action === 'add' ? 'a' : 'de'} <@${out.userId}> (${out.memberDisplay}).` +
+                (out.alreadyInState ? '\n_(Nota: el usuario ya estaba en ese estado en Discord)._' : '')
+            },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            {
+              content: `⚠️ No se pudo actualizar el rol: ${err instanceof Error ? err.message : 'Error desconocido'}`
+            },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cmdName === 'traductor') {
+        if (!isAuthorizedAdmin) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            '🔒 Solo administradores o roles autorizados pueden configurar la auto-traducción.'
+          );
+          return;
+        }
+        const act = String(opts.get('accion') || 'status').toLowerCase();
+        const targetCh = String(opts.get('canal') || channelId).trim();
+        let nextTr = { ...cfg.autoTranslate };
+        let msg = '';
+
+        if (act === 'spanish' || act === 'english' || act === 'bilingual') {
+          nextTr = applyAutoTranslateChannelAssignment(nextTr, act, [
+            ...((act === 'spanish'
+              ? nextTr.spanishChannelIds
+              : act === 'english'
+                ? nextTr.englishChannelIds
+                : nextTr.bilingualChannelIds) || []),
+            targetCh
+          ]);
+          nextTr.enabled = true;
+          discordGuildStore.updateGuildConfig(guildId, { autoTranslate: nextTr });
+          const modeLabel =
+            act === 'spanish'
+              ? '🇪🇸 HISPANO (traduce Inglés/otros → Español)'
+              : act === 'english'
+                ? '🇬🇧 INGLÉS (traduce Español → Inglés)'
+                : '🔄 BILINGÜE (traduce ES ↔ EN en ambos sentidos)';
+          msg = `✅ Canal <#${targetCh}> configurado como **${modeLabel}**. Auto-Traducción activada.`;
+        } else if (act === 'enable') {
+          nextTr.enabled = true;
+          discordGuildStore.updateGuildConfig(guildId, { autoTranslate: nextTr });
+          msg = '✅ Auto-Traducción ES ↔ EN **activada**.';
+        } else if (act === 'disable') {
+          nextTr.enabled = false;
+          discordGuildStore.updateGuildConfig(guildId, { autoTranslate: nextTr });
+          msg = '⏸️ Auto-Traducción ES ↔ EN **pausada**.';
+        } else if (act === 'remove_channel') {
+          nextTr = {
+            ...nextTr,
+            spanishChannelIds: nextTr.spanishChannelIds.filter((c) => c !== targetCh),
+            englishChannelIds: nextTr.englishChannelIds.filter((c) => c !== targetCh),
+            bilingualChannelIds: nextTr.bilingualChannelIds.filter((c) => c !== targetCh)
+          };
+          discordGuildStore.updateGuildConfig(guildId, { autoTranslate: nextTr });
+          msg = `🗑️ Canal <#${targetCh}> eliminado de la auto-traducción.`;
+        } else if (act === 'clear') {
+          nextTr = {
+            ...nextTr,
+            spanishChannelIds: [],
+            englishChannelIds: [],
+            bilingualChannelIds: []
+          };
+          discordGuildStore.updateGuildConfig(guildId, { autoTranslate: nextTr });
+          msg = '🧹 Se limpiaron todos los canales de auto-traducción.';
+        } else {
+          msg =
+            `🌐 **Estado Auto-Traducción (${cfg.autoTranslate.enabled ? 'ON' : 'OFF'}):**\n` +
+            `• Hispanos: ${cfg.autoTranslate.spanishChannelIds.map((c) => `<#${c}>`).join(', ') || 'Ninguno'}\n` +
+            `• Ingleses: ${cfg.autoTranslate.englishChannelIds.map((c) => `<#${c}>`).join(', ') || 'Ninguno'}\n` +
+            `• Bilingües: ${cfg.autoTranslate.bilingualChannelIds.map((c) => `<#${c}>`).join(', ') || 'Ninguno'}\n` +
+            `_También puedes configurarlo visualmente desde \`/alpha-config\` -> **Pág 5: Traductor**._`;
+        }
+
+        await this.replyEphemeral(interactionId, interactionToken, msg);
+        return;
+      }
     }
 
     // Type 3 = Select Menus y Botones (Menú Config + Tickets + Roles + Voz Temp + Anti-Raid)
@@ -4211,7 +4651,7 @@ export class DiscordGatewayBotService {
       }
 
       let nextCfg = cfg;
-      let page: 1 | 2 | 3 | 4 = 1;
+      let page: 1 | 2 | 3 | 4 | 5 = 1;
 
       if (cid === 'alpha_cfg_welcome_ch') {
         const ch = vals[0] || '';
@@ -4332,6 +4772,60 @@ export class DiscordGatewayBotService {
         nextCfg = discordGuildStore.updateGuildConfig(guildId, {
           knowledgeFaq: { ...cfg.knowledgeFaq, enabled: !cfg.knowledgeFaq.enabled }
         });
+      } else if (cid === 'alpha_cfg_tr_es_chs') {
+        page = 5;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          autoTranslate: {
+            ...applyAutoTranslateChannelAssignment(cfg.autoTranslate, 'spanish', vals),
+            ...(vals.length > 0 ? { enabled: true } : {})
+          }
+        });
+      } else if (cid === 'alpha_cfg_tr_en_chs') {
+        page = 5;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          autoTranslate: {
+            ...applyAutoTranslateChannelAssignment(cfg.autoTranslate, 'english', vals),
+            ...(vals.length > 0 ? { enabled: true } : {})
+          }
+        });
+      } else if (cid === 'alpha_cfg_tr_bi_chs') {
+        page = 5;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          autoTranslate: {
+            ...applyAutoTranslateChannelAssignment(cfg.autoTranslate, 'bilingual', vals),
+            ...(vals.length > 0 ? { enabled: true } : {})
+          }
+        });
+      } else if (cid === 'alpha_cfg_toggle_tr') {
+        page = 5;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          autoTranslate: { ...cfg.autoTranslate, enabled: !cfg.autoTranslate.enabled }
+        });
+      } else if (cid === 'alpha_cfg_toggle_tr_short') {
+        page = 5;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          autoTranslate: {
+            ...cfg.autoTranslate,
+            ignoreShortMessages: !cfg.autoTranslate.ignoreShortMessages
+          }
+        });
+      } else if (cid === 'alpha_cfg_toggle_tr_embed') {
+        page = 5;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          autoTranslate: { ...cfg.autoTranslate, replyAsEmbed: !cfg.autoTranslate.replyAsEmbed }
+        });
+      } else if (cid === 'alpha_cfg_tr_clear') {
+        page = 5;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          autoTranslate: {
+            ...cfg.autoTranslate,
+            spanishChannelIds: [],
+            englishChannelIds: [],
+            bilingualChannelIds: []
+          }
+        });
+      } else if (cid === 'alpha_cfg_page_5') {
+        page = 5;
       } else if (cid === 'alpha_cfg_page_4') {
         page = 4;
       } else if (cid === 'alpha_cfg_page_3') {

@@ -21,6 +21,12 @@ import {
   DiscordGatewaySocketLike
 } from '../discord/discord-gateway-bot';
 import { resetStreamMonitorCacheForTests } from '../discord/discord-stream-monitor';
+import {
+  applyAutoTranslateChannelAssignment,
+  resetTranslatorRuntimeState,
+  setDiscordTranslatorForTests
+} from '../discord/discord-translator';
+import { capabilityPolicyEngine } from '../../security-os/policy-engine';
 
 function mockJson(data: unknown, status = 200, headers?: Record<string, string>): Response {
   if (status === 204) {
@@ -43,6 +49,9 @@ async function runTests() {
   const botId = '222222222222222222';
   const ownerId = '100000000000000001';
   const generalCh = '444444444444444444';
+  const spanishCh = '444444444444444701';
+  const englishCh = '444444444444444702';
+  const bilingualCh = '444444444444444703';
   const logCh = '444444444444444999';
   const streamCh = '444444444444444888';
   const creatorVoiceCh = '555555555555555111';
@@ -52,6 +61,22 @@ async function runTests() {
   const rolePc = '888888888888888111';
   const roleMobile = '888888888888888222';
   const roleVerify = '888888888888888333';
+  const roleAboveBot = '888888888888888999';
+  const roleManaged = '888888888888888998';
+  const carlosId = '600000000000000777';
+
+  const mockMembersData = [
+    {
+      user: { id: carlosId, username: 'carlos_gamer', global_name: 'Carlos', bot: false },
+      nick: 'Carlos_Gamer',
+      roles: [roleVerify]
+    },
+    {
+      user: { id: '600000000000000009', username: 'jugador', global_name: 'Jugador', bot: false },
+      nick: 'Jugador',
+      roles: [] as string[]
+    }
+  ];
 
   const calls: Array<{
     url: string;
@@ -172,7 +197,51 @@ async function runTests() {
     if (urlStr.includes('/messages') && method === 'POST') {
       return mockJson({ id: 'msg_' + calls.length });
     }
+    if (urlStr.includes(`/guilds/${guildId}/roles`) && method === 'GET') {
+      return mockJson([
+        { id: guildId, name: '@everyone', position: 0 },
+        { id: rolePc, name: 'VIP', position: 5 },
+        { id: roleMobile, name: 'Cazador', position: 4 },
+        { id: roleVerify, name: 'Verificado', position: 2 },
+        { id: roleManaged, name: 'BoosterBot', position: 6, managed: true },
+        { id: roleAboveBot, name: 'SuperAdmin', position: 50 }
+      ]);
+    }
+    if (urlStr.includes(`/guilds/${guildId}/members/search`) && method === 'GET') {
+      const qMatch = /[?&]query=([^&]+)/.exec(urlStr);
+      const q = qMatch ? decodeURIComponent(qMatch[1]).toLowerCase() : '';
+      return mockJson(
+        mockMembersData.filter(
+          (m) =>
+            m.user.username.toLowerCase().includes(q) ||
+            (m.user.global_name || '').toLowerCase().includes(q) ||
+            (m.nick || '').toLowerCase().includes(q)
+        )
+      );
+    }
+    if (/\/guilds\/\d+\/members\/\d{15,22}$/.test(urlStr) && method === 'GET') {
+      const uid = urlStr.split('/').pop() || '';
+      const found = mockMembersData.find((m) => m.user.id === uid);
+      return found ? mockJson(found) : mockJson({ message: 'Unknown Member' }, 404);
+    }
+    if (urlStr.includes(`/guilds/${guildId}/members?limit=`) && method === 'GET') {
+      return mockJson(mockMembersData);
+    }
     if (urlStr.includes('/roles/') && (method === 'PUT' || method === 'DELETE')) {
+      const roleMatch = /\/members\/(\d+)\/roles\/(\d+)$/.exec(urlStr);
+      if (roleMatch && roleMatch[2] === roleAboveBot) {
+        return mockJson({ message: 'Missing Permissions' }, 403);
+      }
+      if (roleMatch) {
+        const targetM = mockMembersData.find((m) => m.user.id === roleMatch[1]);
+        if (targetM) {
+          if (method === 'PUT' && !targetM.roles.includes(roleMatch[2])) {
+            targetM.roles.push(roleMatch[2]);
+          } else if (method === 'DELETE') {
+            targetM.roles = targetM.roles.filter((r) => r !== roleMatch[2]);
+          }
+        }
+      }
       return mockJson(null, 204);
     }
     if (method === 'DELETE' || method === 'PATCH') {
@@ -763,8 +832,342 @@ async function runTests() {
     DiscordBannerEngine.setFrameRenderer(null);
     DiscordExecutor.setBannerArtGeneratorForTests(null);
 
+    // ------------------------------------------------------------------
+    // TEST 8: Roles reales en miembros (/rol, manage_member_role, find_members, 403 jerarquía y policy)
+    // ------------------------------------------------------------------
+    const foundMembersRes = (await execInstance.execute({
+      actionId: 'find_carlos',
+      workspaceId: guildId,
+      executorId: 'discord',
+      name: 'discord:find_members',
+      description: 'Buscar jugador',
+      status: 'Running' as never,
+      parameters: { operation: 'find_members', guildId, query: 'carlos' },
+      createdAt: '',
+      updatedAt: '',
+      metadata: {}
+    })) as { total: number; members: Array<{ userId: string; username: string }> };
+    assert.strictEqual(foundMembersRes.total, 1);
+    assert.strictEqual(foundMembersRes.members[0].userId, carlosId);
+
+    // Política de seguridad: find_members es read-only allow; manage_member_role pide confirmación
+    const findPolicy = capabilityPolicyEngine.evaluateTool({
+      toolName: 'discord_find_members',
+      args: { guildId, query: 'carlos' },
+      workspacePath: tmpDir
+    });
+    assert.strictEqual(findPolicy.decision, 'allow');
+    const rolePolicy = capabilityPolicyEngine.evaluateTool({
+      toolName: 'discord_manage_member_role',
+      args: { guildId, action: 'add', userQuery: 'Carlos', roleName: 'VIP' },
+      workspacePath: tmpDir
+    });
+    assert.strictEqual(rolePolicy.decision, 'confirm');
+
+    // Añadir rol VIP a Carlos por nombre de usuario + nombre de rol -> PUT API + log
+    const assignRes = (await execInstance.execute({
+      actionId: 'role_add_carlos',
+      workspaceId: guildId,
+      executorId: 'discord',
+      name: 'discord:manage_member_role',
+      description: 'Asignar rol VIP',
+      status: 'Running' as never,
+      parameters: {
+        operation: 'manage_member_role',
+        guildId,
+        action: 'add',
+        userQuery: 'Carlos',
+        roleName: 'VIP',
+        modLogChannelId: logCh
+      },
+      createdAt: '',
+      updatedAt: '',
+      metadata: {}
+    })) as { ok: boolean; action: string; userId: string; roleId: string; roleIdsAfter: string[] };
+    assert.strictEqual(assignRes.ok, true);
+    assert.strictEqual(assignRes.action, 'add');
+    assert.strictEqual(assignRes.roleId, rolePc);
+    assert.ok(assignRes.roleIdsAfter.includes(rolePc));
+    assert.ok(
+      calls.some(
+        (c) => c.method === 'PUT' && c.url.endsWith(`/guilds/${guildId}/members/${carlosId}/roles/${rolePc}`)
+      ),
+      'Debe llamar PUT /members/{user}/roles/{role}'
+    );
+    assert.ok(
+      calls.some((c) => c.url.endsWith(`/channels/${logCh}/messages`) && JSON.stringify(c.body || {}).includes('Rol Asignado')),
+      'Debe registrar auditoría en modLogChannelId'
+    );
+
+    // Quitar rol mediante comando /rol dentro de Discord
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '920000000000000018',
+      token: 'tok_rol_remove',
+      type: 2,
+      guild_id: guildId,
+      channel_id: generalCh,
+      member: { user: { id: ownerId, username: 'Owner' }, roles: [], permissions: '0' },
+      data: {
+        name: 'rol',
+        options: [
+          { name: 'accion', value: 'remove' },
+          { name: 'usuario', value: carlosId },
+          { name: 'rol', value: rolePc },
+          { name: 'motivo', value: 'Fin temporada' }
+        ]
+      }
+    });
+    assert.ok(
+      calls.some(
+        (c) => c.method === 'DELETE' && c.url.endsWith(`/guilds/${guildId}/members/${carlosId}/roles/${rolePc}`)
+      ),
+      '/rol remove debe ejecutar DELETE /members/{user}/roles/{role}'
+    );
+    assert.ok(
+      calls.some(
+        (c) =>
+          c.url.includes('/webhooks/') &&
+          c.url.includes('tok_rol_remove') &&
+          String(c.body?.content || '').includes('retirado correctamente')
+      )
+    );
+
+    // Error 403 por jerarquía superior debe reportarse claramente sin mentir
+    await assert.rejects(
+      () =>
+        execInstance.execute({
+          actionId: 'role_403',
+          workspaceId: guildId,
+          executorId: 'discord',
+          name: 'discord:role_403',
+          description: 'Rol jerarquía 403',
+          status: 'Running' as never,
+          parameters: {
+            operation: 'manage_member_role',
+            guildId,
+            action: 'add',
+            userId: carlosId,
+            roleName: 'SuperAdmin'
+          },
+          createdAt: '',
+          updatedAt: '',
+          metadata: {}
+        }),
+      /POSICIONADO POR ENCIMA.*SuperAdmin/i
+    );
+
+    // Rol gestionado por bot/integración rechazado limpiamente
+    await assert.rejects(
+      () =>
+        execInstance.execute({
+          actionId: 'role_managed',
+          workspaceId: guildId,
+          executorId: 'discord',
+          name: 'discord:role_managed',
+          description: 'Rol gestionado',
+          status: 'Running' as never,
+          parameters: {
+            operation: 'manage_member_role',
+            guildId,
+            action: 'add',
+            userId: carlosId,
+            roleName: 'BoosterBot'
+          },
+          createdAt: '',
+          updatedAt: '',
+          metadata: {}
+        }),
+      /gestionado automáticamente/i
+    );
+
+    // ------------------------------------------------------------------
+    // TEST 9: Auto-Traducción ES <-> EN (Panel Pág 5, /traductor, filtros y menciones)
+    // ------------------------------------------------------------------
+    const trCalls: Array<{ text: string; targetLang: string }> = [];
+    setDiscordTranslatorForTests(async ({ text, targetLang }) => {
+      trCalls.push({ text, targetLang });
+      if (targetLang === 'es') {
+        return {
+          targetLang: 'es',
+          detectedLang: 'en',
+          translatedText: text.replace('Hello everyone, where is the boss today?', 'Hola a todos, ¿dónde está el jefe hoy?').replace('Good luck [[ALPHA_TOK_0]]', 'Buena suerte [[ALPHA_TOK_0]]')
+        };
+      }
+      return {
+        targetLang: 'en',
+        detectedLang: 'es',
+        translatedText: text.includes('torneo')
+          ? 'Does anyone know what time today\'s tournament starts?'
+          : 'Welcome to the server [[ALPHA_TOK_0]]!'
+      };
+    });
+
+    // Abrir página 5 desde navegación del menú /alpha-config y seleccionar canales hispanos/ingleses
+    const page4Menu = buildDiscordConfigMenuPayload(guildId, 'TestGuild', discordGuildStore.getGuildConfig(guildId), 4);
+    assert.ok(JSON.stringify(page4Menu.components).includes('alpha_cfg_page_5'));
+
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '920000000000000019',
+      token: 'tok_tr_es',
+      type: 3,
+      guild_id: guildId,
+      channel_id: generalCh,
+      member: { user: { id: ownerId, username: 'Owner' }, roles: [], permissions: '0' },
+      data: { custom_id: 'alpha_cfg_tr_es_chs', values: [spanishCh] }
+    });
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '920000000000000020',
+      token: 'tok_tr_en',
+      type: 3,
+      guild_id: guildId,
+      channel_id: generalCh,
+      member: { user: { id: ownerId, username: 'Owner' }, roles: [], permissions: '0' },
+      data: { custom_id: 'alpha_cfg_tr_en_chs', values: [englishCh] }
+    });
+
+    // Configurar canal bilingüe mediante slash /traductor
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '920000000000000021',
+      token: 'tok_tr_bi',
+      type: 2,
+      guild_id: guildId,
+      channel_id: bilingualCh,
+      member: { user: { id: ownerId, username: 'Owner' }, roles: [], permissions: '0' },
+      data: {
+        name: 'traductor',
+        options: [{ name: 'accion', value: 'bilingual' }]
+      }
+    });
+
+    // Exclusividad entre grupos (mover canal sin duplicarlo)
+    const assignedConflictCheck = applyAutoTranslateChannelAssignment(
+      discordGuildStore.getGuildConfig(guildId).autoTranslate,
+      'spanish',
+      [spanishCh, englishCh]
+    );
+    assert.strictEqual(assignedConflictCheck.englishChannelIds.includes(englishCh), false);
+
+    // 9a. Mensaje en inglés dentro de canal hispano -> traduce al español referenciando mensaje
+    const prevCalls = calls.length;
+    await gateway.handleRawMessage(
+      JSON.stringify({
+        op: 0,
+        s: 201,
+        t: 'MESSAGE_CREATE',
+        d: {
+          id: '500000000000000001',
+          guild_id: guildId,
+          channel_id: spanishCh,
+          content: 'Hello everyone, where is the boss today?',
+          author: { id: carlosId, username: 'carlos_gamer', global_name: 'Carlos', bot: false },
+          member: { roles: [], permissions: '0' }
+        }
+      })
+    );
+    const trEsPost = calls.slice(prevCalls).find((c) => c.method === 'POST' && c.url.endsWith(`/channels/${spanishCh}/messages`));
+    assert.ok(trEsPost, 'Debe publicar traducción EN->ES en canal hispano');
+    assert.ok(String(trEsPost!.body?.content || '').includes('🇪🇸 ES'));
+    assert.strictEqual((trEsPost!.body?.message_reference as { message_id?: string })?.message_id, '500000000000000001');
+    assert.strictEqual((trEsPost!.body?.allowed_mentions as { replied_user?: boolean })?.replied_user, false);
+
+    // 9b. Mensaje ya en español dentro de canal hispano -> se ignora sin llamar al traductor
+    const beforeSameLangCalls = trCalls.length;
+    await gateway.handleRawMessage(
+      JSON.stringify({
+        op: 0,
+        s: 202,
+        t: 'MESSAGE_CREATE',
+        d: {
+          id: '500000000000000002',
+          guild_id: guildId,
+          channel_id: spanishCh,
+          content: 'Hola chicos, ¿alguien quiere ir a por recursos ahora?',
+          author: { id: carlosId, username: 'carlos_gamer', global_name: 'Carlos', bot: false },
+          member: { roles: [], permissions: '0' }
+        }
+      })
+    );
+    assert.strictEqual(trCalls.length, beforeSameLangCalls, 'Mensaje en español en canal hispano NO debe llamar traductor');
+
+    // 9c. Mensaje en español dentro de canal inglés -> traduce al inglés
+    await gateway.handleRawMessage(
+      JSON.stringify({
+        op: 0,
+        s: 203,
+        t: 'MESSAGE_CREATE',
+        d: {
+          id: '500000000000000003',
+          guild_id: guildId,
+          channel_id: englishCh,
+          content: '¿Alguien sabe a qué hora empieza el torneo de hoy?',
+          author: { id: carlosId, username: 'carlos_gamer', global_name: 'Carlos', bot: false },
+          member: { roles: [], permissions: '0' }
+        }
+      })
+    );
+    assert.ok(
+      calls.some(
+        (c) =>
+          c.method === 'POST' &&
+          c.url.endsWith(`/channels/${englishCh}/messages`) &&
+          String(c.body?.content || '').includes('🇬🇧 EN')
+      ),
+      'Debe traducir ES->EN en canal inglés'
+    );
+
+    // 9d. Canal bilingüe conserva menciones <@id> y salta "gg", links y bots
+    await gateway.handleRawMessage(
+      JSON.stringify({
+        op: 0,
+        s: 204,
+        t: 'MESSAGE_CREATE',
+        d: {
+          id: '500000000000000004',
+          guild_id: guildId,
+          channel_id: bilingualCh,
+          content: `Good luck <@${carlosId}>`,
+          author: { id: '600000000000000009', username: 'jugador', bot: false },
+          member: { roles: [], permissions: '0' }
+        }
+      })
+    );
+    assert.ok(
+      calls.some(
+        (c) =>
+          c.method === 'POST' &&
+          c.url.endsWith(`/channels/${bilingualCh}/messages`) &&
+          String(c.body?.content || '').includes(`Buena suerte <@${carlosId}>`)
+      ),
+      'Canal bilingüe debe traducir y preservar menciones <@id>'
+    );
+
+    const beforeNoiseCount = trCalls.length;
+    for (const noise of [
+      { id: '500000000000000005', content: 'gg', bot: false },
+      { id: '500000000000000006', content: 'https://twitch.tv/lost', bot: false },
+      { id: '500000000000000007', content: '!alpha status', bot: false },
+      { id: '500000000000000008', content: 'Hello everyone, this is a bot!', bot: true }
+    ]) {
+      await gateway.handleRawMessage(
+        JSON.stringify({
+          op: 0,
+          s: 210,
+          t: 'MESSAGE_CREATE',
+          d: {
+            id: noise.id,
+            guild_id: guildId,
+            channel_id: bilingualCh,
+            content: noise.content,
+            author: { id: botId, username: 'Noise', bot: noise.bot },
+            member: { roles: [], permissions: '0' }
+          }
+        })
+      );
+    }
+    assert.strictEqual(trCalls.length, beforeNoiseCount, 'Bots, comandos, links y "gg" no deben traducirse');
+
     gateway.stop(true);
-    console.log('✅ Discord Auto-Mod, Live Streams (Twitch/YT/Kick/TikTok), Tickets, Temp Voice, Role Panels, FAQ, Events & Upgraded Dino/AI Banners tests passed! Calls:', calls.length);
+    console.log('✅ Discord Auto-Mod, Live Streams, Tickets, Temp Voice, Role Panels, Live Roles (/rol), Auto-Translate (/traductor ES<->EN), FAQ, Events & Banners tests passed! Calls:', calls.length);
   } finally {
     DiscordBannerEngine.setFrameRenderer(null);
     DiscordExecutor.setBannerArtGeneratorForTests(null);
@@ -774,6 +1177,7 @@ async function runTests() {
     resetAutoModRuntimeState();
     resetCommunityRuntimeState();
     resetStreamMonitorCacheForTests();
+    resetTranslatorRuntimeState();
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {}

@@ -1856,6 +1856,68 @@ export class ActionToolBridge {
             },
             required: ['guildId']
           }
+        },
+        {
+          name: 'discord_find_members',
+          description:
+            '[PERSONAL PROPIETARIO] Busca jugadores/miembros en un servidor de Discord por nombre, apodo, @mención o ID Snowflake y devuelve sus userId y roles actuales.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              guildId: { type: 'STRING', description: 'ID Snowflake del servidor Discord.' },
+              query: { type: 'STRING', description: 'Nombre, apodo, @mención o ID Snowflake a buscar (opcional para listar).' },
+              limit: { type: 'NUMBER', description: 'Máximo de resultados (1..50, por defecto 15).' }
+            },
+            required: ['guildId']
+          }
+        },
+        {
+          name: 'discord_manage_member_role',
+          description:
+            '[PERSONAL PROPIETARIO] Añade o quita un rol real a un miembro existente del servidor Discord (PUT/DELETE API). Resuelve usuario y rol automáticamente por mención/ID/nombre.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              guildId: { type: 'STRING', description: 'ID Snowflake del servidor Discord.' },
+              action: { type: 'STRING', description: '"add" (añadir) o "remove" (quitar). Por defecto "add".' },
+              userId: { type: 'STRING', description: 'ID Snowflake o mención <@id> del usuario.' },
+              userQuery: { type: 'STRING', description: 'Nombre visible, usuario o apodo si no sabes su ID exacto.' },
+              roleId: { type: 'STRING', description: 'ID Snowflake o <@&id> del rol.' },
+              roleName: { type: 'STRING', description: 'Nombre exacto o aproximado del rol si no sabes su ID.' },
+              reason: { type: 'STRING', description: 'Motivo en el registro de auditoría.' }
+            },
+            required: ['guildId']
+          }
+        },
+        {
+          name: 'discord_configure_translate',
+          description:
+            '[PERSONAL PROPIETARIO] Activa o configura la Auto-Traducción ES <-> EN en canales del servidor Discord (canales hispanos, ingleses o bilingües).',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              guildId: { type: 'STRING', description: 'ID Snowflake del servidor Discord.' },
+              enabled: { type: 'BOOLEAN', description: 'Activa o desactiva el traductor automático.' },
+              spanishChannelIds: {
+                type: 'ARRAY',
+                description: 'Canales hispanos: los mensajes en inglés u otro idioma se traducen al español.',
+                items: { type: 'STRING' }
+              },
+              englishChannelIds: {
+                type: 'ARRAY',
+                description: 'Canales en inglés: los mensajes en español se traducen al inglés.',
+                items: { type: 'STRING' }
+              },
+              bilingualChannelIds: {
+                type: 'ARRAY',
+                description: 'Canales bilingües ES <-> EN: traduce en ambos sentidos.',
+                items: { type: 'STRING' }
+              },
+              ignoreShortMessages: { type: 'BOOLEAN' },
+              replyAsEmbed: { type: 'BOOLEAN' }
+            },
+            required: ['guildId']
+          }
         }
       );
     }
@@ -3404,6 +3466,86 @@ export class ActionToolBridge {
               : {})
           });
           result = { updated: true, config: next };
+          break;
+        }
+
+        case 'discord_find_members': {
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:find-members',
+            description: 'Buscar miembros/jugadores en servidor Discord',
+            workspacePath,
+            parameters: {
+              operation: 'find_members',
+              guildId: toolArgs?.guildId,
+              query: toolArgs?.query,
+              limit: toolArgs?.limit
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_manage_member_role': {
+          const guildId = String(toolArgs?.guildId || '').trim();
+          const guildCfg = /^\d{15,22}$/.test(guildId)
+            ? discordGuildStore.getGuildConfig(guildId)
+            : undefined;
+          result = await this.runExecutorAction({
+            executorId: 'discord',
+            name: 'discord:manage-member-role',
+            description: `${String(toolArgs?.action || 'add') === 'remove' ? 'Quitar' : 'Añadir'} rol a miembro en Discord`,
+            workspacePath,
+            parameters: {
+              operation: 'manage_member_role',
+              guildId,
+              action: toolArgs?.action || 'add',
+              userId: toolArgs?.userId,
+              userQuery: toolArgs?.userQuery,
+              roleId: toolArgs?.roleId,
+              roleName: toolArgs?.roleName,
+              reason: toolArgs?.reason,
+              modLogChannelId: guildCfg?.modLogChannelId
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'discord_configure_translate': {
+          const guildId = String(toolArgs?.guildId || '').trim();
+          if (!/^\d{15,22}$/.test(guildId)) {
+            throw new Error('guildId inválido. Indica un ID Snowflake válido de Discord.');
+          }
+          const cleanIds = (v: unknown) =>
+            Array.isArray(v)
+              ? Array.from(new Set(v.map((x) => String(x).trim()).filter(Boolean)))
+              : undefined;
+          const prev = discordGuildStore.getGuildConfig(guildId);
+          const next = discordGuildStore.updateGuildConfig(guildId, {
+            autoTranslate: {
+              ...prev.autoTranslate,
+              ...(typeof toolArgs?.enabled === 'boolean' ? { enabled: toolArgs.enabled } : {}),
+              ...(cleanIds(toolArgs?.spanishChannelIds) !== undefined
+                ? { spanishChannelIds: cleanIds(toolArgs?.spanishChannelIds)! }
+                : {}),
+              ...(cleanIds(toolArgs?.englishChannelIds) !== undefined
+                ? { englishChannelIds: cleanIds(toolArgs?.englishChannelIds)! }
+                : {}),
+              ...(cleanIds(toolArgs?.bilingualChannelIds) !== undefined
+                ? { bilingualChannelIds: cleanIds(toolArgs?.bilingualChannelIds)! }
+                : {}),
+              ...(typeof toolArgs?.ignoreShortMessages === 'boolean'
+                ? { ignoreShortMessages: toolArgs.ignoreShortMessages }
+                : {}),
+              ...(typeof toolArgs?.replyAsEmbed === 'boolean'
+                ? { replyAsEmbed: toolArgs.replyAsEmbed }
+                : {})
+            }
+          });
+          result = { updated: true, autoTranslate: next.autoTranslate };
           break;
         }
 

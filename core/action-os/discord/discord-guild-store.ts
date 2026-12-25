@@ -110,6 +110,15 @@ export interface IDiscordKnowledgeFaqSettings {
   entries: IDiscordFaqEntry[];
 }
 
+export interface IDiscordAutoTranslateSettings {
+  enabled: boolean;
+  spanishChannelIds: string[];
+  englishChannelIds: string[];
+  bilingualChannelIds: string[];
+  ignoreShortMessages: boolean;
+  replyAsEmbed: boolean;
+}
+
 export interface IDiscordGuildConfig {
   guildId: string;
   guildName?: string;
@@ -136,6 +145,7 @@ export interface IDiscordGuildConfig {
   rolePanels: IDiscordRolePanel[];
   knowledgeFaq: IDiscordKnowledgeFaqSettings;
   streams: IDiscordStreamSettings;
+  autoTranslate: IDiscordAutoTranslateSettings;
   updatedAt: string;
 }
 
@@ -203,6 +213,17 @@ export function createDefaultStreamSettings(): IDiscordStreamSettings {
   };
 }
 
+export function createDefaultAutoTranslateSettings(): IDiscordAutoTranslateSettings {
+  return {
+    enabled: false,
+    spanishChannelIds: [],
+    englishChannelIds: [],
+    bilingualChannelIds: [],
+    ignoreShortMessages: true,
+    replyAsEmbed: false
+  };
+}
+
 export function createDefaultGuildConfig(guildId: string, guildName?: string): IDiscordGuildConfig {
   return {
     guildId,
@@ -225,6 +246,7 @@ export function createDefaultGuildConfig(guildId: string, guildName?: string): I
     rolePanels: [],
     knowledgeFaq: createDefaultKnowledgeFaqSettings(),
     streams: createDefaultStreamSettings(),
+    autoTranslate: createDefaultAutoTranslateSettings(),
     updatedAt: new Date().toISOString()
   };
 }
@@ -339,6 +361,29 @@ function mergeGuildConfig(
       : current.streams?.watchers || []
   };
 
+  const cleanChannelIds = (list: unknown, fallback: string[]) =>
+    Array.isArray(list)
+      ? Array.from(new Set(list.map((c) => String(c).trim()).filter(Boolean)))
+      : fallback;
+
+  const nextAutoTranslate: IDiscordAutoTranslateSettings = {
+    ...createDefaultAutoTranslateSettings(),
+    ...(current.autoTranslate || {}),
+    ...(patch.autoTranslate || {}),
+    spanishChannelIds: cleanChannelIds(
+      patch.autoTranslate?.spanishChannelIds,
+      current.autoTranslate?.spanishChannelIds || []
+    ),
+    englishChannelIds: cleanChannelIds(
+      patch.autoTranslate?.englishChannelIds,
+      current.autoTranslate?.englishChannelIds || []
+    ),
+    bilingualChannelIds: cleanChannelIds(
+      patch.autoTranslate?.bilingualChannelIds,
+      current.autoTranslate?.bilingualChannelIds || []
+    )
+  };
+
   const nextRolePanels = Array.isArray(patch.rolePanels)
     ? patch.rolePanels
     : Array.isArray(current.rolePanels)
@@ -370,6 +415,7 @@ function mergeGuildConfig(
     rolePanels: nextRolePanels,
     knowledgeFaq: nextKnowledgeFaq,
     streams: nextStreams,
+    autoTranslate: nextAutoTranslate,
     updatedAt: patch.updatedAt || new Date().toISOString()
   };
 }
