@@ -1918,6 +1918,22 @@ export class ActionToolBridge {
             },
             required: ['guildId']
           }
+        },
+        {
+          name: 'discord_configure_changelog',
+          description:
+            '[PERSONAL PROPIETARIO] Configura el canal donde Alpha publica automáticamente las novedades de Discord y versión de Alpha al actualizarse.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              guildId: { type: 'STRING', description: 'ID Snowflake del servidor Discord.' },
+              enabled: { type: 'BOOLEAN', description: 'Activa o desactiva avisos automáticos al actualizar.' },
+              channelId: { type: 'STRING', description: 'ID del canal donde publicar las novedades de Discord.' },
+              mentionRoleId: { type: 'STRING', description: 'Opcional: ID de rol, "everyone", "here" o vacío.' },
+              sendPreviewNow: { type: 'BOOLEAN', description: 'Si true, publica ahora las novedades actuales en el canal configurado.' }
+            },
+            required: ['guildId']
+          }
         }
       );
     }
@@ -3546,6 +3562,33 @@ export class ActionToolBridge {
             }
           });
           result = { updated: true, autoTranslate: next.autoTranslate };
+          break;
+        }
+
+        case 'discord_configure_changelog': {
+          const guildId = String(toolArgs?.guildId || '').trim();
+          if (!/^\d{15,22}$/.test(guildId)) {
+            throw new Error('guildId inválido. Indica un ID Snowflake válido de Discord.');
+          }
+          const prev = discordGuildStore.getGuildConfig(guildId);
+          const channelId =
+            typeof toolArgs?.channelId === 'string'
+              ? toolArgs.channelId.trim() || undefined
+              : prev.changelog?.channelId;
+          const next = discordGuildStore.updateGuildConfig(guildId, {
+            changelog: {
+              ...prev.changelog,
+              enabled:
+                typeof toolArgs?.enabled === 'boolean'
+                  ? toolArgs.enabled
+                  : Boolean(channelId || prev.changelog?.enabled),
+              channelId,
+              ...(typeof toolArgs?.mentionRoleId === 'string'
+                ? { mentionRoleId: toolArgs.mentionRoleId.trim() || undefined }
+                : {})
+            }
+          });
+          result = { updated: true, changelog: next.changelog };
           break;
         }
 

@@ -13,6 +13,7 @@ import { discordGuildStore } from '../discord/discord-guild-store';
 import { evaluateMessageAutoMod, resetAutoModRuntimeState } from '../discord/discord-automod';
 import {
   buildGuildFaqPromptContext,
+  findDirectFaqAutoReplyMatch,
   resetCommunityRuntimeState
 } from '../discord/discord-community-features';
 import {
@@ -27,6 +28,10 @@ import {
   setDiscordTranslatorForTests
 } from '../discord/discord-translator';
 import { capabilityPolicyEngine } from '../../security-os/policy-engine';
+import {
+  resetChangelogRuntimeState,
+  setChangelogVersionForTests
+} from '../discord/discord-changelog';
 
 function mockJson(data: unknown, status = 200, headers?: Record<string, string>): Response {
   if (status === 204) {
@@ -297,7 +302,7 @@ async function runTests() {
     const menuP3 = buildDiscordConfigMenuPayload(guildId, 'Lost Company', discordGuildStore.getGuildConfig(guildId), 3);
     const menuP4 = buildDiscordConfigMenuPayload(guildId, 'Lost Company', discordGuildStore.getGuildConfig(guildId), 4);
     assert.strictEqual(menuP3.components.length, 5);
-    assert.strictEqual(menuP4.components.length, 4);
+    assert.strictEqual(menuP4.components.length, 5);
 
     // ------------------------------------------------------------------
     // TEST 1: Auto-Moderación 24/7 + Anti-Raid en Discord
@@ -1166,8 +1171,294 @@ async function runTests() {
     }
     assert.strictEqual(trCalls.length, beforeNoiseCount, 'Bots, comandos, links y "gg" no deben traducirse');
 
+    // ------------------------------------------------------------------
+    // TEST 10: Auto-respuesta FAQ en chat abierto sin @mención, Responder sin @ping, y allowPublicChat:false
+    // ------------------------------------------------------------------
+    discordGuildStore.updateGuildConfig(guildId, {
+      allowPublicChat: false,
+      knowledgeFaq: {
+        enabled: true,
+        autoReplyInChat: true,
+        entries: [
+          {
+            id: 'faq_limite_de_tribu',
+            topic: 'Límite de Tribu',
+            keywords: ['cuantos podemos ser en la tribu', 'limite de tribu', 'tribu', 'miembros tribu'],
+            answer: 'Máximo 3 miembros activos por tribu.',
+            updatedAt: new Date().toISOString()
+          }
+        ]
+      }
+    });
+
+    // 10a. Jugador normal pregunta sin @mencionar en un canal normal -> responde automáticamente la FAQ
+    const faqCallsBefore = calls.length;
+    await gateway.handleRawMessage(
+      JSON.stringify({
+        op: 0,
+        s: 220,
+        t: 'MESSAGE_CREATE',
+        d: {
+          id: '500000000000000020',
+          guild_id: guildId,
+          channel_id: generalCh,
+          content: 'cuantos podemos ser en la tribu?',
+          author: { id: '600000000000000009', username: 'jugador', bot: false },
+          member: { roles: [], permissions: '0' }
+        }
+      })
+    );
+    const faqAutoPost = calls.slice(faqCallsBefore).find(
+      (c) =>
+        c.method === 'POST' &&
+        c.url.endsWith(`/channels/${generalCh}/messages`) &&
+        String(c.body?.content || '').includes('Máximo 3 miembros activos por tribu')
+    );
+    assert.ok(faqAutoPost, 'Debe responder FAQ automáticamente en chat abierto sin @mención');
+    assert.strictEqual(
+      (faqAutoPost!.body?.message_reference as { message_id?: string })?.message_id,
+      '500000000000000020'
+    );
+
+    // 10b. Cooldown evita spam inmediato en el mismo canal si repiten enseguida
+    const faqCooldownBefore = calls.length;
+    await gateway.handleRawMessage(
+      JSON.stringify({
+        op: 0,
+        s: 221,
+        t: 'MESSAGE_CREATE',
+        d: {
+          id: '500000000000000021',
+          guild_id: guildId,
+          channel_id: generalCh,
+          content: 'cuantos caben por tribu?',
+          author: { id: carlosId, username: 'carlos_gamer', bot: false },
+          member: { roles: [], permissions: '0' }
+        }
+      })
+    );
+    assert.strictEqual(
+      calls.slice(faqCooldownBefore).some((c) => c.method === 'POST' && c.url.endsWith(`/channels/${generalCh}/messages`)),
+      false,
+      'Cooldown debe evitar responder dos veces en segundos al mismo tema en el mismo canal'
+    );
+
+    // 10c. Jugador menciona a @Alpha con pregunta FAQ incluso con allowPublicChat:false -> responde FAQ sin candado
+    const faqMentionBefore = calls.length;
+    await gateway.handleRawMessage(
+      JSON.stringify({
+        op: 0,
+        s: 222,
+        t: 'MESSAGE_CREATE',
+        d: {
+          id: '500000000000000022',
+          guild_id: guildId,
+          channel_id: generalCh,
+          content: `<@${botId}> cuantos podemos ser en la tribu?`,
+          author: { id: '600000000000000009', username: 'jugador', bot: false },
+          member: { roles: [], permissions: '0' }
+        }
+      })
+    );
+    assert.ok(
+      calls
+        .slice(faqMentionBefore)
+        .some(
+          (c) =>
+            c.method === 'POST' &&
+            c.url.endsWith(`/channels/${generalCh}/messages`) &&
+            String(c.body?.content || '').includes('Máximo 3 miembros activos por tribu')
+        ),
+      'Mención de usuario no-admin con pregunta FAQ debe recibir respuesta en lugar de bloqueo'
+    );
+
+    // 10d. Frase casual no interrogativa ("mi tribu esta farmeando") NO debe disparar auto-FAQ
+    assert.strictEqual(
+      findDirectFaqAutoReplyMatch(
+        discordGuildStore.getGuildConfig(guildId),
+        'mi tribu esta farmeando metal cerca del pantano'
+      ),
+      null
+    );
+
+    // 10e. Citar/Responder a un mensaje del bot sin @ping en texto activa isReplyToBot (pasa si allowPublicChat:true o FAQ)
+    const replyNoPingBefore = calls.length;
+    await gateway.handleRawMessage(
+      JSON.stringify({
+        op: 0,
+        s: 223,
+        t: 'MESSAGE_CREATE',
+        d: {
+          id: '500000000000000023',
+          guild_id: guildId,
+          channel_id: generalCh,
+          content: 'cuantos podemos ser en la tribu?',
+          referenced_message: { author: { id: botId }, content: '¿En qué te ayudo?' },
+          author: { id: '600000000000000009', username: 'jugador', bot: false },
+          member: { roles: [], permissions: '0' }
+        }
+      })
+    );
+    assert.ok(
+      calls
+        .slice(replyNoPingBefore)
+        .some(
+          (c) =>
+            c.method === 'POST' &&
+            c.url.endsWith(`/channels/${generalCh}/messages`) &&
+            String(c.body?.content || '').includes('Máximo 3 miembros activos por tribu')
+        ),
+      'Responder/citar al bot debe detectarse incluso sin @ping'
+    );
+
+    // 10f. Toggle Auto-Chat FAQ OFF en Página 4 desactiva respuesta espontánea sin mención
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '920000000000000025',
+      token: 'tok_faq_auto_toggle',
+      type: 3,
+      guild_id: guildId,
+      channel_id: generalCh,
+      member: { user: { id: ownerId, username: 'Owner' }, roles: [], permissions: '0' },
+      data: { custom_id: 'alpha_cfg_toggle_faq_autoreply' }
+    });
+    assert.strictEqual(discordGuildStore.getGuildConfig(guildId).knowledgeFaq.autoReplyInChat, false);
+
+    // ------------------------------------------------------------------
+    // TEST 11: Auto-Changelog Solo-Discord (/alpha-config Pág 6, /changelog, sin duplicar y solo cambios Discord)
+    // ------------------------------------------------------------------
+    const menuP5 = buildDiscordConfigMenuPayload(guildId, 'Lost Company', discordGuildStore.getGuildConfig(guildId), 5);
+    const menuP6 = buildDiscordConfigMenuPayload(guildId, 'Lost Company', discordGuildStore.getGuildConfig(guildId), 6);
+    assert.ok(JSON.stringify(menuP5.components).includes('alpha_cfg_page_6'));
+    assert.ok(JSON.stringify(menuP6.components).includes('alpha_cfg_changelog_ch'));
+    assert.ok(JSON.stringify(menuP6.components).includes('alpha_cfg_test_changelog'));
+
+    // Política de seguridad: discord_configure_changelog exige confirmación en Desktop
+    const clPolicy = capabilityPolicyEngine.evaluateTool({
+      toolName: 'discord_configure_changelog',
+      args: { guildId, channelId: streamCh, enabled: true },
+      workspacePath: tmpDir
+    });
+    assert.strictEqual(clPolicy.decision, 'confirm');
+
+    // Configurar canal de changelog mediante Página 6 del menú interactivo
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '920000000000000026',
+      token: 'tok_cl_ch',
+      type: 3,
+      guild_id: guildId,
+      channel_id: generalCh,
+      member: { user: { id: ownerId, username: 'Owner' }, roles: [], permissions: '0' },
+      data: { custom_id: 'alpha_cfg_changelog_ch', values: [streamCh] }
+    });
+    assert.strictEqual(discordGuildStore.getGuildConfig(guildId).changelog.enabled, true);
+    assert.strictEqual(discordGuildStore.getGuildConfig(guildId).changelog.channelId, streamCh);
+
+    // Botón Probar Último Changelog -> envía embed filtrado (solo Discord) sin bloquear auto-anuncio real
+    const clPreviewBefore = calls.length;
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '920000000000000027',
+      token: 'tok_cl_preview',
+      type: 3,
+      guild_id: guildId,
+      channel_id: generalCh,
+      member: { user: { id: ownerId, username: 'Owner' }, roles: [], permissions: '0' },
+      data: { custom_id: 'alpha_cfg_test_changelog' }
+    });
+    const previewPost = calls
+      .slice(clPreviewBefore)
+      .find((c) => c.method === 'POST' && c.url.endsWith(`/channels/${streamCh}/messages`));
+    assert.ok(previewPost, 'Debe enviar prueba del changelog solo-Discord al canal configurado');
+    const previewEmbedStr = JSON.stringify(previewPost!.body || {});
+    assert.ok(previewEmbedStr.includes('v0.1.15'));
+    assert.strictEqual(previewEmbedStr.includes('Android'), false, 'No debe filtrar cambios de Android/PC al canal Discord');
+
+    // 11a. Si la versión nueva de Alpha NO toca Discord (ej. 0.9.99-pc-only) -> NO publica nada
+    setChangelogVersionForTests('0.9.99-pc-only');
+    const pcOnlyBefore = calls.length;
+    await gateway.handleRawMessage(
+      JSON.stringify({
+        op: 0,
+        s: 230,
+        t: 'GUILD_CREATE',
+        d: { id: guildId, name: 'Lost Company', owner_id: ownerId, member_count: 50 }
+      })
+    );
+    assert.strictEqual(
+      calls
+        .slice(pcOnlyBefore)
+        .some(
+          (c) =>
+            c.method === 'POST' &&
+            c.url.endsWith(`/channels/${streamCh}/messages`) &&
+            JSON.stringify(c.body || {}).includes('Nueva Actualización de Alpha Bot')
+        ),
+      false,
+      'Versiones sin novedades de Discord NO deben publicar en Discord'
+    );
+
+    // 11b. Al detectar actualización v0.1.15 (con cambios de Discord) -> publica una sola vez y guarda lastAnnouncedVersion
+    setChangelogVersionForTests('0.1.15');
+    const v15Before = calls.length;
+    await gateway.handleRawMessage(
+      JSON.stringify({
+        op: 0,
+        s: 231,
+        t: 'GUILD_CREATE',
+        d: { id: guildId, name: 'Lost Company', owner_id: ownerId, member_count: 50 }
+      })
+    );
+    assert.ok(
+      calls
+        .slice(v15Before)
+        .some(
+          (c) =>
+            c.method === 'POST' &&
+            c.url.endsWith(`/channels/${streamCh}/messages`) &&
+            JSON.stringify(c.body || {}).includes('Nueva Actualización de Alpha Bot · v0.1.15')
+        ),
+      'Debe anunciar automáticamente las novedades de Discord al detectar nueva versión'
+    );
+    assert.strictEqual(discordGuildStore.getGuildConfig(guildId).changelog.lastAnnouncedVersion, '0.1.15');
+
+    // Reinicio posterior en la misma versión NO duplica
+    const repeatBootBefore = calls.length;
+    await gateway.handleRawMessage(
+      JSON.stringify({
+        op: 0,
+        s: 232,
+        t: 'GUILD_CREATE',
+        d: { id: guildId, name: 'Lost Company', owner_id: ownerId, member_count: 50 }
+      })
+    );
+    assert.strictEqual(
+      calls
+        .slice(repeatBootBefore)
+        .some(
+          (c) =>
+            c.method === 'POST' &&
+            c.url.endsWith(`/channels/${streamCh}/messages`) &&
+            JSON.stringify(c.body || {}).includes('Nueva Actualización de Alpha Bot')
+        ),
+      false,
+      'No debe repetir el anuncio en reinicios posteriores de la misma versión'
+    );
+
+    // Slash /changelog desactivar & estado funciona sin errores
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '920000000000000028',
+      token: 'tok_cl_off',
+      type: 2,
+      guild_id: guildId,
+      channel_id: generalCh,
+      member: { user: { id: ownerId, username: 'Owner' }, roles: [], permissions: '0' },
+      data: { name: 'changelog', options: [{ name: 'accion', value: 'desactivar' }] }
+    });
+    assert.strictEqual(discordGuildStore.getGuildConfig(guildId).changelog.enabled, false);
+
+    setChangelogVersionForTests(null);
+
     gateway.stop(true);
-    console.log('✅ Discord Auto-Mod, Live Streams, Tickets, Temp Voice, Role Panels, Live Roles (/rol), Auto-Translate (/traductor ES<->EN), FAQ, Events & Banners tests passed! Calls:', calls.length);
+    console.log('✅ Discord Auto-Mod, Live Streams, Tickets, Temp Voice, Role Panels, Live Roles (/rol), Auto-Translate (/traductor ES<->EN), FAQ Auto-Chat, Update Changelog & Banners tests passed! Calls:', calls.length);
   } finally {
     DiscordBannerEngine.setFrameRenderer(null);
     DiscordExecutor.setBannerArtGeneratorForTests(null);
@@ -1178,6 +1469,7 @@ async function runTests() {
     resetCommunityRuntimeState();
     resetStreamMonitorCacheForTests();
     resetTranslatorRuntimeState();
+    resetChangelogRuntimeState();
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {}

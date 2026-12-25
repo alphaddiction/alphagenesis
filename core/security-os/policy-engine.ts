@@ -87,7 +87,8 @@ const SESSION_APPROVAL_ELIGIBLE_TOOLS = new Set<string>([
   'discord_setup_webhook',
   'discord_create_banner',
   'discord_configure_guild',
-  'discord_configure_translate'
+  'discord_configure_translate',
+  'discord_configure_changelog'
 ]);
 
 const ALWAYS_SINGLE_CONFIRM_TOOLS = new Set<string>([

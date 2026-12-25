@@ -119,6 +119,13 @@ export interface IDiscordAutoTranslateSettings {
   replyAsEmbed: boolean;
 }
 
+export interface IDiscordChangelogSettings {
+  enabled: boolean;
+  channelId?: string;
+  mentionRoleId?: string;
+  lastAnnouncedVersion?: string;
+}
+
 export interface IDiscordGuildConfig {
   guildId: string;
   guildName?: string;
@@ -146,6 +153,7 @@ export interface IDiscordGuildConfig {
   knowledgeFaq: IDiscordKnowledgeFaqSettings;
   streams: IDiscordStreamSettings;
   autoTranslate: IDiscordAutoTranslateSettings;
+  changelog: IDiscordChangelogSettings;
   updatedAt: string;
 }
 
@@ -224,6 +232,15 @@ export function createDefaultAutoTranslateSettings(): IDiscordAutoTranslateSetti
   };
 }
 
+export function createDefaultChangelogSettings(): IDiscordChangelogSettings {
+  return {
+    enabled: false,
+    channelId: undefined,
+    mentionRoleId: undefined,
+    lastAnnouncedVersion: undefined
+  };
+}
+
 export function createDefaultGuildConfig(guildId: string, guildName?: string): IDiscordGuildConfig {
   return {
     guildId,
@@ -247,6 +264,7 @@ export function createDefaultGuildConfig(guildId: string, guildName?: string): I
     knowledgeFaq: createDefaultKnowledgeFaqSettings(),
     streams: createDefaultStreamSettings(),
     autoTranslate: createDefaultAutoTranslateSettings(),
+    changelog: createDefaultChangelogSettings(),
     updatedAt: new Date().toISOString()
   };
 }
@@ -384,6 +402,30 @@ function mergeGuildConfig(
     )
   };
 
+  const nextChangelog: IDiscordChangelogSettings = {
+    ...createDefaultChangelogSettings(),
+    ...(current.changelog || {}),
+    ...(patch.changelog || {}),
+    channelId:
+      patch.changelog && 'channelId' in patch.changelog
+        ? patch.changelog.channelId
+          ? String(patch.changelog.channelId).trim()
+          : undefined
+        : current.changelog?.channelId,
+    mentionRoleId:
+      patch.changelog && 'mentionRoleId' in patch.changelog
+        ? patch.changelog.mentionRoleId
+          ? String(patch.changelog.mentionRoleId).trim()
+          : undefined
+        : current.changelog?.mentionRoleId,
+    lastAnnouncedVersion:
+      patch.changelog && 'lastAnnouncedVersion' in patch.changelog
+        ? patch.changelog.lastAnnouncedVersion
+          ? String(patch.changelog.lastAnnouncedVersion).trim()
+          : undefined
+        : current.changelog?.lastAnnouncedVersion
+  };
+
   const nextRolePanels = Array.isArray(patch.rolePanels)
     ? patch.rolePanels
     : Array.isArray(current.rolePanels)
@@ -416,6 +458,7 @@ function mergeGuildConfig(
     knowledgeFaq: nextKnowledgeFaq,
     streams: nextStreams,
     autoTranslate: nextAutoTranslate,
+    changelog: nextChangelog,
     updatedAt: patch.updatedAt || new Date().toISOString()
   };
 }

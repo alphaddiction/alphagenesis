@@ -19,10 +19,13 @@ const MOVE_MEMBERS_BIT = '16777216'; // 1 << 24
 const voiceOccupancy = new Map<string, Map<string, Set<string>>>();
 // Mapa en RAM: guildId:userId -> channelId anterior
 const userCurrentVoiceChannel = new Map<string, string>();
+// Cooldown anti-spam para auto-respuestas FAQ en chat abierto: guildId:channelId:entryId -> timestamp
+const faqAutoReplyCooldowns = new Map<string, number>();
 
 export function resetCommunityRuntimeState(): void {
   voiceOccupancy.clear();
   userCurrentVoiceChannel.clear();
+  faqAutoReplyCooldowns.clear();
 }
 
 function getGuildVoiceMap(guildId: string): Map<string, Set<string>> {
@@ -683,6 +686,164 @@ export async function handleRolePanelButtonClick(params: {
 // 4. BASE DE CONOCIMIENTO / FAQ VIVO DEL SERVIDOR
 // ---------------------------------------------------------------------------
 
+const FAQ_STOPWORDS = new Set<string>([
+  'de', 'del', 'la', 'el', 'los', 'las', 'un', 'una', 'unos', 'unas', 'en', 'y', 'o', 'a', 'al',
+  'que', 'como', 'cual', 'cuales', 'donde', 'cuando', 'cuanto', 'cuanta', 'cuantos', 'cuantas',
+  'quien', 'quienes', 'por', 'para', 'con', 'sin', 'sobre', 'se', 'me', 'te', 'nos', 'os', 'le', 'les',
+  'es', 'son', 'hay', 'ser', 'estar', 'esta', 'estan', 'tener', 'tengo', 'tiene', 'tienen',
+  'poder', 'puedo', 'puede', 'podemos', 'pueden', 'alguien', 'algun', 'alguna', 'sabe', 'saben', 'sabes',
+  'hola', 'buenas', 'buenos', 'dias', 'tardes', 'noches', 'porfa', 'favor', 'gracias', 'oye', 'hey',
+  'the', 'and', 'for', 'are', 'with', 'this', 'that', 'can', 'how', 'many', 'much', 'what', 'when', 'where',
+  'servidor', 'server', 'juego', 'alpha', 'bot'
+]);
+
+const FAQ_QUESTION_INTENT_RE =
+  /[?¿]|\b(?:cuant[oa]s?|com[oa]|cual(?:es)?|donde|cuando|quien(?:es)?|que\s+(?:es|son|hay|tal|pasa|hacemos)|se\s+puede[n]?|podemos|puedo|pueden|limite|maximo|minimo|permitid[oa]s?|prohibid[oa]s?|reglas?|normas?|alguien\s+sabe|sab[ei]s|funciona|horario|hay\s+que|how\s+many|what\s+is|can\s+we|rules?)\b/i;
+
+function normalizeFaqText(raw: string): string {
+  return String(raw || '')
+    .replace(/https?:\/\/[^\s]+/gi, ' ')
+    .replace(/<[@#][!&]?\d{15,22}>/g, ' ')
+    .replace(/<a?:[a-zA-Z0-9_]{1,64}:\d{15,22}>/g, ' ')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stemFaqToken(t: string): string {
+  if (t.length <= 3) return t;
+  if (t.length >= 6 && t.endsWith('es') && !t.endsWith('tes') && !t.endsWith('ses')) {
+    return t.slice(0, -2);
+  }
+  if (t.length >= 5 && t.endsWith('s') && !t.endsWith('ss')) {
+    return t.slice(0, -1);
+  }
+  return t;
+}
+
+function tokenizeFaqContent(raw: string): string[] {
+  const norm = normalizeFaqText(raw);
+  if (!norm) return [];
+  const rawWords = norm.split(/\s+/).filter(Boolean);
+  const filtered = rawWords
+    .filter((w) => w.length >= 2 && !FAQ_STOPWORDS.has(w))
+    .map(stemFaqToken);
+  return Array.from(new Set(filtered));
+}
+
+export function canTriggerFaqAutoReply(
+  guildId: string,
+  channelId: string,
+  entryId: string,
+  cooldownMs = 20000,
+  nowMs = Date.now()
+): boolean {
+  const key = `${guildId}:${channelId}:${entryId}`;
+  const last = faqAutoReplyCooldowns.get(key) || 0;
+  return nowMs - last >= cooldownMs;
+}
+
+export function markFaqAutoReplyTriggered(
+  guildId: string,
+  channelId: string,
+  entryId: string,
+  nowMs = Date.now()
+): void {
+  const key = `${guildId}:${channelId}:${entryId}`;
+  faqAutoReplyCooldowns.set(key, nowMs);
+  if (faqAutoReplyCooldowns.size > 500) {
+    const oldest = faqAutoReplyCooldowns.keys().next().value;
+    if (oldest) faqAutoReplyCooldowns.delete(oldest);
+  }
+}
+
+/**
+ * Busca una coincidencia precisa en la FAQ para responder automáticamente en chat abierto sin falsos positivos.
+ */
+export function findDirectFaqAutoReplyMatch(
+  cfg: IDiscordGuildConfig,
+  rawMessage: string
+): IDiscordFaqEntry | null {
+  if (!cfg.knowledgeFaq?.enabled || cfg.knowledgeFaq.autoReplyInChat === false) {
+    return null;
+  }
+  const entries = Array.isArray(cfg.knowledgeFaq.entries) ? cfg.knowledgeFaq.entries : [];
+  if (entries.length === 0) return null;
+
+  const raw = String(rawMessage || '').trim();
+  if (!raw || /^(?:!|\/)/i.test(raw)) return null;
+
+  const normMsg = normalizeFaqText(raw);
+  if (!normMsg || normMsg.length < 3) return null;
+
+  const isQuestionIntent = FAQ_QUESTION_INTENT_RE.test(raw) || FAQ_QUESTION_INTENT_RE.test(normMsg);
+  const msgTokens = new Set<string>(tokenizeFaqContent(raw));
+
+  let bestEntry: IDiscordFaqEntry | null = null;
+  let bestScore = 0;
+
+  for (const entry of entries) {
+    if (!entry?.topic || !entry?.answer) continue;
+    let score = 0;
+    let strongPhraseHit = false;
+    let matchedCoreTokens = 0;
+
+    const coreKeywords = Array.isArray(entry.keywords) ? entry.keywords : [];
+    for (const rawKw of coreKeywords) {
+      const normKw = normalizeFaqText(rawKw);
+      if (!normKw || normKw.length < 3) continue;
+      const kwWords = normKw.split(/\s+/).filter(Boolean);
+      const stemmedKwTokens = tokenizeFaqContent(rawKw);
+
+      if (kwWords.length >= 2) {
+        if (` ${normMsg} `.includes(` ${normKw} `)) {
+          score += 12;
+          strongPhraseHit = true;
+        } else if (
+          stemmedKwTokens.length >= 2 &&
+          stemmedKwTokens.every((t) => msgTokens.has(t))
+        ) {
+          score += 9;
+          strongPhraseHit = true;
+        }
+      } else {
+        const stemKw = stemFaqToken(normKw);
+        if (!FAQ_STOPWORDS.has(normKw) && (msgTokens.has(stemKw) || ` ${normMsg} `.includes(` ${normKw} `))) {
+          score += 5;
+          matchedCoreTokens += 1;
+        }
+      }
+    }
+
+    const topicTokens = tokenizeFaqContent(entry.topic);
+    let matchedTopic = 0;
+    for (const tt of topicTokens) {
+      if (msgTokens.has(tt)) {
+        matchedTopic += 1;
+        matchedCoreTokens += 1;
+      }
+    }
+    if (matchedTopic > 0) {
+      score += matchedTopic * 4;
+      if (topicTokens.length >= 2 && matchedTopic === topicTokens.length) {
+        strongPhraseHit = true;
+        score += 4;
+      }
+    }
+
+    const eligible = strongPhraseHit || (isQuestionIntent && matchedCoreTokens >= 1 && score >= 4);
+    if (eligible && score > bestScore) {
+      bestScore = score;
+      bestEntry = entry;
+    }
+  }
+
+  return bestEntry;
+}
+
 export function searchGuildFaqEntries(
   cfg: IDiscordGuildConfig,
   query: string,
@@ -691,12 +852,7 @@ export function searchGuildFaqEntries(
   if (!cfg.knowledgeFaq?.enabled || !Array.isArray(cfg.knowledgeFaq.entries)) {
     return [];
   }
-  const tokens = String(query || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 3);
+  const tokens = tokenizeFaqContent(query);
 
   if (tokens.length === 0) {
     return cfg.knowledgeFaq.entries.slice(0, limit);
@@ -704,13 +860,13 @@ export function searchGuildFaqEntries(
 
   const scored = cfg.knowledgeFaq.entries
     .map((entry) => {
-      const haystack = `${entry.topic} ${entry.keywords.join(' ')} ${entry.answer}`
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '');
+      const hayTokens = new Set<string>(
+        tokenizeFaqContent(`${entry.topic} ${entry.keywords.join(' ')} ${entry.answer}`)
+      );
+      const normHay = normalizeFaqText(`${entry.topic} ${entry.keywords.join(' ')} ${entry.answer}`);
       let score = 0;
       for (const t of tokens) {
-        if (haystack.includes(t)) score += 1;
+        if (hayTokens.has(t) || normHay.includes(t)) score += 1;
       }
       return { entry, score };
     })
