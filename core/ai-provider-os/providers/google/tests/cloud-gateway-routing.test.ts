@@ -170,6 +170,32 @@ async function runTests() {
     const err400 = GoogleErrorHandler.handleError({ status: 400, message: 'Bad arg' });
     assert.ok(err400.message.includes('400'));
 
+    // Fallback automático cuando un modelo (ej. gemini-2.5-flash) devuelve 404 para claves nuevas -> cambia a gemini-3.5-flash
+    const seenFallbackPaths: string[] = [];
+    const fallbackSrv = http.createServer((req, res) => {
+      seenFallbackPaths.push(req.url || '');
+      if ((req.url || '').includes('gemini-2.5-flash')) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 404, message: 'no longer available to new users' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Fallback 3.5 OK' }] } }] }));
+    });
+    await new Promise<void>((resolve) => fallbackSrv.listen(0, '127.0.0.1', resolve));
+    try {
+      const fbAddr = fallbackSrv.address() as any;
+      await configManager.set('cloudGatewayUrl', `http://127.0.0.1:${fbAddr.port}`);
+      const fbOut = await provider.generateChatResponse(
+        [{ role: 'user', content: 'test fallback 404' }],
+        { model: 'gemini-2.5-flash', maxRetries: 0 }
+      );
+      assert.strictEqual(fbOut.response, 'Fallback 3.5 OK');
+      assert.ok(seenFallbackPaths.some((p) => p.includes('/v1/gemini/gemini-3.5-flash:generateContent')));
+    } finally {
+      fallbackSrv.close();
+    }
+
     console.log('ALL CLOUD GATEWAY ROUTING TESTS PASSED');
   } finally {
     await configManager.set('aiProvider', 'gemini');

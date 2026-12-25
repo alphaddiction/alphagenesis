@@ -1,7 +1,7 @@
 import { ISTTProvider, ISTTRequest, ISTTResult } from '../types';
 import { GoogleAuthentication } from '../../../ai-provider-os/providers/google/client/google-authentication';
 
-const GOOGLE_STT_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+const GOOGLE_STT_MODELS = ['gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-flash-latest', 'gemini-2.0-flash'];
 
 export class GoogleSTTProvider implements ISTTProvider {
   public id = 'google_ai_studio' as const;

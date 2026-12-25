@@ -100,12 +100,31 @@ const DEFAULT_ALLOWED_MODELS = [
   'gemini-2.0-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-pro-latest',
+  'gemini-3-flash-preview',
+  'gemini-3.1-pro-preview',
   'gemini-2.5-flash-preview-tts',
+  'gemini-3.8-flash-tts',
   'gemini-2.5-flash-image',
+  'gemini-3.1-flash-image',
   'gemini-2.0-flash-exp',
   'gemini-1.5-flash',
   'gemini-1.5-pro'
 ];
+
+const LEGACY_GEMINI_MODEL_FALLBACK: Record<string, string> = {
+  'gemini-2.5-flash': 'gemini-3.5-flash',
+  'gemini-2.0-flash': 'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite': 'gemini-3.5-flash-lite',
+  'gemini-2.5-pro': 'gemini-pro-latest',
+  'gemini-2.0-flash-exp': 'gemini-3.5-flash',
+  'gemini-1.5-flash': 'gemini-3.5-flash',
+  'gemini-1.5-pro': 'gemini-pro-latest'
+};
 
 const DEFAULT_DAILY_LIMIT = 250;
 const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
@@ -1756,15 +1775,30 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
 
     const altParam =
       action === 'streamGenerateContent' && url.searchParams.get('alt') === 'sse' ? '&alt=sse' : '';
-    const upstreamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${action}?key=${encodeURIComponent(env.GEMINI_API_KEY)}${altParam}`;
+    const buildUpstreamUrl = (targetModel: string) =>
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:${action}?key=${encodeURIComponent(env.GEMINI_API_KEY)}${altParam}`;
 
-    const upstream = await fetch(upstreamUrl, {
+    const bodyText = await request.text();
+    let upstream = await fetch(buildUpstreamUrl(model), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
       },
-      body: request.body
+      body: bodyText
     });
+
+    if (upstream.status === 404 && LEGACY_GEMINI_MODEL_FALLBACK[model]) {
+      try {
+        await upstream.body?.cancel?.();
+      } catch {}
+      upstream = await fetch(buildUpstreamUrl(LEGACY_GEMINI_MODEL_FALLBACK[model]), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: bodyText
+      });
+    }
 
     const responseHeaders = corsHeaders({
       'Content-Type': upstream.headers.get('Content-Type') || 'application/json; charset=utf-8',

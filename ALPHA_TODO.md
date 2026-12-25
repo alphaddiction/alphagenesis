@@ -1,7 +1,7 @@
 # ALPHA GENESIS LAB — COSAS QUE HACER (ROADMAP Y PENDIENTES)
 
 > **Estado del E-commerce:** PAUSADO por decisión del fundador (su backlog específico permanece preservado en [PENDIENTES.md](./PENDIENTES.md)).  
-> **Última actualización:** 2026-12-25 (`v0.1.15`)
+> **Última actualización:** 2026-12-25 (`v0.1.16`)
 
 ---
 

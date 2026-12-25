@@ -68,7 +68,7 @@ Estás conversando con el propietario de la plataforma. Responde siempre de form
           max_tokens: 2048
         };
       } else if (provider === 'gemini') {
-        activeModel = overrideModel || 'gemini-1.5-flash';
+        activeModel = overrideModel || 'gemini-3.5-flash';
         endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:generateContent?key=${apiKey}`;
         
         // Formatear mensajes para la API nativa de Gemini

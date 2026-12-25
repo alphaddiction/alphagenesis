@@ -17,6 +17,51 @@ export class GoogleModelRegistry {
       }
     ],
     [
+      'gemini-3.5-flash',
+      {
+        maxContextTokens: 1048576,
+        supportsStreaming: true,
+        supportsVision: true,
+        supportsTools: true
+      }
+    ],
+    [
+      'gemini-3.5-flash-lite',
+      {
+        maxContextTokens: 1048576,
+        supportsStreaming: true,
+        supportsVision: true,
+        supportsTools: true
+      }
+    ],
+    [
+      'gemini-flash-latest',
+      {
+        maxContextTokens: 1048576,
+        supportsStreaming: true,
+        supportsVision: true,
+        supportsTools: true
+      }
+    ],
+    [
+      'gemini-flash-lite-latest',
+      {
+        maxContextTokens: 1048576,
+        supportsStreaming: true,
+        supportsVision: true,
+        supportsTools: true
+      }
+    ],
+    [
+      'gemini-pro-latest',
+      {
+        maxContextTokens: 2097152,
+        supportsStreaming: true,
+        supportsVision: true,
+        supportsTools: true
+      }
+    ],
+    [
       'gemini-2.0-flash',
       {
         maxContextTokens: 1048576,

@@ -58,3 +58,6 @@ backups/
 
 # local AI agent workspace rules (keep private, do not push to public GitHub)
 /AGENTS.md
+
+# generated desktop delta update manifest (staged during packaging)
+/alpha-delta-manifest.json

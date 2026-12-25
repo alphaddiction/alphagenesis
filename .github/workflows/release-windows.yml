@@ -29,6 +29,14 @@ jobs:
       - name: Generate Prisma & Build Next.js
         run: npm run build
 
+      - name: Verify Delta Updater & Holo SFX Installer Scripts
+        run: |
+          node scripts/tests/delta-updater.test.js
+          node scripts/tests/holo-installer-sfx.test.js
+
+      - name: Generate Delta Manifest & Incremental Payload
+        run: node scripts/generate-delta-release.js
+
       - name: Package Windows NSIS Installer
         run: npx electron-builder --win --publish never
 
@@ -39,6 +47,8 @@ jobs:
           Copy-Item dist/Alpha-Setup-*.exe release-win/
           Copy-Item dist/Alpha-Setup-*.exe.blockmap release-win/
           Copy-Item dist/latest.yml release-win/
+          Copy-Item dist/alpha-delta-manifest.json release-win/
+          Copy-Item dist/alpha-delta-payload.zip release-win/
 
       - name: Upload Windows Assets Artifact
         uses: actions/upload-artifact@v4

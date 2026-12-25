@@ -819,6 +819,45 @@ async function runTests() {
   assert.strictEqual(delSingle.status, 200);
   assert.strictEqual(((await delSingle.json()) as any).items.length, 0);
 
+  // Fallback automático 404 (modelo retirado para claves nuevas -> gemini-3.5-flash)
+  const prevFetchForFallback = globalThis.fetch;
+  const gatewaySeenUrls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    gatewaySeenUrls.push(urlStr);
+    if (urlStr.includes('/gemini-2.5-flash:')) {
+      return new Response(
+        JSON.stringify({ error: { code: 404, message: 'no longer available to new users' } }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({ candidates: [{ content: { parts: [{ text: 'FALLBACK_35_OK' }] } }] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const fallbackRes = await handleGatewayRequest(
+      new Request('https://gateway.local/v1/gemini/gemini-2.5-flash:generateContent', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${pulseJson.token}`,
+          'X-Alpha-Device-Id': 'andr_extra',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'hola' }] }] })
+      }),
+      envWithGoogle
+    );
+    assert.strictEqual(fallbackRes.status, 200);
+    const fbJson = (await fallbackRes.json()) as any;
+    assert.strictEqual(fbJson.candidates[0].content.parts[0].text, 'FALLBACK_35_OK');
+    assert.ok(gatewaySeenUrls.some((u) => u.includes('/gemini-3.5-flash:generateContent')));
+  } finally {
+    globalThis.fetch = prevFetchForFallback;
+  }
+
   console.log('ALL CLOUD GATEWAY ADMIN & TOKEN TESTS PASSED');
 }
 

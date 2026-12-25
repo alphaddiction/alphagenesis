@@ -6,8 +6,26 @@ import { GoogleResponseMapper } from '../mapping/google-response-mapper';
 import { GoogleErrorHandler } from '../errors/google-error-handler';
 import { serviceRegistry } from '../../../../genesis-core/service-registry';
 
+const LEGACY_MODEL_FALLBACKS: Record<string, string[]> = {
+  'gemini-2.5-flash': ['gemini-3.5-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite'],
+  'gemini-2.0-flash': ['gemini-3.5-flash-lite', 'gemini-flash-latest'],
+  'gemini-2.5-flash-lite': ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'],
+  'gemini-2.5-pro': ['gemini-pro-latest', 'gemini-3.1-pro-preview', 'gemini-3.5-flash'],
+  'gemini-2.0-flash-exp': ['gemini-3.5-flash', 'gemini-flash-latest']
+};
+
 export class GoogleAIProvider implements IAIProvider {
   public id = 'google';
+
+  private resolveModelFallbackCandidates(model: string): string[] {
+    const clean = String(model || '').trim();
+    const mapped = LEGACY_MODEL_FALLBACKS[clean];
+    if (mapped) return mapped;
+    if (clean !== 'gemini-3.5-flash' && clean !== 'gemini-flash-latest' && !/tts|image/i.test(clean)) {
+      return ['gemini-3.5-flash', 'gemini-flash-latest'];
+    }
+    return [];
+  }
 
   private resolveInferenceTarget(
     model: string,
@@ -48,17 +66,20 @@ export class GoogleAIProvider implements IAIProvider {
     const configManager = serviceRegistry.has('core:config-manager')
       ? serviceRegistry.get<any>('core:config-manager')
       : null;
-    const model = options?.model || configManager?.get('aiModel') || 'gemini-2.5-flash';
+    let activeModel = options?.model || configManager?.get('aiModel') || 'gemini-2.5-flash';
     const maxRetries = Math.max(0, options?.maxRetries ?? 3);
 
-    const target = this.resolveInferenceTarget(model, 'generateContent');
     const mappedBody = GoogleRequestMapper.mapRequest(messages, options);
+    const bodyPayload = JSON.stringify(mappedBody);
+    const fallbackQueue = this.resolveModelFallbackCandidates(activeModel);
+    let fallbackIndex = 0;
 
-    this.logInfo(`Iniciando inferencia. Modelo: "${model}". Destino: ${target.targetLabel}`);
+    let target = this.resolveInferenceTarget(activeModel, 'generateContent');
+    this.logInfo(`Iniciando inferencia. Modelo: "${activeModel}". Destino: ${target.targetLabel}`);
 
     let lastErr: any = null;
 
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    for (let attempt = 0; attempt <= maxRetries + fallbackQueue.length; attempt++) {
       if (options?.signal?.aborted) {
         throw GoogleErrorHandler.handleError({ message: 'AbortError: solicitud cancelada' });
       }
@@ -67,7 +88,7 @@ export class GoogleAIProvider implements IAIProvider {
         const response = await fetch(target.url, {
           method: 'POST',
           headers: target.headers,
-          body: JSON.stringify(mappedBody),
+          body: bodyPayload,
           signal: options?.signal
         });
 
@@ -80,7 +101,7 @@ export class GoogleAIProvider implements IAIProvider {
 
         const responseBody = await response.json();
         const latencyMs = Date.now() - start;
-        const mappedResponse = GoogleResponseMapper.mapResponse(responseBody, model, latencyMs);
+        const mappedResponse = GoogleResponseMapper.mapResponse(responseBody, activeModel, latencyMs);
 
         this.logInfo(`Inferencia exitosa. Latencia: ${latencyMs}ms. Tokens estimados: ${mappedResponse.tokensEstimated || 'N/A'}`);
         this.recordLatency(latencyMs);
@@ -88,12 +109,19 @@ export class GoogleAIProvider implements IAIProvider {
         return mappedResponse;
       } catch (err: any) {
         lastErr = err;
+        if (err?.status === 404 && fallbackIndex < fallbackQueue.length && !options?.signal?.aborted) {
+          const nextModel = fallbackQueue[fallbackIndex++];
+          this.logError(`Modelo "${activeModel}" devolvió 404 (${err?.message || 'no disponible'}). Probando automáticamente "${nextModel}"...`);
+          activeModel = nextModel;
+          target = this.resolveInferenceTarget(activeModel, 'generateContent');
+          continue;
+        }
         const canRetry = attempt < maxRetries && GoogleErrorHandler.isTransientError(err) && !options?.signal?.aborted;
         if (!canRetry) {
           break;
         }
         const backoffMs = Math.round(700 * Math.pow(2, attempt) + Math.random() * 250);
-        this.logError(`Error temporal (${err?.status || err?.message}) en ${model}. Reintento ${attempt + 1}/${maxRetries} en ${backoffMs}ms...`);
+        this.logError(`Error temporal (${err?.status || err?.message}) en ${activeModel}. Reintento ${attempt + 1}/${maxRetries} en ${backoffMs}ms...`);
         await new Promise((resolve) => setTimeout(resolve, backoffMs));
       }
     }
@@ -112,10 +140,12 @@ export class GoogleAIProvider implements IAIProvider {
     const configManager = serviceRegistry.has('core:config-manager')
       ? serviceRegistry.get<any>('core:config-manager')
       : null;
-    const model = options?.model || configManager?.get('aiModel') || 'gemini-2.5-flash';
-
-    const target = this.resolveInferenceTarget(model, 'streamGenerateContent');
+    let model = options?.model || configManager?.get('aiModel') || 'gemini-2.5-flash';
+    let target = this.resolveInferenceTarget(model, 'streamGenerateContent');
     const mappedBody = GoogleRequestMapper.mapRequest(messages, options);
+    const bodyPayload = JSON.stringify(mappedBody);
+    const fallbackQueue = this.resolveModelFallbackCandidates(model);
+    let fallbackIndex = 0;
 
     this.logInfo(`Iniciando stream de inferencia. Modelo: "${model}" (${target.targetLabel})`);
 
@@ -132,7 +162,7 @@ export class GoogleAIProvider implements IAIProvider {
       let response: Response | null = null;
       let streamConnectErr: any = null;
 
-      for (let attempt = 0; attempt <= maxStreamRetries; attempt++) {
+      for (let attempt = 0; attempt <= maxStreamRetries + fallbackQueue.length; attempt++) {
         if (options?.signal?.aborted) {
           throw GoogleErrorHandler.handleError({ message: 'AbortError: solicitud cancelada' });
         }
@@ -140,7 +170,7 @@ export class GoogleAIProvider implements IAIProvider {
           const candidateRes = await fetch(target.url, {
             method: 'POST',
             headers: target.headers,
-            body: JSON.stringify(mappedBody),
+            body: bodyPayload,
             signal: options.signal
           });
 
@@ -155,6 +185,13 @@ export class GoogleAIProvider implements IAIProvider {
           break;
         } catch (attemptErr: any) {
           streamConnectErr = attemptErr;
+          if (attemptErr?.status === 404 && fallbackIndex < fallbackQueue.length && !options?.signal?.aborted) {
+            const nextModel = fallbackQueue[fallbackIndex++];
+            this.logError(`Stream "${model}" devolvió 404. Probando automáticamente "${nextModel}"...`);
+            model = nextModel;
+            target = this.resolveInferenceTarget(model, 'streamGenerateContent');
+            continue;
+          }
           const canRetry =
             attempt < maxStreamRetries &&
             GoogleErrorHandler.isTransientError(attemptErr) &&

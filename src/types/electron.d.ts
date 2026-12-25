@@ -733,6 +733,8 @@ export interface AppUpdateState {
   feedUrl: string;
   message: string;
   checkedAt?: string | null;
+  mode?: 'delta' | 'full';
+  deltaSummary?: string;
 }
 
 declare global {
