@@ -2,6 +2,8 @@ import zlib from 'zlib';
 
 export type DiscordBannerTheme =
   | 'primal_swamp'
+  | 'jurassic_volcano'
+  | 'ancient_jungle'
   | 'cyber_neon'
   | 'obsidian_purple'
   | 'molten_gold'
@@ -10,6 +12,10 @@ export type DiscordBannerTheme =
   | 'custom';
 
 export type DiscordBannerMotif =
+  | 'dino_primal'
+  | 'sarco_swamp'
+  | 'raptor_volcano'
+  | 'ziggurat_ruins'
   | 'swamp_ruins'
   | 'obelisk'
   | 'shield'
@@ -29,12 +35,15 @@ export interface IDiscordBannerRenderInput {
   subtitle?: string;
   badgeText?: string;
   theme?: DiscordBannerTheme;
+  stylePrompt?: string;
   primaryColor?: string;
   secondaryColor?: string;
   accentColor?: string;
   animated?: boolean;
   animationStyle?: DiscordBannerAnimationStyle;
   motif?: DiscordBannerMotif;
+  backgroundDataUri?: string;
+  customSvgScene?: string;
   width?: number;
   height?: number;
   frameCount?: number;
@@ -50,7 +59,11 @@ export interface IDiscordRenderedBanner {
   animated: boolean;
   frameCount: number;
   bytes: number;
-  rendererUsed: 'chromium_svg' | 'procedural_fallback';
+  rendererUsed:
+    | 'chromium_ai_bg'
+    | 'chromium_svg_scene'
+    | 'chromium_svg'
+    | 'procedural_fallback';
 }
 
 export type NativeHtmlFrameRenderer = (
@@ -81,6 +94,24 @@ const THEME_PALETTES: Record<DiscordBannerTheme, ThemePalette> = {
     textMain: '#ecfdf5',
     textSub: '#99f6e4',
     border: '#2dd4bf'
+  },
+  jurassic_volcano: {
+    bgDark: '#120705',
+    bgMid: '#2a1109',
+    glow: '#ea580c',
+    accent: '#fb923c',
+    textMain: '#fff7ed',
+    textSub: '#fed7aa',
+    border: '#f97316'
+  },
+  ancient_jungle: {
+    bgDark: '#040e08',
+    bgMid: '#0f291a',
+    glow: '#22c55e',
+    accent: '#4ade80',
+    textMain: '#f0fdf4',
+    textSub: '#bbf7d0',
+    border: '#34d399'
   },
   cyber_neon: {
     bgDark: '#050816',
@@ -161,6 +192,101 @@ function parseHexRgb(hex: string): [number, number, number] {
     parseInt(clean.slice(2, 4), 16),
     parseInt(clean.slice(4, 6), 16)
   ];
+}
+
+function sanitizeImageDataUri(raw: string | undefined): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=\s]+$/i.test(clean)) {
+    return clean.replace(/\s+/g, '');
+  }
+  return '';
+}
+
+/**
+ * Sanea una escena SVG generada dinámicamente eliminando cualquier tag/atributo peligroso.
+ */
+export function sanitizeCustomSvgScene(rawSvg: string | undefined): string {
+  let clean = String(rawSvg || '').trim();
+  if (!clean) return '';
+  // Si viene envuelto en bloques markdown ```svg ... ```
+  clean = clean.replace(/^```(?:svg|xml|html)?\s*/i, '').replace(/```\s*$/i, '').trim();
+  // Si viene un <svg ...>...</svg> completo, extraer solo el interior seguro
+  const innerMatch = clean.match(/<svg[^>]*>([\s\S]*?)<\/svg>/i);
+  if (innerMatch) {
+    clean = innerMatch[1];
+  }
+  clean = clean
+    .replace(/<(script|foreignObject|iframe|object|embed|style|link|meta)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|foreignObject|iframe|object|embed|image|use)[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(?:xlink:)?href\s*=\s*(?:"\s*(?:https?:|javascript:|data:text)[^"]*"|'\s*(?:https?:|javascript:|data:text)[^']*')/gi, '')
+    .replace(/javascript:/gi, '');
+
+  const trimmed = clean.trim();
+  if (!trimmed || !/<(?:g|path|circle|ellipse|rect|polygon|polyline|line|defs)\b/i.test(trimmed)) {
+    return '';
+  }
+  return trimmed.slice(0, 24000);
+}
+
+/**
+ * Infiera automáticamente tema, motivo y animación a partir de una descripción en lenguaje natural.
+ */
+export function inferBannerVisualSpecFromPrompt(input: {
+  title?: string;
+  subtitle?: string;
+  stylePrompt?: string;
+  theme?: DiscordBannerTheme;
+  motif?: DiscordBannerMotif;
+  animationStyle?: DiscordBannerAnimationStyle;
+}): {
+  theme: DiscordBannerTheme;
+  motif: DiscordBannerMotif;
+  animationStyle: DiscordBannerAnimationStyle;
+} {
+  const combined = `${input.stylePrompt || ''} ${input.title || ''} ${input.subtitle || ''}`
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  let inferredTheme: DiscordBannerTheme = input.theme || 'primal_swamp';
+  let inferredMotif: DiscordBannerMotif = input.motif || (inferredTheme === 'primal_swamp' ? 'swamp_ruins' : 'obelisk');
+  let inferredAnim: DiscordBannerAnimationStyle = input.animationStyle || 'pulse_aura';
+
+  if (!input.motif) {
+    if (/(sarco|cocodril|caiman|monstruo\s+del\s+pantano)/.test(combined)) {
+      inferredMotif = 'sarco_swamp';
+      if (!input.theme) inferredTheme = 'primal_swamp';
+      if (!input.animationStyle) inferredAnim = 'fog_glow';
+    } else if (/(raptor|velociraptor|volcan|lava|meteor|magma|erupcion)/.test(combined)) {
+      inferredMotif = 'raptor_volcano';
+      if (!input.theme) inferredTheme = 'jurassic_volcano';
+      if (!input.animationStyle) inferredAnim = 'embers_drift';
+    } else if (/(dino|trex|t-rex|rex|juras|prehistor|primal|spino|fosil|garra|rugid)/.test(combined)) {
+      inferredMotif = 'dino_primal';
+      if (!input.theme) inferredTheme = 'primal_swamp';
+      if (!input.animationStyle) inferredAnim = 'fog_glow';
+    } else if (/(pantano|swamp|agua|cienag|laguna)/.test(combined)) {
+      inferredMotif = 'swamp_ruins';
+      if (!input.theme) inferredTheme = 'primal_swamp';
+      if (!input.animationStyle) inferredAnim = 'fog_glow';
+    } else if (/(zigurat|templo|piramide|ruina|azteca|maya|antigu|santuario|selva|bosque)/.test(combined)) {
+      inferredMotif = 'ziggurat_ruins';
+      if (!input.theme) inferredTheme = 'ancient_jungle';
+      if (!input.animationStyle) inferredAnim = 'fog_glow';
+    } else if (/(cyber|neon|tech|futur|hack|code)/.test(combined)) {
+      inferredMotif = 'circuit';
+      if (!input.theme) inferredTheme = 'cyber_neon';
+      if (!input.animationStyle) inferredAnim = 'shimmer_scan';
+    }
+  }
+
+  return {
+    theme: inferredTheme,
+    motif: inferredMotif,
+    animationStyle: inferredAnim
+  };
 }
 
 function resolvePalette(input: IDiscordBannerRenderInput): ThemePalette {
@@ -471,17 +597,91 @@ function buildMotifSvgLayer(
   const cx = width / 2;
   const cy = height / 2;
   const pulse = (0.35 + 0.25 * phaseSin).toFixed(3);
+  const eyeGlow = (0.65 + 0.35 * phaseSin).toFixed(2);
+  const sx = width / 960;
+  const sy = height / 420;
+
+  if (motif === 'dino_primal') {
+    return `
+      <g transform="scale(${sx.toFixed(4)} ${sy.toFixed(4)})">
+        <!-- Luna / eclipse prehistórico tras el templo -->
+        <circle cx="480" cy="145" r="95" fill="${pal.glow}" fill-opacity="${(0.14 + 0.10 * phaseSin).toFixed(2)}"/>
+        <circle cx="480" cy="145" r="68" fill="${pal.bgMid}" stroke="${pal.accent}" stroke-opacity="0.35" stroke-width="2"/>
+        <!-- Zigurat / templo antiguo destruido al centro-izquierda -->
+        <path d="M 60 420 L 115 315 L 145 315 L 165 262 L 210 262 L 235 208 L 295 208 L 325 258 L 370 258 L 395 322 L 455 420 Z" fill="#06120d" stroke="${pal.border}" stroke-opacity="0.42" stroke-width="2"/>
+        <path d="M 248 208 L 266 156 L 284 208 Z" fill="${pal.glow}" fill-opacity="${pulse}" stroke="${pal.accent}" stroke-width="1.5"/>
+        <!-- Silueta detallada T-Rex rugiendo en el lado derecho -->
+        <path d="M 960 420 L 960 225 L 892 246 L 840 218 L 808 175 L 775 138 L 745 104 L 722 72 L 664 62 L 620 74 L 588 94 L 610 112 L 662 110 L 672 118 L 625 128 L 598 140 L 626 154 L 680 148 L 708 168 L 692 208 L 656 226 L 676 238 L 714 220 L 732 252 L 716 320 L 690 420 Z" fill="#050d0a" stroke="${pal.accent}" stroke-opacity="0.58" stroke-width="2.2"/>
+        <!-- Ojo brillante del T-Rex + colmillos luminosos -->
+        <circle cx="678" cy="86" r="4.8" fill="${pal.accent}" opacity="${eyeGlow}"/>
+        <polygon points="622,110 628,120 634,110 641,121 647,110" fill="#ecfdf5" opacity="0.72"/>
+        <!-- Silueta Raptor al asecho sobre ruinas izquierdas -->
+        <path d="M 110 420 L 146 346 L 178 308 L 208 286 L 236 270 L 266 266 L 282 280 L 248 292 L 268 302 L 242 308 L 218 334 L 228 366 L 205 420 Z" fill="#07150f" stroke="${pal.border}" stroke-opacity="0.5" stroke-width="1.8"/>
+        <circle cx="255" cy="275" r="3" fill="${pal.accent}" opacity="${eyeGlow}"/>
+        <!-- Pterodáctilos volando en el cielo -->
+        <path d="M 380 92 Q 405 72 432 90 Q 408 88 396 104 Q 388 90 380 92 Z" fill="${pal.bgMid}" stroke="${pal.accent}" stroke-opacity="0.55" stroke-width="1.4"/>
+        <path d="M 522 68 Q 542 54 562 66 Q 544 65 534 78 Z" fill="${pal.bgMid}" stroke="${pal.accent}" stroke-opacity="0.45" stroke-width="1.2"/>
+        <!-- Helechos y lianas prehistóricas en primer plano -->
+        <path d="M 0 420 Q 55 340 120 330 Q 75 375 45 420 Z M 0 420 Q 95 360 175 385 Q 105 402 70 420 Z M 960 420 Q 890 345 815 340 Q 865 385 900 420 Z" fill="#040b08" opacity="0.88"/>
+        <path d="M 140 0 Q 152 60 135 125 M 820 0 Q 805 70 822 140" fill="none" stroke="${pal.accent}" stroke-opacity="0.24" stroke-width="2.2"/>
+      </g>
+    `;
+  }
+
+  if (motif === 'sarco_swamp') {
+    return `
+      <g transform="scale(${sx.toFixed(4)} ${sy.toFixed(4)})">
+        <!-- Templo hundido y arcos en el pantano -->
+        <path d="M 60 320 L 90 155 L 155 155 L 185 320 M 775 320 L 805 150 L 870 150 L 900 320" fill="#06120d" stroke="${pal.border}" stroke-opacity="0.4" stroke-width="2"/>
+        <path d="M 145 190 Q 480 95 815 190" fill="none" stroke="${pal.border}" stroke-opacity="0.22" stroke-width="14" stroke-dasharray="28 14"/>
+        <!-- Superficie del agua pantanosa + ondas animadas -->
+        <rect x="0" y="312" width="960" height="108" fill="${pal.bgDark}" opacity="0.72"/>
+        <ellipse cx="480" cy="336" rx="${Math.round(280 + 28 * phaseSin)}" ry="18" fill="none" stroke="${pal.accent}" stroke-opacity="0.34" stroke-width="2"/>
+        <ellipse cx="480" cy="336" rx="${Math.round(180 + 22 * (1 - phaseSin))}" ry="11" fill="none" stroke="${pal.glow}" stroke-opacity="0.45" stroke-width="1.8"/>
+        <!-- Sarcosuchus gigante emergiendo con placas dorsales y mandíbula dentada -->
+        <path d="M 210 338 L 265 316 L 315 310 L 368 292 L 420 296 L 456 286 L 495 292 L 548 274 L 615 278 L 692 292 L 758 310 L 740 324 L 642 328 L 570 338 Z" fill="#04100b" stroke="${pal.accent}" stroke-opacity="0.65" stroke-width="2.2"/>
+        <circle cx="578" cy="291" r="4.5" fill="${pal.accent}" opacity="${eyeGlow}"/>
+        <circle cx="602" cy="292" r="3.2" fill="${pal.accent}" opacity="${eyeGlow}"/>
+      </g>
+    `;
+  }
+
+  if (motif === 'raptor_volcano') {
+    return `
+      <g transform="scale(${sx.toFixed(4)} ${sy.toFixed(4)})">
+        <!-- Volcán en erupción y vetas de lava -->
+        <path d="M 250 420 L 425 140 L 460 148 L 495 140 L 535 148 L 710 420 Z" fill="#160705" stroke="${pal.border}" stroke-opacity="0.55" stroke-width="2.4"/>
+        <path d="M 465 148 L 450 235 L 485 310 L 468 420 M 498 145 L 532 245 L 508 345" fill="none" stroke="${pal.accent}" stroke-opacity="${eyeGlow}" stroke-width="4" stroke-linecap="round"/>
+        <!-- Meteorito cayendo -->
+        <line x1="120" y1="30" x2="290" y2="145" stroke="${pal.accent}" stroke-width="4" stroke-opacity="0.72" stroke-linecap="round"/>
+        <circle cx="290" cy="145" r="10" fill="#fff7ed" opacity="${eyeGlow}"/>
+        <!-- Velociraptor en acantilado izquierdo -->
+        <path d="M 0 420 L 0 285 L 115 300 L 185 340 L 235 420 Z" fill="#0d0403"/>
+        <path d="M 78 296 L 106 238 L 135 204 L 166 184 L 204 180 L 222 194 L 184 206 L 198 218 L 172 224 L 154 258 L 162 295 Z" fill="#080202" stroke="${pal.accent}" stroke-opacity="0.7" stroke-width="2"/>
+        <circle cx="192" cy="190" r="3.6" fill="${pal.accent}" opacity="${eyeGlow}"/>
+      </g>
+    `;
+  }
+
+  if (motif === 'ziggurat_ruins') {
+    return `
+      <g transform="scale(${sx.toFixed(4)} ${sy.toFixed(4)})">
+        <!-- Haz de energía desde el zigurat central -->
+        <rect x="448" y="0" width="64" height="230" fill="${pal.glow}" fill-opacity="${(0.16 + 0.14 * phaseSin).toFixed(2)}"/>
+        <path d="M 190 420 L 250 340 L 295 340 L 330 272 L 375 272 L 405 206 L 555 206 L 585 272 L 630 272 L 665 340 L 710 340 L 770 420 Z" fill="#06140d" stroke="${pal.border}" stroke-opacity="0.52" stroke-width="2.4"/>
+        <rect x="440" y="156" width="80" height="50" fill="#0a2015" stroke="${pal.accent}" stroke-width="2"/>
+        <polygon points="480,108 504,148 480,188 456,148" fill="${pal.accent}" fill-opacity="${eyeGlow}"/>
+      </g>
+    `;
+  }
 
   if (motif === 'swamp_ruins') {
     return `
-      <g opacity="0.42">
-        <!-- Ruinas antiguas destruidas al fondo -->
+      <g opacity="0.55">
         <path d="M ${width * 0.08} ${height} L ${width * 0.12} ${height * 0.28} L ${width * 0.19} ${height * 0.22} L ${width * 0.23} ${height * 0.34} L ${width * 0.28} ${height * 0.34} L ${width * 0.30} ${height * 0.52} L ${width * 0.35} ${height} Z" fill="#0d1b16" stroke="${pal.border}" stroke-opacity="0.35" stroke-width="1.5"/>
         <path d="M ${width * 0.72} ${height} L ${width * 0.74} ${height * 0.36} L ${width * 0.80} ${height * 0.25} L ${width * 0.86} ${height * 0.32} L ${width * 0.89} ${height * 0.18} L ${width * 0.94} ${height} Z" fill="#0d1b16" stroke="${pal.border}" stroke-opacity="0.35" stroke-width="1.5"/>
-        <!-- Puente / arco roto -->
         <path d="M ${width * 0.22} ${height * 0.48} Q ${cx} ${height * 0.32} ${width * 0.53} ${height * 0.42}" fill="none" stroke="${pal.border}" stroke-opacity="0.25" stroke-width="10" stroke-dasharray="18 10"/>
       </g>
-      <!-- Cristal obelisco central sutil -->
       <polygon points="${cx},${cy - height * 0.34} ${cx + 26},${cy} ${cx},${cy + height * 0.34} ${cx - 26},${cy}" fill="${pal.glow}" fill-opacity="${pulse}" stroke="${pal.accent}" stroke-width="2" stroke-opacity="0.65"/>
     `;
   }
@@ -524,7 +724,8 @@ function buildBannerSvgHtml(
   width: number,
   height: number
 ): string {
-  const pal = resolvePalette(input);
+  const visual = inferBannerVisualSpecFromPrompt(input);
+  const pal = resolvePalette({ ...input, theme: visual.theme });
   const progress = totalFrames > 1 ? frameIdx / totalFrames : 0;
   const theta = progress * Math.PI * 2;
   const phaseSin = (Math.sin(theta) + 1) / 2;
@@ -535,8 +736,10 @@ function buildBannerSvgHtml(
   const badgeText = input.badgeText
     ? sanitizeXmlText(String(input.badgeText).toUpperCase().slice(0, 28))
     : '';
-  const motif = input.motif || (input.theme === 'primal_swamp' ? 'swamp_ruins' : 'obelisk');
-  const animStyle = input.animationStyle || 'pulse_aura';
+  const motif = visual.motif;
+  const animStyle = visual.animationStyle;
+  const safeBgUri = sanitizeImageDataUri(input.backgroundDataUri);
+  const safeCustomSvg = sanitizeCustomSvgScene(input.customSvgScene);
 
   const titleSize = title.length > 22 ? Math.round(height * 0.14) : title.length > 14 ? Math.round(height * 0.17) : Math.round(height * 0.21);
   const scanX = Math.round(-width * 0.3 + progress * width * 1.6);
@@ -544,7 +747,7 @@ function buildBannerSvgHtml(
 
   // Partículas / esporas flotando en bucle perfecto
   let particlesSvg = '';
-  for (let i = 0; i < 22; i++) {
+  for (let i = 0; i < 24; i++) {
     const px = ((i * 137 + 43) % (width - 60)) + 30;
     const basePy = ((i * 89 + 29) % (height - 40)) + 20;
     const py =
@@ -552,7 +755,7 @@ function buildBannerSvgHtml(
         ? Math.round((basePy - progress * height * 0.45 + height) % height)
         : Math.round(basePy + Math.sin(theta + i) * 9);
     const r = 1.8 + (i % 4) * 1.1;
-    const op = (0.28 + 0.55 * ((Math.sin(theta + i * 0.9) + 1) / 2)).toFixed(2);
+    const op = (0.30 + 0.58 * ((Math.sin(theta + i * 0.9) + 1) / 2)).toFixed(2);
     particlesSvg += `<circle cx="${px}" cy="${py}" r="${r}" fill="${pal.accent}" opacity="${op}"/>`;
   }
 
@@ -562,7 +765,7 @@ function buildBannerSvgHtml(
     animStyle === 'shimmer_scan' || animStyle === 'pulse_aura'
       ? '<polygon points="' +
         `${scanX},0 ${scanX + 95},0 ${scanX - 45},${height} ${scanX - 140},${height}` +
-        '" fill="url(#shimmerGrad)" opacity="0.34"/>'
+        '" fill="url(#shimmerGrad)" opacity="0.30"/>'
       : '';
 
   let gridLinesSvg = '';
@@ -575,17 +778,25 @@ function buildBannerSvgHtml(
     gridLinesSvg += `<line x1="0" y1="${ly}" x2="${width}" y2="${ly}"/>`;
   }
 
-  const badgeY = Math.round(height * 0.18);
+  const badgeY = Math.round(height * 0.17);
   const badgeSvg = badgeText
-    ? `<g><rect x="${width / 2 - 145}" y="${badgeY}" width="290" height="30" rx="15" fill="${pal.bgDark}" fill-opacity="0.82" stroke="${pal.border}" stroke-opacity="0.7" stroke-width="1.5"/><text x="${width / 2}" y="${badgeY + 20}" text-anchor="middle" font-family="Segoe UI, Arial Black, sans-serif" font-size="13" font-weight="800" letter-spacing="3" fill="${pal.accent}">${badgeText}</text></g>`
+    ? `<g><rect x="${width / 2 - 145}" y="${badgeY}" width="290" height="30" rx="15" fill="${pal.bgDark}" fill-opacity="0.86" stroke="${pal.border}" stroke-opacity="0.8" stroke-width="1.5"/><text x="${width / 2}" y="${badgeY + 20}" text-anchor="middle" font-family="Segoe UI, Arial Black, sans-serif" font-size="13" font-weight="800" letter-spacing="3" fill="${pal.accent}">${badgeText}</text></g>`
     : '';
 
   const subtitleSvg = subtitle
-    ? `<text x="${width / 2}" y="${Math.round(height * 0.75)}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="${Math.max(15, Math.round(height * 0.058))}" font-weight="700" letter-spacing="2" fill="${pal.textSub}">${subtitle}</text>`
+    ? `<text x="${width / 2 + 2}" y="${Math.round(height * 0.75) + 2}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="${Math.max(15, Math.round(height * 0.058))}" font-weight="700" letter-spacing="2" fill="#000000" opacity="0.85">${subtitle}</text><text x="${width / 2}" y="${Math.round(height * 0.75)}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="${Math.max(15, Math.round(height * 0.058))}" font-weight="700" letter-spacing="2" fill="${pal.textSub}">${subtitle}</text>`
     : '';
 
   const titleY = Math.round(height * (subtitle ? 0.56 : 0.59));
-  const motifSvg = buildMotifSvgLayer(motif, width, height, pal, phaseSin);
+  const bgLayerSvg = safeBgUri
+    ? `<image href="${safeBgUri}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice"/><rect width="${width}" height="${height}" fill="url(#bgVignette)"/>`
+    : `<rect width="${width}" height="${height}" fill="url(#bgGrad)"/><ellipse cx="${width / 2}" cy="${height / 2}" rx="${Math.round(width * 0.44 * Number(auraScale))}" ry="${Math.round(height * 0.56 * Number(auraScale))}" fill="url(#auraGrad)"/><g stroke="${pal.border}" stroke-opacity="0.07" stroke-width="1">${gridLinesSvg}</g>`;
+
+  const sceneLayerSvg = safeCustomSvg
+    ? `<g transform="scale(${(width / 960).toFixed(4)} ${(height / 420).toFixed(4)})" opacity="${safeBgUri ? '0.68' : '0.94'}">${safeCustomSvg}</g>`
+    : safeBgUri
+      ? ''
+      : buildMotifSvgLayer(motif, width, height, pal, phaseSin);
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
     <defs>
@@ -594,6 +805,11 @@ function buildBannerSvgHtml(
         <stop offset="50%" stop-color="${pal.bgMid}"/>
         <stop offset="100%" stop-color="${pal.bgDark}"/>
       </linearGradient>
+      <radialGradient id="bgVignette" cx="50%" cy="50%" r="70%">
+        <stop offset="0%" stop-color="${pal.bgDark}" stop-opacity="0.28"/>
+        <stop offset="70%" stop-color="${pal.bgDark}" stop-opacity="0.58"/>
+        <stop offset="100%" stop-color="#000000" stop-opacity="0.86"/>
+      </radialGradient>
       <radialGradient id="auraGrad" cx="50%" cy="50%" r="55%">
         <stop offset="0%" stop-color="${pal.glow}" stop-opacity="${auraOpacity}"/>
         <stop offset="65%" stop-color="${pal.glow}" stop-opacity="0.08"/>
@@ -617,18 +833,16 @@ function buildBannerSvgHtml(
         </feMerge>
       </filter>
     </defs>
-    <rect width="${width}" height="${height}" fill="url(#bgGrad)"/>
-    <ellipse cx="${width / 2}" cy="${height / 2}" rx="${Math.round(width * 0.44 * Number(auraScale))}" ry="${Math.round(height * 0.56 * Number(auraScale))}" fill="url(#auraGrad)"/>
-    <g stroke="${pal.border}" stroke-opacity="0.07" stroke-width="1">${gridLinesSvg}</g>
-    ${motifSvg}
-    <ellipse cx="${width / 2 + fogShift}" cy="${height * 0.98}" rx="${width * 0.65}" ry="${height * 0.24}" fill="${pal.glow}" opacity="${(0.14 + 0.10 * phaseCos).toFixed(2)}"/>
+    ${bgLayerSvg}
+    ${sceneLayerSvg}
+    <ellipse cx="${width / 2 + fogShift}" cy="${height * 0.98}" rx="${width * 0.65}" ry="${height * 0.24}" fill="${pal.glow}" opacity="${(0.14 + 0.12 * phaseCos).toFixed(2)}"/>
     ${particlesSvg}
     ${shimmerBar}
-    <rect x="14" y="14" width="${width - 28}" height="${height - 28}" rx="18" fill="none" stroke="${pal.border}" stroke-opacity="${(0.45 + 0.30 * phaseSin).toFixed(2)}" stroke-width="2.5"/>
+    <rect x="14" y="14" width="${width - 28}" height="${height - 28}" rx="18" fill="none" stroke="${pal.border}" stroke-opacity="${(0.5 + 0.32 * phaseSin).toFixed(2)}" stroke-width="2.5"/>
     <path d="M 14 48 L 14 14 L 48 14 M ${width - 48} 14 L ${width - 14} 14 L ${width - 14} 48 M 14 ${height - 48} L 14 ${height - 14} L 48 ${height - 14} M ${width - 48} ${height - 14} L ${width - 14} ${height - 14} L ${width - 14} ${height - 48}" fill="none" stroke="${pal.accent}" stroke-width="5" stroke-linecap="round"/>
     ${badgeSvg}
-    <text x="${width / 2 + 3}" y="${titleY + 4}" text-anchor="middle" font-family="Impact, Segoe UI Black, Arial Black, sans-serif" font-size="${titleSize}" font-weight="900" letter-spacing="4" fill="#000000" opacity="0.78">${title}</text>
-    <text x="${width / 2}" y="${titleY}" text-anchor="middle" font-family="Impact, Segoe UI Black, Arial Black, sans-serif" font-size="${titleSize}" font-weight="900" letter-spacing="4" fill="url(#titleGrad)" filter="url(#glowBlur)">${title}</text>
+    <text x="${width / 2 + 4}" y="${titleY + 5}" text-anchor="middle" font-family="Impact, Segoe UI Black, Arial Black, sans-serif" font-size="${titleSize}" font-weight="900" letter-spacing="4" fill="#000000" opacity="0.88">${title}</text>
+    <text x="${width / 2}" y="${titleY}" text-anchor="middle" font-family="Impact, Segoe UI Black, Arial Black, sans-serif" font-size="${titleSize}" font-weight="900" letter-spacing="4" fill="url(#titleGrad)" stroke="#050b08" stroke-opacity="0.7" stroke-width="2.5" paint-order="stroke" filter="url(#glowBlur)">${title}</text>
     ${subtitleSvg}
   </svg>`;
 
@@ -777,9 +991,11 @@ export class DiscordBannerEngine {
     const frameDelayMs = Math.min(Math.max(Math.round(input.frameDelayMs || 100), 40), 500);
 
     const nativeRenderer = DiscordBannerEngine.customFrameRenderer;
+    const hasBgImg = Boolean(sanitizeImageDataUri(input.backgroundDataUri));
+    const hasCustomSvg = Boolean(sanitizeCustomSvgScene(input.customSvgScene));
     const framesRgba: Uint8Array[] = [];
     let staticPngFromChromium: Buffer | undefined;
-    let rendererUsed: 'chromium_svg' | 'procedural_fallback' = 'procedural_fallback';
+    let rendererUsed: IDiscordRenderedBanner['rendererUsed'] = 'procedural_fallback';
 
     for (let f = 0; f < frameCount; f++) {
       if (nativeRenderer) {
@@ -791,7 +1007,11 @@ export class DiscordBannerEngine {
             if (!animated && rendered.pngBuffer) {
               staticPngFromChromium = rendered.pngBuffer;
             }
-            rendererUsed = 'chromium_svg';
+            rendererUsed = hasBgImg
+              ? 'chromium_ai_bg'
+              : hasCustomSvg
+                ? 'chromium_svg_scene'
+                : 'chromium_svg';
             continue;
           }
         } catch {}

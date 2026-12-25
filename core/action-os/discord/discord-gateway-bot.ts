@@ -1,13 +1,39 @@
 import { IToolDeclaration } from '../../ai-provider-os/types';
 import { serviceRegistry } from '../../genesis-core/service-registry';
 import { DiscordExecutor, DiscordFetchProvider } from '../executors/discord-executor';
+import {
+  evaluateMessageAutoMod,
+  resetAutoModRuntimeState,
+  trackMemberJoinForAntiRaid
+} from './discord-automod';
 import { DiscordBannerEngine } from './discord-banner-engine';
 import {
+  buildGuildFaqPromptContext,
+  buildOpenTicketModalPayload,
+  buildRolePanelMessagePayload,
+  buildTicketPanelPayload,
+  closeAndTranscribeTicket,
+  createDiscordScheduledEvent,
+  createPrivateTicketChannel,
+  handleGuildVoiceStateUpdate,
+  handleRolePanelButtonClick,
+  importFaqFromDiscordChannel,
+  resetCommunityRuntimeState
+} from './discord-community-features';
+import {
   discordGuildStore,
+  DiscordStreamPlatform,
   formatMemberEventTemplate,
   IDiscordGuildConfig,
+  IDiscordRolePanel,
   isDiscordMemberAdminAuthorized
 } from './discord-guild-store';
+import {
+  announceStreamLiveManually,
+  normalizeStreamTarget,
+  pollGuildStreamWatchers,
+  resetStreamMonitorCacheForTests
+} from './discord-stream-monitor';
 
 export interface DiscordGatewaySocketLike {
   readyState: number;
@@ -59,6 +85,7 @@ const DISCORD_GATEWAY_INTENTS =
   (1 << 0) | // GUILDS
   (1 << 1) | // GUILD_MEMBERS (Privileged: Entradas/Salidas y Auto-Rol)
   (1 << 2) | // GUILD_MODERATION
+  (1 << 7) | // GUILD_VOICE_STATES (Salas de voz temporales)
   (1 << 9) | // GUILD_MESSAGES
   (1 << 15); // MESSAGE_CONTENT (Privileged: Leer chat de comandos @Alpha / !alpha)
 
@@ -276,22 +303,41 @@ const DISCORD_SCOPED_CHAT_TOOLS: IToolDeclaration[] = [
   {
     name: 'discord_create_banner',
     description:
-      'Genera un banner visual decorado o animado (.gif animado en bucle o .png de alta definición) con el texto y estilo pedido y lo publica en Discord o lo aplica como icono/banner del servidor.',
+      'Genera un banner visual épico decorado o animado (.gif animado en bucle o .png de alta definición). Soporta motivos ilustrados de dinosaurios ("dino_primal", "sarco_swamp", "raptor_volcano", "ziggurat_ruins"), escenas SVG personalizadas ("customSvgScene"), fondos de imagen adjuntos ("backgroundImageUrl") o arte IA con respaldo automático.',
     parameters: {
       type: 'OBJECT',
       properties: {
         title: { type: 'STRING', description: 'Título principal en el banner (ej: "LOST COMPANY", "BIENVENIDA").' },
         subtitle: { type: 'STRING', description: 'Subtítulo o lema opcional.' },
         badgeText: { type: 'STRING', description: 'Etiqueta superior corta opcional.' },
+        stylePrompt: {
+          type: 'STRING',
+          description: 'Descripción visual de la escena o estética deseada (ej: "dinosaurios T-Rex y ruinas antiguas en pantano estilo Primal Evolved").'
+        },
         theme: {
           type: 'STRING',
-          description: '"primal_swamp", "cyber_neon", "obsidian_purple", "molten_gold", "emerald_forest", "crimson_raid" o "custom".'
+          description: '"primal_swamp", "jurassic_volcano", "ancient_jungle", "cyber_neon", "obsidian_purple", "molten_gold", "emerald_forest", "crimson_raid" o "custom".'
         },
         accentColor: { type: 'STRING', description: 'Color HEX opcional para el brillo (#14b8a6).' },
         primaryColor: { type: 'STRING', description: 'Color HEX oscuro opcional para fondo (#07110d).' },
         animated: { type: 'BOOLEAN', description: 'true (defecto) para banner GIF animado, false para PNG estático.' },
         animationStyle: { type: 'STRING', description: '"pulse_aura", "shimmer_scan", "embers_drift" o "fog_glow".' },
-        motif: { type: 'STRING', description: '"swamp_ruins", "obelisk", "shield", "fangs", "circuit", "crown" o "none".' },
+        motif: {
+          type: 'STRING',
+          description: '"dino_primal", "sarco_swamp", "raptor_volcano", "ziggurat_ruins", "swamp_ruins", "obelisk", "shield", "fangs", "circuit", "crown" o "none".'
+        },
+        customSvgScene: {
+          type: 'STRING',
+          description: 'Opcional: código vectorial SVG (<g>...</g> con paths sobre 960x420) dibujado por ti para ilustrar escenas únicas cuando el usuario pida algo específico.'
+        },
+        backgroundImageUrl: {
+          type: 'STRING',
+          description: 'URL HTTPS de una imagen o logo adjunto en Discord para animarlo como fondo del banner.'
+        },
+        useAiArt: {
+          type: 'BOOLEAN',
+          description: 'Intentar generar arte de fondo con modelo de imagen cuando haya cuota disponible (con fallback automático).'
+        },
         channelId: { type: 'STRING', description: 'Canal donde publicar el banner (por defecto canal actual).' },
         applyAs: { type: 'STRING', description: '"channel", "guild_banner", "guild_icon" o "both".' },
         pin: { type: 'BOOLEAN' }
@@ -331,6 +377,130 @@ const DISCORD_SCOPED_CHAT_TOOLS: IToolDeclaration[] = [
         welcomeSendBanner: { type: 'BOOLEAN' },
         allowPublicChat: { type: 'BOOLEAN' }
       }
+    }
+  },
+  {
+    name: 'discord_configure_guild_features',
+    description:
+      'Configura desde Discord funciones avanzadas del servidor: Auto-Moderación 24/7 (antiScam, antiInvite, antiSpam, antiRaid, palabras bloqueadas, timeoutMinutes), Tickets (categoryId, logChannelId, supportRoleIds) y Salas de Voz Temporales (tempVoiceEnabled, creatorChannelId, voiceCategoryId, voiceTemplate, defaultUserLimit).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        autoModEnabled: { type: 'BOOLEAN' },
+        antiScamEnabled: { type: 'BOOLEAN' },
+        antiInviteEnabled: { type: 'BOOLEAN' },
+        antiSpamEnabled: { type: 'BOOLEAN' },
+        antiRaidEnabled: { type: 'BOOLEAN' },
+        aiContextFilterEnabled: { type: 'BOOLEAN' },
+        blockedWords: { type: 'ARRAY', items: { type: 'STRING' } },
+        timeoutMinutes: { type: 'NUMBER' },
+        ticketsCategoryId: { type: 'STRING' },
+        ticketsLogChannelId: { type: 'STRING' },
+        ticketsSupportRoleIds: { type: 'ARRAY', items: { type: 'STRING' } },
+        tempVoiceEnabled: { type: 'BOOLEAN' },
+        tempVoiceCreatorChannelId: { type: 'STRING' },
+        tempVoiceCategoryId: { type: 'STRING' },
+        tempVoiceNameTemplate: { type: 'STRING' },
+        tempVoiceUserLimit: { type: 'NUMBER' }
+      }
+    }
+  },
+  {
+    name: 'discord_create_ticket_panel',
+    description:
+      'Publica un panel interactivo con botones para que los jugadores abran tickets privados con formulario y transcripción al cerrar.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        channelId: { type: 'STRING', description: 'Canal destino (por defecto el canal actual).' },
+        categoryId: { type: 'STRING', description: 'Categoría donde crear los canales privados de ticket.' },
+        logChannelId: { type: 'STRING', description: 'Canal donde guardar las transcripciones al cerrar.' },
+        supportRoleIds: { type: 'ARRAY', items: { type: 'STRING' } }
+      }
+    }
+  },
+  {
+    name: 'discord_create_role_panel',
+    description:
+      'Publica un panel de botones para que los miembros se pongan/quiten roles (facciones, plataforma, notificaciones) o se verifiquen aceptando reglas.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        channelId: { type: 'STRING' },
+        title: { type: 'STRING' },
+        description: { type: 'STRING' },
+        mode: { type: 'STRING', description: '"toggle", "single" o "verify".' },
+        items: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              roleId: { type: 'STRING' },
+              label: { type: 'STRING' },
+              emoji: { type: 'STRING' }
+            },
+            required: ['roleId', 'label']
+          }
+        }
+      },
+      required: ['title', 'items']
+    }
+  },
+  {
+    name: 'discord_manage_streamers',
+    description:
+      'Gestiona y comprueba avisos de directos de Twitch, YouTube, Kick o TikTok directamente desde Discord: añadir creador ("add"), quitar ("remove"), listar ("list"), probar ahora ("test") o anunciar manualmente en el acto ("announce").',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        operation: {
+          type: 'STRING',
+          description: '"add", "remove", "list", "test", "announce" o "configure_defaults".'
+        },
+        platform: { type: 'STRING', description: '"twitch", "youtube", "kick" o "tiktok".' },
+        handle: { type: 'STRING', description: 'Usuario, @handle, channel_id UC... o URL del canal.' },
+        displayName: { type: 'STRING' },
+        channelId: { type: 'STRING', description: 'Canal de Discord donde publicar avisos.' },
+        mentionRoleId: { type: 'STRING', description: 'ID de rol o "everyone" / "here".' },
+        customMessage: { type: 'STRING' },
+        title: { type: 'STRING', description: 'Título del directo para anuncio manual.' }
+      },
+      required: ['operation']
+    }
+  },
+  {
+    name: 'discord_manage_faq',
+    description:
+      'Gestiona la base de conocimiento/FAQ del servidor (reglas, horarios, mecánicas) o importa mensajes de un canal #reglas para que Alpha responda dudas.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        operation: { type: 'STRING', description: '"add", "remove", "list" o "import_rules".' },
+        topic: { type: 'STRING' },
+        answer: { type: 'STRING' },
+        keywords: { type: 'ARRAY', items: { type: 'STRING' } },
+        entryId: { type: 'STRING' },
+        channelId: { type: 'STRING' }
+      },
+      required: ['operation']
+    }
+  },
+  {
+    name: 'discord_create_scheduled_event',
+    description:
+      'Programa un Evento oficial de Discord (torneo, wipe, evento en canal de voz o externo) con fecha/hora ISO.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        name: { type: 'STRING' },
+        description: { type: 'STRING' },
+        startIso: { type: 'STRING', description: 'Fecha/hora ISO (ej. 2026-12-28T20:00:00Z).' },
+        durationMinutes: { type: 'NUMBER' },
+        voiceChannelId: { type: 'STRING' },
+        locationLabel: { type: 'STRING' },
+        generateBannerCover: { type: 'BOOLEAN' }
+      },
+      required: ['name', 'startIso']
     }
   }
 ];
@@ -409,20 +579,37 @@ function buildSlashCommandDefinitions() {
       options: [
         { name: 'titulo', type: 3, description: 'Texto principal del banner', required: true },
         { name: 'subtitulo', type: 3, description: 'Subtítulo opcional', required: false },
+        { name: 'estilo', type: 3, description: 'Escena/estética libre (ej: dinosaurios T-Rex y templo en ruinas)', required: false },
+        {
+          name: 'motivo',
+          type: 3,
+          description: 'Escena ilustrada base',
+          required: false,
+          choices: [
+            { name: 'Dinosaurios Primal (Rex, Raptor y Templo)', value: 'dino_primal' },
+            { name: 'Pantano Sarcosuchus', value: 'sarco_swamp' },
+            { name: 'Volcán Velociraptor & Meteorito', value: 'raptor_volcano' },
+            { name: 'Zigurat en Ruinas', value: 'ziggurat_ruins' },
+            { name: 'Ruinas y Obelisco', value: 'swamp_ruins' },
+            { name: 'Circuitos Cyber', value: 'circuit' }
+          ]
+        },
         {
           name: 'tema',
           type: 3,
-          description: 'Estilo visual',
+          description: 'Paleta de color',
           required: false,
           choices: [
             { name: 'Pantano Primal', value: 'primal_swamp' },
+            { name: 'Volcán Jurásico', value: 'jurassic_volcano' },
+            { name: 'Selva Antigua', value: 'ancient_jungle' },
             { name: 'Cyber Neon', value: 'cyber_neon' },
             { name: 'Obsidiana Morada', value: 'obsidian_purple' },
             { name: 'Oro Fundido', value: 'molten_gold' },
-            { name: 'Bosque Esmeralda', value: 'emerald_forest' },
             { name: 'Carmesí Raid', value: 'crimson_raid' }
           ]
         },
+        { name: 'fondo_imagen', type: 11, description: 'Imagen o logo adjunto opcional para usar como fondo animado', required: false },
         { name: 'animado', type: 5, description: 'GIF animado en bucle (true por defecto)', required: false },
         {
           name: 'aplicar',
@@ -437,6 +624,130 @@ function buildSlashCommandDefinitions() {
           ]
         }
       ]
+    },
+    {
+      name: 'directos',
+      type: 1,
+      description: 'Configura avisos de directos (Twitch, YouTube, Kick, TikTok) en Discord',
+      options: [
+        {
+          name: 'accion',
+          type: 3,
+          description: 'Acción sobre avisos de directos',
+          required: true,
+          choices: [
+            { name: 'Añadir streamer/canal', value: 'agregar' },
+            { name: 'Quitar streamer/canal', value: 'quitar' },
+            { name: 'Ver lista configurada', value: 'listar' },
+            { name: 'Comprobar si están en directo ahora', value: 'probar' },
+            { name: 'Anunciar directo ahora manualmente', value: 'anunciar' },
+            { name: 'Configurar Twitch API (Modal privado)', value: 'config_twitch' },
+            { name: 'Fijar canal/rol por defecto', value: 'canal' }
+          ]
+        },
+        {
+          name: 'plataforma',
+          type: 3,
+          description: 'Plataforma del directo',
+          required: false,
+          choices: [
+            { name: 'Twitch', value: 'twitch' },
+            { name: 'YouTube', value: 'youtube' },
+            { name: 'Kick', value: 'kick' },
+            { name: 'TikTok', value: 'tiktok' }
+          ]
+        },
+        { name: 'streamer', type: 3, description: 'Usuario, @handle, ID UC... o enlace', required: false },
+        { name: 'canal_discord', type: 7, description: 'Canal donde publicar los avisos', required: false },
+        { name: 'rol_mencion', type: 8, description: 'Rol a mencionar al empezar directo', required: false },
+        { name: 'titulo', type: 3, description: 'Título o mensaje personalizado del directo', required: false }
+      ]
+    },
+    {
+      name: 'ticket',
+      type: 1,
+      description: 'Gestiona el sistema de tickets privados y transcripciones',
+      options: [
+        {
+          name: 'accion',
+          type: 3,
+          description: 'Qué hacer con los tickets',
+          required: true,
+          choices: [
+            { name: 'Enviar panel de abrir tickets aquí', value: 'enviar_panel' },
+            { name: 'Cerrar y transcribir este ticket', value: 'cerrar' },
+            { name: 'Configurar categoría, logs y rol soporte', value: 'config' }
+          ]
+        },
+        { name: 'canal_panel', type: 7, description: 'Canal donde publicar el panel', required: false },
+        { name: 'categoria_tickets', type: 7, description: 'Categoría donde crear los canales ticket', required: false },
+        { name: 'canal_logs', type: 7, description: 'Canal para guardar transcripciones', required: false },
+        { name: 'rol_soporte', type: 8, description: 'Rol de staff que atiende tickets', required: false }
+      ]
+    },
+    {
+      name: 'panel-roles',
+      type: 1,
+      description: 'Crea un panel interactivo de botones para auto-asignar roles o verificar',
+      options: [
+        { name: 'titulo', type: 3, description: 'Título del panel', required: true },
+        {
+          name: 'modo',
+          type: 3,
+          description: 'Comportamiento del panel',
+          required: false,
+          choices: [
+            { name: 'Múltiple (añadir/quitar cada rol)', value: 'toggle' },
+            { name: 'Exclusivo (solo uno del panel)', value: 'single' },
+            { name: 'Verificación de reglas', value: 'verify' }
+          ]
+        },
+        { name: 'rol1', type: 8, description: 'Primer rol del panel', required: true },
+        { name: 'nombre1', type: 3, description: 'Texto del botón 1', required: false },
+        { name: 'rol2', type: 8, description: 'Segundo rol opcional', required: false },
+        { name: 'nombre2', type: 3, description: 'Texto del botón 2', required: false },
+        { name: 'rol3', type: 8, description: 'Tercer rol opcional', required: false },
+        { name: 'nombre3', type: 3, description: 'Texto del botón 3', required: false },
+        { name: 'canal', type: 7, description: 'Canal donde enviarlo', required: false },
+        { name: 'descripcion', type: 3, description: 'Descripción opcional del panel', required: false }
+      ]
+    },
+    {
+      name: 'evento',
+      type: 1,
+      description: 'Programa un evento oficial en el servidor de Discord',
+      options: [
+        { name: 'titulo', type: 3, description: 'Nombre del evento', required: true },
+        { name: 'fecha_iso', type: 3, description: 'Inicio ISO (ej. 2026-12-28T20:00:00Z)', required: true },
+        { name: 'descripcion', type: 3, description: 'Descripción o premios', required: false },
+        { name: 'duracion_minutos', type: 4, description: 'Duración en minutos (defecto 90)', required: false },
+        { name: 'canal_voz', type: 7, description: 'Canal de voz si es evento en voz', required: false },
+        { name: 'lugar', type: 3, description: 'Ubicación si es evento externo', required: false },
+        { name: 'con_portada', type: 5, description: 'Generar portada automática con Alpha', required: false }
+      ]
+    },
+    {
+      name: 'faq',
+      type: 1,
+      description: 'Configura la base de conocimiento/FAQ para que Alpha responda dudas',
+      options: [
+        {
+          name: 'accion',
+          type: 3,
+          description: 'Acción FAQ',
+          required: true,
+          choices: [
+            { name: 'Añadir/Actualizar pregunta o regla', value: 'agregar' },
+            { name: 'Quitar entrada por tema', value: 'quitar' },
+            { name: 'Listar FAQ guardada', value: 'listar' },
+            { name: 'Importar mensajes de un canal #reglas', value: 'importar_reglas' }
+          ]
+        },
+        { name: 'tema', type: 3, description: 'Tema o pregunta corta', required: false },
+        { name: 'respuesta', type: 3, description: 'Respuesta oficial que dará Alpha', required: false },
+        { name: 'palabras_clave', type: 3, description: 'Palabras clave separadas por comas', required: false },
+        { name: 'canal_reglas', type: 7, description: 'Canal del que importar reglas', required: false }
+      ]
     }
   ];
 }
@@ -445,7 +756,7 @@ export function buildDiscordConfigMenuPayload(
   guildId: string,
   guildName: string,
   cfg: IDiscordGuildConfig,
-  page: 1 | 2 = 1
+  page: 1 | 2 | 3 | 4 = 1
 ): { embeds: unknown[]; components: unknown[] } {
   const adminRolesText =
     cfg.adminRoleIds.length > 0
@@ -468,22 +779,92 @@ export function buildDiscordConfigMenuPayload(
       : 'Ninguno (OFF)';
   const cmdChannelText = cfg.commandChannelId ? `<#${cfg.commandChannelId}>` : 'Solo mención @Alpha o !alpha';
 
+  const autoMod = cfg.autoMod;
+  const tickets = cfg.tickets;
+  const tempVoice = cfg.tempVoice;
+  const streams = cfg.streams;
+  const faq = cfg.knowledgeFaq;
+
+  const pageDescriptions: Record<1 | 2 | 3 | 4, string> = {
+    1: 'Configura directamente desde Discord los canales de **Entradas/Salidas**, el **canal de Logs**, y qué **Roles** pueden editar el servidor y moderar hablando con Alpha.',
+    2: 'Ajustes de **Auto-Rol de entrada**, **canal dedicado de chat IA**, **banners automáticos** y textos personalizados.',
+    3: 'Configura desde Discord **Auto-Moderación 24/7** (Anti-Scam, Anti-Invite, Anti-Raid, palabras bloqueadas), **Tickets Privados** y **Salas de Voz Temporales**.',
+    4: 'Configura **Avisos de Directos** (Twitch, YouTube, Kick, TikTok) y la **Base de Conocimiento / FAQ Viva** sin salir de Discord.'
+  };
+
+  const fields =
+    page <= 2
+      ? [
+          { name: '🛡️ Roles Autorizados (Editar/Mod)', value: adminRolesText, inline: false },
+          { name: '📥 Canal Entradas (Bienvenida)', value: `${welcomeChannelText} (${welcomeStatus})`, inline: true },
+          { name: '📤 Canal Salidas (Despedida)', value: `${goodbyeChannelText} (${goodbyeStatus})`, inline: true },
+          { name: '⚖️ Canal Logs Moderación', value: modLogText, inline: true },
+          { name: '🎖️ Auto-Rol al Entrar', value: autoRoleText, inline: true },
+          { name: '💬 Canal IA / Chat Público', value: `${cmdChannelText} · Público: ${cfg.allowPublicChat ? 'ON' : 'OFF'}`, inline: true }
+        ]
+      : page === 3
+        ? [
+            {
+              name: '🛡️ Auto-Moderación 24/7',
+              value:
+                `Estado: **${autoMod.enabled ? 'ON' : 'OFF'}** · Scam: ${autoMod.antiScamEnabled ? 'ON' : 'OFF'} · Invites: ${autoMod.antiInviteEnabled ? 'ON' : 'OFF'} · Anti-Raid: ${autoMod.antiRaidEnabled ? 'ON' : 'OFF'} · Timeout: ${autoMod.timeoutMinutes}m · Palabras: ${autoMod.blockedWords.length}`,
+              inline: false
+            },
+            {
+              name: '🎫 Sistema de Tickets',
+              value:
+                `Categoría: ${tickets.categoryId ? `<#${tickets.categoryId}>` : 'Sin categoría'} · Soporte: ${
+                  tickets.supportRoleIds.length > 0 ? tickets.supportRoleIds.map((r) => `<@&${r}>`).join(', ') : 'Admins'
+                }`,
+              inline: true
+            },
+            {
+              name: '🎧 Voz Temporal (Join to Create)',
+              value: `Estado: **${tempVoice.enabled ? 'ON' : 'OFF'}** · Canal: ${
+                tempVoice.creatorChannelId ? `<#${tempVoice.creatorChannelId}>` : 'Sin seleccionar'
+              }`,
+              inline: true
+            }
+          ]
+        : [
+            {
+              name: '📡 Avisos de Directos',
+              value:
+                `Estado: **${streams.enabled ? 'ON' : 'OFF'}** · Canal defecto: ${
+                  streams.defaultChannelId ? `<#${streams.defaultChannelId}>` : 'Sin seleccionar'
+                } · Mención: ${
+                  streams.defaultMentionRoleId
+                    ? streams.defaultMentionRoleId === 'everyone' || streams.defaultMentionRoleId === 'here'
+                      ? `@${streams.defaultMentionRoleId}`
+                      : `<@&${streams.defaultMentionRoleId}>`
+                    : 'Sin mención'
+                } · Twitch API: ${streams.twitchClientId ? 'Configurada' : 'Pendiente (opcional)'}`,
+              inline: false
+            },
+            {
+              name: '🎥 Creadores Vigilados',
+              value:
+                streams.watchers.length > 0
+                  ? streams.watchers
+                      .slice(0, 8)
+                      .map((w) => `• **${w.platform.toUpperCase()}** \`${w.handle}\` → <#${w.channelId}> ${w.isLive ? '🔴 LIVE' : '⚪'}`)
+                      .join('\n')
+                  : 'Ninguno aún. Pulsa **➕ Añadir Streamer** o usa `/directos agregar`.',
+              inline: false
+            },
+            {
+              name: '📚 FAQ Viva del Servidor',
+              value: `IA FAQ: **${faq.enabled ? 'ON' : 'OFF'}** · Entradas guardadas: **${faq.entries.length}**`,
+              inline: false
+            }
+          ];
+
   const embed = {
     title: `⚙️ Menú de Configuración de Alpha · ${guildName || 'Servidor'}`,
-    description:
-      page === 1
-        ? 'Configura directamente desde Discord los canales de **Entradas/Salidas**, el **canal de Logs**, y qué **Roles** pueden editar el servidor y moderar hablando con Alpha.'
-        : 'Ajustes avanzados de **Auto-Rol de entrada**, **canal dedicado de chat IA**, **banners automáticos** y textos personalizados.',
-    color: 0x6366f1,
-    fields: [
-      { name: '🛡️ Roles Autorizados (Editar/Mod)', value: adminRolesText, inline: false },
-      { name: '📥 Canal Entradas (Bienvenida)', value: `${welcomeChannelText} (${welcomeStatus})`, inline: true },
-      { name: '📤 Canal Salidas (Despedida)', value: `${goodbyeChannelText} (${goodbyeStatus})`, inline: true },
-      { name: '⚖️ Canal Logs Moderación', value: modLogText, inline: true },
-      { name: '🎖️ Auto-Rol al Entrar', value: autoRoleText, inline: true },
-      { name: '💬 Canal IA / Chat Público', value: `${cmdChannelText} · Público: ${cfg.allowPublicChat ? 'ON' : 'OFF'}`, inline: true }
-    ],
-    footer: { text: `Alpha Control Panel · Servidor ${guildId} · Página ${page}/2` }
+    description: pageDescriptions[page],
+    color: page >= 3 ? 0x0ea5e9 : 0x6366f1,
+    fields,
+    footer: { text: `Alpha Control Panel · Servidor ${guildId} · Página ${page}/4` }
   };
 
   if (page === 2) {
@@ -541,13 +922,166 @@ export function buildDiscordConfigMenuPayload(
               style: 1,
               label: 'Editar Textos',
               custom_id: 'alpha_cfg_open_modal'
+            }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            { type: 2, style: 2, label: '← Pág 1', custom_id: 'alpha_cfg_page_1' },
+            { type: 2, style: 1, label: 'AutoMod, Tickets y Voz (Pág 3) →', custom_id: 'alpha_cfg_page_3' },
+            { type: 2, style: 1, label: 'Directos y FAQ (Pág 4) →', custom_id: 'alpha_cfg_page_4' }
+          ]
+        }
+      ]
+    };
+  }
+
+  if (page === 3) {
+    return {
+      embeds: [embed],
+      components: [
+        {
+          type: 1,
+          components: [
+            {
+              type: 8,
+              custom_id: 'alpha_cfg_tempvoice_ch',
+              placeholder: '🎧 Canal de Voz "Crear Sala" para Salas Temporales...',
+              channel_types: [2],
+              min_values: 0,
+              max_values: 1
+            }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            {
+              type: 8,
+              custom_id: 'alpha_cfg_tickets_cat',
+              placeholder: '🎫 Categoría donde abrir los canales privados de Tickets...',
+              channel_types: [4],
+              min_values: 0,
+              max_values: 1
+            }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            {
+              type: 6,
+              custom_id: 'alpha_cfg_tickets_roles',
+              placeholder: '🛡️ Roles de Staff con acceso a los Tickets...',
+              min_values: 0,
+              max_values: 5
+            }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            {
+              type: 2,
+              style: autoMod.enabled ? 3 : 2,
+              label: `Auto-Mod: ${autoMod.enabled ? 'ON' : 'OFF'}`,
+              custom_id: 'alpha_cfg_toggle_automod'
             },
             {
               type: 2,
-              style: 2,
-              label: '← Menú',
-              custom_id: 'alpha_cfg_page_1'
+              style: autoMod.antiScamEnabled ? 3 : 2,
+              label: `Anti-Scam: ${autoMod.antiScamEnabled ? 'ON' : 'OFF'}`,
+              custom_id: 'alpha_cfg_toggle_antiscam'
+            },
+            {
+              type: 2,
+              style: autoMod.antiInviteEnabled ? 3 : 2,
+              label: `Anti-Invites: ${autoMod.antiInviteEnabled ? 'ON' : 'OFF'}`,
+              custom_id: 'alpha_cfg_toggle_antiinvite'
+            },
+            {
+              type: 2,
+              style: autoMod.antiRaidEnabled ? 3 : 2,
+              label: `Anti-Raid: ${autoMod.antiRaidEnabled ? 'ON' : 'OFF'}`,
+              custom_id: 'alpha_cfg_toggle_antiraid'
+            },
+            {
+              type: 2,
+              style: tempVoice.enabled ? 3 : 2,
+              label: `Voz Temp: ${tempVoice.enabled ? 'ON' : 'OFF'}`,
+              custom_id: 'alpha_cfg_toggle_tempvoice'
             }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            { type: 2, style: 1, label: 'Palabras / Timeout', custom_id: 'alpha_cfg_open_automod_modal' },
+            { type: 2, style: 3, label: '🎫 Enviar Panel Tickets', custom_id: 'alpha_cfg_send_ticket_panel' },
+            { type: 2, style: 2, label: '← Pág 2', custom_id: 'alpha_cfg_page_2' },
+            { type: 2, style: 1, label: 'Directos & FAQ →', custom_id: 'alpha_cfg_page_4' }
+          ]
+        }
+      ]
+    };
+  }
+
+  if (page === 4) {
+    return {
+      embeds: [embed],
+      components: [
+        {
+          type: 1,
+          components: [
+            {
+              type: 8,
+              custom_id: 'alpha_cfg_stream_ch',
+              placeholder: '📡 Canal por defecto para avisos de Directos...',
+              channel_types: [0, 5],
+              min_values: 0,
+              max_values: 1
+            }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            {
+              type: 6,
+              custom_id: 'alpha_cfg_stream_role',
+              placeholder: '🔔 Rol a mencionar cuando empiece un Directo...',
+              min_values: 0,
+              max_values: 1
+            }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            { type: 2, style: 3, label: '➕ Añadir Streamer', custom_id: 'alpha_cfg_open_add_stream_modal' },
+            { type: 2, style: 1, label: '🔑 Config Twitch API', custom_id: 'alpha_cfg_open_twitch_modal' },
+            { type: 2, style: 1, label: '📡 Comprobar Directos', custom_id: 'alpha_cfg_check_streams_now' },
+            {
+              type: 2,
+              style: streams.enabled ? 3 : 2,
+              label: `Directos: ${streams.enabled ? 'ON' : 'OFF'}`,
+              custom_id: 'alpha_cfg_toggle_streams'
+            }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            { type: 2, style: 1, label: '➕ Añadir FAQ', custom_id: 'alpha_cfg_open_add_faq_modal' },
+            {
+              type: 2,
+              style: faq.enabled ? 3 : 2,
+              label: `FAQ IA: ${faq.enabled ? 'ON' : 'OFF'}`,
+              custom_id: 'alpha_cfg_toggle_faq'
+            },
+            { type: 2, style: 2, label: '← Pág 3', custom_id: 'alpha_cfg_page_3' },
+            { type: 2, style: 2, label: '🏠 Pág 1', custom_id: 'alpha_cfg_page_1' }
           ]
         }
       ]
@@ -626,8 +1160,14 @@ export function buildDiscordConfigMenuPayload(
           {
             type: 2,
             style: 1,
-            label: 'Auto-Rol, Chat y Textos →',
+            label: 'Pág 2: Auto-Rol →',
             custom_id: 'alpha_cfg_page_2'
+          },
+          {
+            type: 2,
+            style: 1,
+            label: 'Pág 4: Directos/Mod →',
+            custom_id: 'alpha_cfg_page_4'
           },
           {
             type: 2,
@@ -666,6 +1206,8 @@ export class DiscordGatewayBotService {
   private socket: DiscordGatewaySocketLike | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private streamPollTimer: ReturnType<typeof setInterval> | null = null;
+  private lastStreamPollByGuild = new Map<string, number>();
   private stoppedManually = true;
   private lastSeq: number | null = null;
   private sessionId = '';
@@ -798,6 +1340,10 @@ export class DiscordGatewayBotService {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.streamPollTimer) {
+      clearInterval(this.streamPollTimer);
+      this.streamPollTimer = null;
+    }
     if (this.socket) {
       try {
         this.socket.close(1000, 'Alpha Discord Gateway stopped');
@@ -809,6 +1355,10 @@ export class DiscordGatewayBotService {
       this.lastSeq = null;
       this.resumeGatewayUrl = '';
       this.guilds.clear();
+      this.lastStreamPollByGuild.clear();
+      resetAutoModRuntimeState();
+      resetCommunityRuntimeState();
+      resetStreamMonitorCacheForTests();
     }
     this.status = {
       ...this.status,
@@ -1036,6 +1586,7 @@ export class DiscordGatewayBotService {
             );
           } catch {}
         }
+        this.startStreamPollTimer();
         break;
       }
 
@@ -1080,11 +1631,77 @@ export class DiscordGatewayBotService {
         break;
       }
 
+      case 'VOICE_STATE_UPDATE': {
+        const gid = String(data.guild_id || '');
+        if (gid && this.token) {
+          await handleGuildVoiceStateUpdate({
+            token: this.token,
+            guildId: gid,
+            data,
+            fetchOverride: this.customFetch || undefined
+          });
+        }
+        break;
+      }
+
       case 'INTERACTION_CREATE': {
         await this.handleInteractionCreate(data);
         break;
       }
     }
+  }
+
+  private startStreamPollTimer(): void {
+    if (this.streamPollTimer) {
+      clearInterval(this.streamPollTimer);
+    }
+    this.streamPollTimer = setInterval(() => {
+      if (this.stoppedManually || !this.token) return;
+      void this.pollConnectedGuildStreamsNow();
+    }, 30_000);
+    if (typeof this.streamPollTimer.unref === 'function') {
+      this.streamPollTimer.unref();
+    }
+  }
+
+  public async pollConnectedGuildStreamsNow(targetGuildId?: string): Promise<{
+    checked: number;
+    notified: number;
+    details: Array<{ watcherId: string; handle: string; platform: string; live: boolean; statusText: string }>;
+  }> {
+    if (!this.token) return { checked: 0, notified: 0, details: [] };
+    const guildIds = targetGuildId ? [targetGuildId] : Array.from(this.guilds.keys());
+    let totalChecked = 0;
+    let totalNotified = 0;
+    const allDetails: Array<{
+      watcherId: string;
+      handle: string;
+      platform: string;
+      live: boolean;
+      statusText: string;
+    }> = [];
+
+    for (const gid of guildIds) {
+      const cfg = discordGuildStore.getGuildConfig(gid);
+      const minIntervalMs = Math.max(Number(cfg.streams?.pollIntervalSeconds || 90), 30) * 1000;
+      const lastAt = this.lastStreamPollByGuild.get(gid) || 0;
+      if (!targetGuildId && Date.now() - lastAt < minIntervalMs) {
+        continue;
+      }
+      this.lastStreamPollByGuild.set(gid, Date.now());
+      try {
+        const res = await pollGuildStreamWatchers({
+          token: this.token,
+          guildId: gid,
+          fetchOverride: this.customFetch || undefined
+        });
+        totalChecked += res.checked;
+        totalNotified += res.notified;
+        allDetails.push(...res.details);
+      } catch {}
+    }
+
+    return { checked: totalChecked, notified: totalNotified, details: allDetails };
   }
 
   private async assignAutoRolesToMember(
@@ -1170,6 +1787,58 @@ export class DiscordGatewayBotService {
     const memberCount = cached?.memberCount || 1;
     const username = user.global_name || user.username || 'Jugador';
     const userMention = `<@${user.id}>`;
+
+    if (!isTestPreview) {
+      const raidCheck = trackMemberJoinForAntiRaid(cfg, guildId, user.id);
+      if (raidCheck.triggered && cfg.modLogChannelId) {
+        try {
+          await DiscordExecutor.apiRequest(
+            this.token,
+            `/channels/${cfg.modLogChannelId}/messages`,
+            {
+              method: 'POST',
+              body: {
+                embeds: [
+                  {
+                    title: '🚨 Alerta Anti-Raid en Progreso',
+                    description: `Han entrado **${raidCheck.joinCount} miembros** en los últimos **${raidCheck.windowSeconds}s**.`,
+                    color: 0xef4444,
+                    fields: [
+                      {
+                        name: 'Últimos usuarios',
+                        value: raidCheck.recentUserIds.slice(-8).map((id) => `<@${id}>`).join(' '),
+                        inline: false
+                      }
+                    ],
+                    timestamp: new Date().toISOString()
+                  }
+                ],
+                components: [
+                  {
+                    type: 1,
+                    components: [
+                      {
+                        type: 2,
+                        style: 4,
+                        label: '⏸️ Pausar Auto-Rol',
+                        custom_id: 'alpha_antiraid_pause_autorole'
+                      },
+                      {
+                        type: 2,
+                        style: 2,
+                        label: '✅ Descartar Alerta',
+                        custom_id: 'alpha_antiraid_dismiss'
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            this.customFetch || undefined
+          );
+        } catch {}
+      }
+    }
 
     const autoRolesToApply =
       cfg.autoRoleEnabled !== false
@@ -1615,6 +2284,291 @@ export class DiscordGatewayBotService {
         return safeSummary;
       }
 
+      case 'discord_configure_guild_features': {
+        const cur = discordGuildStore.getGuildConfig(guildId);
+        const toCleanArray = (val: unknown) =>
+          Array.isArray(val) ? val.map((x) => String(x).trim()).filter(Boolean) : undefined;
+        const blockedWords = toCleanArray(args.blockedWords);
+        const supportRoles = toCleanArray(args.ticketsSupportRoleIds);
+
+        const next = discordGuildStore.updateGuildConfig(guildId, {
+          autoMod: {
+            ...cur.autoMod,
+            ...(typeof args.autoModEnabled === 'boolean' ? { enabled: args.autoModEnabled } : {}),
+            ...(typeof args.antiScamEnabled === 'boolean' ? { antiScamEnabled: args.antiScamEnabled } : {}),
+            ...(typeof args.antiInviteEnabled === 'boolean' ? { antiInviteEnabled: args.antiInviteEnabled } : {}),
+            ...(typeof args.antiSpamEnabled === 'boolean' ? { antiSpamEnabled: args.antiSpamEnabled } : {}),
+            ...(typeof args.antiRaidEnabled === 'boolean' ? { antiRaidEnabled: args.antiRaidEnabled } : {}),
+            ...(typeof args.aiContextFilterEnabled === 'boolean'
+              ? { aiContextFilterEnabled: args.aiContextFilterEnabled }
+              : {}),
+            ...(blockedWords !== undefined ? { blockedWords } : {}),
+            ...(typeof args.timeoutMinutes === 'number'
+              ? { timeoutMinutes: Math.min(Math.max(Math.floor(args.timeoutMinutes), 0), 10080) }
+              : {})
+          },
+          tickets: {
+            ...cur.tickets,
+            ...(typeof args.ticketsCategoryId === 'string'
+              ? { categoryId: args.ticketsCategoryId || undefined }
+              : {}),
+            ...(typeof args.ticketsLogChannelId === 'string'
+              ? { logChannelId: args.ticketsLogChannelId || undefined }
+              : {}),
+            ...(supportRoles !== undefined ? { supportRoleIds: supportRoles } : {})
+          },
+          tempVoice: {
+            ...cur.tempVoice,
+            ...(typeof args.tempVoiceEnabled === 'boolean' ? { enabled: args.tempVoiceEnabled } : {}),
+            ...(typeof args.tempVoiceCreatorChannelId === 'string'
+              ? { creatorChannelId: args.tempVoiceCreatorChannelId || undefined }
+              : {}),
+            ...(typeof args.tempVoiceCategoryId === 'string'
+              ? { categoryId: args.tempVoiceCategoryId || undefined }
+              : {}),
+            ...(typeof args.tempVoiceNameTemplate === 'string' && args.tempVoiceNameTemplate.trim()
+              ? { nameTemplate: args.tempVoiceNameTemplate.trim().slice(0, 80) }
+              : {}),
+            ...(typeof args.tempVoiceUserLimit === 'number'
+              ? { defaultUserLimit: Math.min(Math.max(Math.floor(args.tempVoiceUserLimit), 0), 99) }
+              : {})
+          }
+        });
+        return {
+          updated: true,
+          autoMod: next.autoMod,
+          tickets: next.tickets,
+          tempVoice: next.tempVoice
+        };
+      }
+
+      case 'discord_create_ticket_panel': {
+        const cur = discordGuildStore.getGuildConfig(guildId);
+        const targetCh = String(args.channelId || channelId);
+        const supportRoles = Array.isArray(args.supportRoleIds)
+          ? args.supportRoleIds.map((r) => String(r).trim()).filter(Boolean)
+          : cur.tickets.supportRoleIds;
+        const next = discordGuildStore.updateGuildConfig(guildId, {
+          tickets: {
+            ...cur.tickets,
+            enabled: true,
+            panelChannelId: targetCh,
+            ...(typeof args.categoryId === 'string' && args.categoryId ? { categoryId: args.categoryId } : {}),
+            ...(typeof args.logChannelId === 'string' && args.logChannelId ? { logChannelId: args.logChannelId } : {}),
+            supportRoleIds: supportRoles
+          }
+        });
+        const cached = this.guilds.get(guildId);
+        const payload = buildTicketPanelPayload(cached?.name || next.guildName || 'Servidor', next);
+        await DiscordExecutor.apiRequest(
+          this.token,
+          `/channels/${targetCh}/messages`,
+          { method: 'POST', body: payload },
+          this.customFetch || undefined
+        );
+        return { sent: true, channelId: targetCh };
+      }
+
+      case 'discord_create_role_panel': {
+        const cur = discordGuildStore.getGuildConfig(guildId);
+        const targetCh = String(args.channelId || channelId);
+        const modeRaw = String(args.mode || 'toggle').toLowerCase();
+        const mode: 'toggle' | 'single' | 'verify' =
+          modeRaw === 'single' || modeRaw === 'verify' ? modeRaw : 'toggle';
+        const rawItems = Array.isArray(args.items) ? (args.items as Array<Record<string, unknown>>) : [];
+        const items = rawItems
+          .map((it) => ({
+            roleId: String(it.roleId || '').trim(),
+            label: String(it.label || 'Rol').trim().slice(0, 60),
+            ...(it.emoji ? { emoji: String(it.emoji).trim() } : {})
+          }))
+          .filter((it) => /^\d{16,22}$/.test(it.roleId));
+
+        if (items.length === 0) {
+          throw new Error('Debes indicar al menos un item con roleId válido y label.');
+        }
+
+        const panelId = `rp_${Date.now().toString(36)}`;
+        const panel: IDiscordRolePanel = {
+          id: panelId,
+          title: String(args.title || 'Selector de Roles').trim().slice(0, 120),
+          ...(args.description ? { description: String(args.description).trim().slice(0, 600) } : {}),
+          channelId: targetCh,
+          mode,
+          items
+        };
+        const payload = buildRolePanelMessagePayload(panel);
+        const sent = (await DiscordExecutor.apiRequest(
+          this.token,
+          `/channels/${targetCh}/messages`,
+          { method: 'POST', body: payload },
+          this.customFetch || undefined
+        )) as { id?: string };
+
+        panel.messageId = sent?.id;
+        discordGuildStore.updateGuildConfig(guildId, {
+          rolePanels: [...(cur.rolePanels || []).filter((p) => p.id !== panelId), panel]
+        });
+        return { created: true, panelId, channelId: targetCh, itemsCount: items.length };
+      }
+
+      case 'discord_manage_streamers': {
+        const op = String(args.operation || 'list').toLowerCase();
+        const cur = discordGuildStore.getGuildConfig(guildId);
+        const platformRaw = String(args.platform || 'twitch').toLowerCase();
+        const platform: DiscordStreamPlatform =
+          platformRaw === 'youtube' || platformRaw === 'kick' || platformRaw === 'tiktok'
+            ? platformRaw
+            : 'twitch';
+
+        if (op === 'list') {
+          return { watchers: cur.streams.watchers, defaults: { channelId: cur.streams.defaultChannelId, mentionRoleId: cur.streams.defaultMentionRoleId } };
+        }
+        if (op === 'configure_defaults') {
+          const next = discordGuildStore.updateGuildConfig(guildId, {
+            streams: {
+              ...cur.streams,
+              ...(typeof args.channelId === 'string' ? { defaultChannelId: args.channelId || undefined } : {}),
+              ...(typeof args.mentionRoleId === 'string' ? { defaultMentionRoleId: args.mentionRoleId || undefined } : {})
+            }
+          });
+          return { updated: true, defaultChannelId: next.streams.defaultChannelId, defaultMentionRoleId: next.streams.defaultMentionRoleId };
+        }
+        if (op === 'test') {
+          return await this.pollConnectedGuildStreamsNow(guildId);
+        }
+        if (op === 'announce') {
+          const handleInput = String(args.handle || '').trim();
+          const targetCh = String(args.channelId || cur.streams.defaultChannelId || channelId);
+          if (!handleInput) throw new Error('Indica handle/canal para anunciar el directo.');
+          return await announceStreamLiveManually({
+            token: this.token,
+            guildId,
+            platform,
+            handleInput,
+            channelId: targetCh,
+            title: args.title ? String(args.title) : undefined,
+            mentionRoleId: args.mentionRoleId ? String(args.mentionRoleId) : undefined,
+            fetchOverride: this.customFetch || undefined
+          });
+        }
+        if (op === 'remove') {
+          const normalized = normalizeStreamTarget(platform, String(args.handle || ''));
+          const nextWatchers = cur.streams.watchers.filter(
+            (w) => !(w.platform === platform && w.handle === normalized) && w.handle !== normalized
+          );
+          discordGuildStore.updateGuildConfig(guildId, {
+            streams: { ...cur.streams, watchers: nextWatchers }
+          });
+          return { removed: cur.streams.watchers.length - nextWatchers.length, watchers: nextWatchers };
+        }
+        if (op === 'add') {
+          const normalized = normalizeStreamTarget(platform, String(args.handle || ''));
+          if (!normalized) throw new Error('Indica el usuario/handle o enlace del creador.');
+          const targetCh = String(args.channelId || cur.streams.defaultChannelId || channelId);
+          const id = `${platform}_${normalized}`;
+          const nextWatcher = {
+            id,
+            platform,
+            handle: normalized,
+            displayName: String(args.displayName || normalized),
+            channelId: targetCh,
+            ...(args.mentionRoleId
+              ? { mentionRoleId: String(args.mentionRoleId) }
+              : cur.streams.defaultMentionRoleId
+                ? { mentionRoleId: cur.streams.defaultMentionRoleId }
+                : {}),
+            customMessage: args.customMessage
+              ? String(args.customMessage)
+              : '🔴 **{streamer}** está en directo en **{platform}** {mention}\n**{title}**\n{url}',
+            enabled: true,
+            isLive: false
+          };
+          const filtered = cur.streams.watchers.filter((w) => w.id !== id);
+          discordGuildStore.updateGuildConfig(guildId, {
+            streams: {
+              ...cur.streams,
+              enabled: true,
+              watchers: [...filtered, nextWatcher]
+            }
+          });
+          return { added: true, watcher: nextWatcher };
+        }
+        throw new Error(`Operación de directos desconocida: ${op}`);
+      }
+
+      case 'discord_manage_faq': {
+        const op = String(args.operation || 'list').toLowerCase();
+        const cur = discordGuildStore.getGuildConfig(guildId);
+        if (op === 'list') {
+          return { enabled: cur.knowledgeFaq.enabled, entries: cur.knowledgeFaq.entries };
+        }
+        if (op === 'import_rules') {
+          const targetCh = String(args.channelId || cur.knowledgeFaq.rulesChannelId || channelId);
+          return await importFaqFromDiscordChannel({
+            token: this.token,
+            guildId,
+            channelId: targetCh,
+            fetchOverride: this.customFetch || undefined
+          });
+        }
+        if (op === 'remove') {
+          const targetId = String(args.entryId || args.topic || '').trim().toLowerCase();
+          const nextEntries = cur.knowledgeFaq.entries.filter(
+            (e) => e.id.toLowerCase() !== targetId && !e.topic.toLowerCase().includes(targetId)
+          );
+          discordGuildStore.updateGuildConfig(guildId, {
+            knowledgeFaq: { ...cur.knowledgeFaq, entries: nextEntries }
+          });
+          return { removed: cur.knowledgeFaq.entries.length - nextEntries.length, count: nextEntries.length };
+        }
+        if (op === 'add') {
+          const topic = String(args.topic || '').trim();
+          const answer = String(args.answer || '').trim();
+          if (!topic || !answer) throw new Error('Indica topic y answer para la entrada FAQ.');
+          const keywords = Array.isArray(args.keywords)
+            ? args.keywords.map((k) => String(k).trim()).filter(Boolean)
+            : topic.toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
+          const id = `faq_${topic.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32)}`;
+          const entry = { id, topic, keywords, answer, updatedAt: new Date().toISOString() };
+          const nextEntries = [...cur.knowledgeFaq.entries.filter((e) => e.id !== id), entry];
+          discordGuildStore.updateGuildConfig(guildId, {
+            knowledgeFaq: { ...cur.knowledgeFaq, enabled: true, entries: nextEntries }
+          });
+          return { added: true, entry };
+        }
+        throw new Error(`Operación FAQ desconocida: ${op}`);
+      }
+
+      case 'discord_create_scheduled_event': {
+        let coverUri: string | undefined;
+        if (args.generateBannerCover) {
+          try {
+            const rendered = await DiscordBannerEngine.renderBanner({
+              title: String(args.name || 'EVENTO').slice(0, 36).toUpperCase(),
+              subtitle: args.locationLabel ? String(args.locationLabel) : 'Evento Oficial',
+              theme: 'primal_swamp',
+              animated: false,
+              width: 800,
+              height: 320
+            });
+            coverUri = `data:image/png;base64,${rendered.buffer.toString('base64')}`;
+          } catch {}
+        }
+        return await createDiscordScheduledEvent({
+          token: this.token,
+          guildId,
+          name: String(args.name || 'Evento Alpha'),
+          description: args.description ? String(args.description) : undefined,
+          startIso: String(args.startIso || ''),
+          durationMinutes: typeof args.durationMinutes === 'number' ? args.durationMinutes : 90,
+          voiceChannelId: args.voiceChannelId ? String(args.voiceChannelId) : undefined,
+          locationLabel: args.locationLabel ? String(args.locationLabel) : undefined,
+          coverImageDataUri: coverUri,
+          fetchOverride: this.customFetch || undefined
+        });
+      }
+
       default:
         throw new Error(`Herramienta no disponible en Discord: ${toolName}`);
     }
@@ -1667,6 +2621,8 @@ export class DiscordGatewayBotService {
 
     const cached = this.guilds.get(params.guildId);
     const guildName = cached?.name || 'este servidor';
+    const guildCfg = discordGuildStore.getGuildConfig(params.guildId, guildName);
+    const faqContext = buildGuildFaqPromptContext(guildCfg, params.prompt);
     const attachmentsOut: Array<{ buffer: Buffer; filename: string; mimeType: string }> = [];
 
     const sysPrompt =
@@ -1674,9 +2630,11 @@ export class DiscordGatewayBotService {
       `Hablas en español natural, directo y útil. Canal actual: ${params.channelId}. Usuario: ${params.authorName} (ID: ${params.userId}).\n` +
       (params.isAuthorizedAdmin
         ? '- El usuario TIENE PERMISOS DE ADMINISTRACIÓN / ROL AUTORIZADO en este servidor.\n' +
-          '- Puedes editar el servidor directamente desde aquí usando las herramientas `discord_*` (crear roles, canales, categorías, permisos, moderar con kick/ban/timeout/purge, abrir el menú `/alpha-config` o generar banners animados GIF / decorados con `discord_create_banner`).\n' +
+          '- Puedes editar el servidor directamente desde aquí usando las herramientas `discord_*`: crear roles/canales/blueprints, moderar (kick/ban/timeout/purge), activar Auto-Mod 24/7, Salas de Voz Temporales, Paneles de Tickets, Paneles de Roles por Botones, Eventos Programados, FAQ Viva, Avisos de Directos (Twitch/YouTube/Kick/TikTok) o banners animados GIF/PNG.\n' +
+          '- Cuando te pidan un banner con estética específica (por ejemplo dinosaurios, T-Rex, Sarco, pantano, volcán, templo antiguo o una escena concreta), usa `discord_create_banner` indicando `stylePrompt`, un `motif` acorde (`dino_primal`, `sarco_swamp`, `raptor_volcano`, `ziggurat_ruins`...) y, si ayuda a enriquecer la ilustración, dibuja además una escena vectorial `<g>...</g>` limpia sobre 960x420 en `customSvgScene` (usando `<path>`, `<circle>`, `<polygon>`). Si el usuario adjuntó una imagen en el mensaje, pasa su URL en `backgroundImageUrl`.\n' +
           '- Nunca modifiques ningún archivo fuera de Discord; tus herramientas están encapsuladas exclusivamente para este servidor Discord.'
-        : '- El usuario NO tiene rol administrativo para modificar el servidor ni moderar. Responde solo de forma conversacional sin ejecutar acciones sobre el servidor.');
+        : '- El usuario NO tiene rol administrativo para modificar el servidor ni moderar. Responde solo de forma conversacional apoyándote en la FAQ del servidor si aplica, sin ejecutar acciones administrativas.') +
+      faqContext;
 
     const messages: Array<Record<string, unknown>> = [
       { role: 'system', content: sysPrompt },
@@ -1752,6 +2710,76 @@ export class DiscordGatewayBotService {
 
     const cached = this.guilds.get(guildId);
     const cfg = discordGuildStore.getGuildConfig(guildId, cached?.name);
+    const member = (data.member || {}) as DiscordInteractionMember;
+    const isAuthorizedAdmin = isDiscordMemberAdminAuthorized({
+      userId: author.id,
+      guildOwnerId: cached?.ownerId,
+      memberPermissions: member.permissions,
+      memberRoleIds: member.roles || [],
+      guildConfig: cfg
+    });
+
+    // Auto-Moderación 24/7 sobre cualquier mensaje de miembros no autorizados/exentos
+    const autoModDecision = evaluateMessageAutoMod(cfg, {
+      guildId,
+      userId: author.id,
+      content: rawContent,
+      roleIds: member.roles || [],
+      isAuthorizedAdmin
+    });
+    if (autoModDecision.triggered) {
+      const msgId = String(data.id || '').trim();
+      if (autoModDecision.deleteMessage && msgId) {
+        try {
+          await DiscordExecutor.apiRequest(
+            this.token,
+            `/channels/${channelId}/messages/${msgId}`,
+            { method: 'DELETE', reason: `Alpha Auto-Mod (${autoModDecision.rule})` },
+            this.customFetch || undefined
+          );
+        } catch {}
+      }
+      if (autoModDecision.timeoutMinutes > 0) {
+        try {
+          const untilIso = new Date(
+            Date.now() + autoModDecision.timeoutMinutes * 60 * 1000
+          ).toISOString();
+          await DiscordExecutor.apiRequest(
+            this.token,
+            `/guilds/${guildId}/members/${author.id}`,
+            {
+              method: 'PATCH',
+              body: { communication_disabled_until: untilIso },
+              reason: `Alpha Auto-Mod (${autoModDecision.rule}): ${autoModDecision.reason}`
+            },
+            this.customFetch || undefined
+          );
+        } catch {}
+      }
+      try {
+        await DiscordExecutor.apiRequest(
+          this.token,
+          `/channels/${channelId}/messages`,
+          {
+            method: 'POST',
+            body: {
+              content: `🛡️ <@${author.id}>, mensaje eliminado por Auto-Moderación: **${autoModDecision.reason}**`
+            }
+          },
+          this.customFetch || undefined
+        );
+      } catch {}
+      await this.logModerationAudit({
+        guildId,
+        action: `automod_${autoModDecision.rule || 'rule'}`,
+        moderatorId: this.status.botId || author.id,
+        targetLabel: `<@${author.id}> en <#${channelId}>`,
+        reason: autoModDecision.reason,
+        extra: autoModDecision.timeoutMinutes > 0 ? `Timeout ${autoModDecision.timeoutMinutes} min` : undefined
+      });
+      return;
+    }
+
     if (!cfg.chatEnabled) return;
 
     const botId = this.status.botId;
@@ -1763,15 +2791,6 @@ export class DiscordGatewayBotService {
     if (!isPrefix && !isMention && !isCommandChannel) {
       return;
     }
-
-    const member = (data.member || {}) as DiscordInteractionMember;
-    const isAuthorizedAdmin = isDiscordMemberAdminAuthorized({
-      userId: author.id,
-      guildOwnerId: cached?.ownerId,
-      memberPermissions: member.permissions,
-      memberRoleIds: member.roles || [],
-      guildConfig: cfg
-    });
 
     // Atajo directo al menú de configuración dentro del chat de Discord
     if (
@@ -1827,6 +2846,23 @@ export class DiscordGatewayBotService {
     cleanPrompt = cleanPrompt.replace(/^!alpha(?:-config)?\s*/i, '').trim();
     if (!cleanPrompt) {
       cleanPrompt = 'Preséntate brevemente y dime cómo puedes ayudarme a gestionar este servidor.';
+    }
+
+    const msgAttachments = Array.isArray(data.attachments)
+      ? (data.attachments as Array<{ url?: string; content_type?: string; filename?: string }>)
+      : [];
+    const imageUrls = msgAttachments
+      .filter(
+        (att) =>
+          typeof att?.url === 'string' &&
+          /^https:\/\//i.test(att.url) &&
+          (String(att.content_type || '').startsWith('image/') ||
+            /\.(png|jpe?g|webp|gif)(?:\?|$)/i.test(String(att.filename || att.url)))
+      )
+      .map((att) => String(att.url));
+
+    if (imageUrls.length > 0) {
+      cleanPrompt += `\n[Imagen adjunta en Discord disponible para usar como backgroundImageUrl en discord_create_banner: ${imageUrls[0]}]`;
     }
 
     try {
@@ -1888,6 +2924,47 @@ export class DiscordGatewayBotService {
     }
   }
 
+  private async replyEphemeral(
+    interactionId: string,
+    interactionToken: string,
+    content: string
+  ): Promise<void> {
+    await DiscordExecutor.respondInteraction(
+      interactionId,
+      interactionToken,
+      { type: 4, data: { flags: 64, content } },
+      this.customFetch || undefined
+    );
+  }
+
+  private parseModalFields(data: Record<string, unknown>): Map<string, string> {
+    const modalData = (data.data || {}) as {
+      components?: Array<{ components?: Array<{ custom_id?: string; value?: string }> }>;
+    };
+    const fields = new Map<string, string>();
+    for (const row of modalData.components || []) {
+      for (const input of row.components || []) {
+        if (input.custom_id && input.value !== undefined) {
+          fields.set(input.custom_id, String(input.value).trim());
+        }
+      }
+    }
+    return fields;
+  }
+
+  private async openDiscordModal(
+    interactionId: string,
+    interactionToken: string,
+    payload: Record<string, unknown>
+  ): Promise<void> {
+    await DiscordExecutor.respondInteraction(
+      interactionId,
+      interactionToken,
+      { type: 9, data: payload },
+      this.customFetch || undefined
+    );
+  }
+
   private async handleInteractionCreate(data: Record<string, unknown>): Promise<void> {
     const interactionId = String(data.id || '');
     const interactionToken = String(data.token || '');
@@ -1897,6 +2974,7 @@ export class DiscordGatewayBotService {
     const member = (data.member || {}) as DiscordInteractionMember;
     const user = member.user || (data.user as DiscordInteractionUser | undefined);
     const userId = String(user?.id || '');
+    const username = user?.global_name || user?.username || 'Usuario';
 
     if (!interactionId || !interactionToken || !guildId || !userId) return;
 
@@ -1924,17 +3002,10 @@ export class DiscordGatewayBotService {
 
       if (cmdName === 'alpha-config') {
         if (!isAuthorizedAdmin) {
-          await DiscordExecutor.respondInteraction(
+          await this.replyEphemeral(
             interactionId,
             interactionToken,
-            {
-              type: 4,
-              data: {
-                flags: 64,
-                content: '🔒 Solo administradores o roles autorizados pueden abrir el menú de configuración.'
-              }
-            },
-            this.customFetch || undefined
+            '🔒 Solo administradores o roles autorizados pueden abrir el menú de configuración.'
           );
           return;
         }
@@ -1953,16 +3024,457 @@ export class DiscordGatewayBotService {
         return;
       }
 
-      if (cmdName === 'mod') {
+      if (cmdName === 'directos') {
         if (!isAuthorizedAdmin) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            '🔒 Solo administradores o roles autorizados pueden configurar avisos de directos.'
+          );
+          return;
+        }
+        const action = String(opts.get('accion') || 'listar').toLowerCase();
+        if (action === 'config_twitch') {
+          await this.openDiscordModal(interactionId, interactionToken, {
+            custom_id: 'alpha_streams_twitch_modal',
+            title: 'Credenciales Twitch (Privado)',
+            components: [
+              {
+                type: 1,
+                components: [
+                  {
+                    type: 4,
+                    custom_id: 'twitch_client_id',
+                    label: 'Twitch Client ID (dev.twitch.tv)',
+                    style: 1,
+                    value: (cfg.streams.twitchClientId || '').slice(0, 100),
+                    required: true
+                  }
+                ]
+              },
+              {
+                type: 1,
+                components: [
+                  {
+                    type: 4,
+                    custom_id: 'twitch_client_secret',
+                    label: 'Twitch Client Secret (se guarda cifrado local)',
+                    style: 1,
+                    required: true
+                  }
+                ]
+              }
+            ]
+          });
+          return;
+        }
+
+        const platform = (opts.get('plataforma') ? String(opts.get('plataforma')).toLowerCase() : 'twitch') as DiscordStreamPlatform;
+        const streamerRaw = opts.get('streamer') ? String(opts.get('streamer')) : '';
+        const targetCh = opts.get('canal_discord') ? String(opts.get('canal_discord')) : channelId;
+        const mentionRole = opts.get('rol_mencion') ? String(opts.get('rol_mencion')) : undefined;
+        const customTitle = opts.get('titulo') ? String(opts.get('titulo')) : undefined;
+
+        if (action === 'canal') {
+          const next = discordGuildStore.updateGuildConfig(guildId, {
+            streams: {
+              ...cfg.streams,
+              enabled: true,
+              ...(opts.get('canal_discord') ? { defaultChannelId: String(opts.get('canal_discord')) } : {}),
+              ...(mentionRole ? { defaultMentionRoleId: mentionRole } : {})
+            }
+          });
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            `✅ Ajustes por defecto de directos guardados: Canal ${
+              next.streams.defaultChannelId ? `<#${next.streams.defaultChannelId}>` : 'actual'
+            } · Mención ${
+              next.streams.defaultMentionRoleId ? `<@&${next.streams.defaultMentionRoleId}>` : 'ninguna'
+            }.`
+          );
+          return;
+        }
+
+        if (action === 'listar') {
+          const list = cfg.streams.watchers;
+          const summary =
+            list.length === 0
+              ? 'No hay creadores configurados aún. Usa `/directos accion:Añadir streamer/canal` o `/alpha-config` -> Pág 4.'
+              : list
+                  .map(
+                    (w) =>
+                      `• **${w.platform.toUpperCase()}** \`${w.handle}\` → <#${w.channelId}> ${
+                        w.isLive ? '🔴 EN DIRECTO' : '⚪ Offline'
+                      } (${w.lastCheckStatus || 'Sin comprobar'})`
+                  )
+                  .join('\n');
+          await this.replyEphemeral(interactionId, interactionToken, summary);
+          return;
+        }
+
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const attachmentsOut: Array<{ buffer: Buffer; filename: string; mimeType: string }> = [];
+          const opMap: Record<string, string> = {
+            agregar: 'add',
+            quitar: 'remove',
+            probar: 'test',
+            anunciar: 'announce'
+          };
+          const res = (await this.executeScopedToolInDiscord({
+            guildId,
+            channelId: targetCh,
+            moderatorId: userId,
+            toolName: 'discord_manage_streamers',
+            args: {
+              operation: opMap[action] || 'list',
+              platform,
+              handle: streamerRaw,
+              channelId: targetCh,
+              mentionRoleId: mentionRole,
+              title: customTitle
+            },
+            attachmentsOut
+          })) as Record<string, unknown>;
+
+          let msg = '✅ Listo.';
+          if (action === 'agregar') {
+            const w = res.watcher as { platform?: string; handle?: string; channelId?: string } | undefined;
+            msg = `✅ Creador añadido: **${w?.platform?.toUpperCase()}** \`${w?.handle}\` → avisos en <#${w?.channelId}>.`;
+          } else if (action === 'quitar') {
+            msg = `🗑️ Creadores eliminados: ${String(res.removed ?? 0)}.`;
+          } else if (action === 'anunciar') {
+            msg = `🔴 Directo anunciado en <#${targetCh}> (${String(res.url || '')}).`;
+          } else if (action === 'probar') {
+            const details = (res.details as Array<{ handle: string; platform: string; live: boolean; statusText: string }>) || [];
+            msg =
+              details.length === 0
+                ? 'ℹ️ No hay streamers habilitados con canal destino para comprobar.'
+                : details.map((d) => `• **${d.platform.toUpperCase()}** \`${d.handle}\`: ${d.statusText}`).join('\n');
+          }
+
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: msg },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ Error en /directos: ${err instanceof Error ? err.message : 'Error'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cmdName === 'ticket') {
+        const action = String(opts.get('accion') || 'enviar_panel').toLowerCase();
+
+        if (action === 'cerrar') {
+          const isStaff =
+            isAuthorizedAdmin ||
+            (cfg.tickets?.supportRoleIds || []).some((r) => (member.roles || []).includes(r));
           await DiscordExecutor.respondInteraction(
             interactionId,
             interactionToken,
+            { type: 5, data: { flags: 64 } },
+            this.customFetch || undefined
+          );
+          try {
+            const closed = await closeAndTranscribeTicket({
+              token: this.token,
+              guildId,
+              channelId,
+              closedByUserId: userId,
+              closedByUsername: username,
+              isAuthorizedStaff: isStaff,
+              fetchOverride: this.customFetch || undefined
+            });
+            await DiscordExecutor.editOriginalInteractionResponse(
+              this.status.botId || String(data.application_id || ''),
+              interactionToken,
+              {
+                content: `✅ Ticket cerrado (${closed.transcriptMessages} mensajes archivados${
+                  closed.archivedToChannelId ? ` en <#${closed.archivedToChannelId}>` : ''
+                }).`
+              },
+              this.customFetch || undefined
+            );
+          } catch (err: unknown) {
+            await DiscordExecutor.editOriginalInteractionResponse(
+              this.status.botId || String(data.application_id || ''),
+              interactionToken,
+              { content: `⚠️ No pude cerrar el ticket: ${err instanceof Error ? err.message : 'Error'}` },
+              this.customFetch || undefined
+            );
+          }
+          return;
+        }
+
+        if (!isAuthorizedAdmin) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            '🔒 Solo administradores o roles autorizados pueden configurar o enviar paneles de tickets.'
+          );
+          return;
+        }
+
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const panelCh = opts.get('canal_panel') ? String(opts.get('canal_panel')) : channelId;
+          const catId = opts.get('categoria_tickets') ? String(opts.get('categoria_tickets')) : undefined;
+          const logCh = opts.get('canal_logs') ? String(opts.get('canal_logs')) : undefined;
+          const supportRole = opts.get('rol_soporte') ? [String(opts.get('rol_soporte'))] : undefined;
+          const attachmentsOut: Array<{ buffer: Buffer; filename: string; mimeType: string }> = [];
+
+          if (action === 'config') {
+            await this.executeScopedToolInDiscord({
+              guildId,
+              channelId,
+              moderatorId: userId,
+              toolName: 'discord_configure_guild_features',
+              args: {
+                ...(catId ? { ticketsCategoryId: catId } : {}),
+                ...(logCh ? { ticketsLogChannelId: logCh } : {}),
+                ...(supportRole ? { ticketsSupportRoleIds: supportRole } : {})
+              },
+              attachmentsOut
+            });
+          } else {
+            await this.executeScopedToolInDiscord({
+              guildId,
+              channelId: panelCh,
+              moderatorId: userId,
+              toolName: 'discord_create_ticket_panel',
+              args: {
+                channelId: panelCh,
+                ...(catId ? { categoryId: catId } : {}),
+                ...(logCh ? { logChannelId: logCh } : {}),
+                ...(supportRole ? { supportRoleIds: supportRole } : {})
+              },
+              attachmentsOut
+            });
+          }
+
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
             {
-              type: 4,
-              data: { flags: 64, content: '🔒 No tienes permisos/rol autorizado para moderar con Alpha.' }
+              content:
+                action === 'config'
+                  ? '✅ Configuración de tickets guardada.'
+                  : `✅ Panel de tickets publicado en <#${panelCh}>.`
             },
             this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ Error en /ticket: ${err instanceof Error ? err.message : 'Error'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cmdName === 'panel-roles') {
+        if (!isAuthorizedAdmin) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            '🔒 Solo administradores o roles autorizados pueden crear paneles de roles.'
+          );
+          return;
+        }
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const targetCh = opts.get('canal') ? String(opts.get('canal')) : channelId;
+          const items: Array<{ roleId: string; label: string }> = [];
+          for (const idx of [1, 2, 3]) {
+            const rid = opts.get(`rol${idx}`) ? String(opts.get(`rol${idx}`)).trim() : '';
+            if (rid) {
+              const lbl = opts.get(`nombre${idx}`) ? String(opts.get(`nombre${idx}`)) : `Rol ${idx}`;
+              items.push({ roleId: rid, label: lbl });
+            }
+          }
+          const attachmentsOut: Array<{ buffer: Buffer; filename: string; mimeType: string }> = [];
+          await this.executeScopedToolInDiscord({
+            guildId,
+            channelId: targetCh,
+            moderatorId: userId,
+            toolName: 'discord_create_role_panel',
+            args: {
+              channelId: targetCh,
+              title: String(opts.get('titulo') || 'Elige tus Roles'),
+              description: opts.get('descripcion') ? String(opts.get('descripcion')) : undefined,
+              mode: String(opts.get('modo') || 'toggle'),
+              items
+            },
+            attachmentsOut
+          });
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `✅ Panel interactivo de roles publicado en <#${targetCh}>.` },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ Error creando panel de roles: ${err instanceof Error ? err.message : 'Error'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cmdName === 'evento') {
+        if (!isAuthorizedAdmin) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            '🔒 Solo administradores o roles autorizados pueden programar eventos.'
+          );
+          return;
+        }
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const attachmentsOut: Array<{ buffer: Buffer; filename: string; mimeType: string }> = [];
+          const created = (await this.executeScopedToolInDiscord({
+            guildId,
+            channelId,
+            moderatorId: userId,
+            toolName: 'discord_create_scheduled_event',
+            args: {
+              name: String(opts.get('titulo') || 'Evento'),
+              startIso: String(opts.get('fecha_iso') || ''),
+              description: opts.get('descripcion') ? String(opts.get('descripcion')) : undefined,
+              durationMinutes: opts.get('duracion_minutos') ? Number(opts.get('duracion_minutos')) : 90,
+              voiceChannelId: opts.get('canal_voz') ? String(opts.get('canal_voz')) : undefined,
+              locationLabel: opts.get('lugar') ? String(opts.get('lugar')) : undefined,
+              generateBannerCover: Boolean(opts.get('con_portada'))
+            },
+            attachmentsOut
+          })) as { id: string; name: string; startIso: string };
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `📅 Evento programado: **${created.name}** (${created.startIso}).` },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ Error programando evento: ${err instanceof Error ? err.message : 'Error'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cmdName === 'faq') {
+        if (!isAuthorizedAdmin) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            '🔒 Solo administradores o roles autorizados pueden editar la FAQ del servidor.'
+          );
+          return;
+        }
+        const action = String(opts.get('accion') || 'listar').toLowerCase();
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const attachmentsOut: Array<{ buffer: Buffer; filename: string; mimeType: string }> = [];
+          const opMap: Record<string, string> = {
+            agregar: 'add',
+            quitar: 'remove',
+            listar: 'list',
+            importar_reglas: 'import_rules'
+          };
+          const kwRaw = opts.get('palabras_clave') ? String(opts.get('palabras_clave')) : '';
+          const res = (await this.executeScopedToolInDiscord({
+            guildId,
+            channelId,
+            moderatorId: userId,
+            toolName: 'discord_manage_faq',
+            args: {
+              operation: opMap[action] || 'list',
+              topic: opts.get('tema') ? String(opts.get('tema')) : undefined,
+              answer: opts.get('respuesta') ? String(opts.get('respuesta')) : undefined,
+              keywords: kwRaw ? kwRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+              channelId: opts.get('canal_reglas') ? String(opts.get('canal_reglas')) : channelId
+            },
+            attachmentsOut
+          })) as Record<string, unknown>;
+
+          let msg = '✅ FAQ actualizada.';
+          if (action === 'listar') {
+            const entries = (res.entries as Array<{ topic: string; answer: string }>) || [];
+            msg =
+              entries.length === 0
+                ? 'ℹ️ La base de conocimiento FAQ está vacía.'
+                : entries.map((e) => `• **${e.topic}**: ${e.answer.slice(0, 120)}`).join('\n');
+          } else if (action === 'importar_reglas') {
+            msg = `📚 Importadas **${String(res.importedCount ?? 0)}** entradas de reglas/info a la FAQ viva de Alpha.`;
+          } else if (action === 'quitar') {
+            msg = `🗑️ Entradas eliminadas: ${String(res.removed ?? 0)}.`;
+          }
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: splitDiscordText(msg)[0] },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ Error en /faq: ${err instanceof Error ? err.message : 'Error'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cmdName === 'mod') {
+        if (!isAuthorizedAdmin) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            '🔒 No tienes permisos/rol autorizado para moderar con Alpha.'
           );
           return;
         }
@@ -2027,14 +3539,10 @@ export class DiscordGatewayBotService {
 
       if (cmdName === 'banner') {
         if (!isAuthorizedAdmin) {
-          await DiscordExecutor.respondInteraction(
+          await this.replyEphemeral(
             interactionId,
             interactionToken,
-            {
-              type: 4,
-              data: { flags: 64, content: '🔒 Solo administradores o roles autorizados pueden crear banners.' }
-            },
-            this.customFetch || undefined
+            '🔒 Solo administradores o roles autorizados pueden crear banners.'
           );
           return;
         }
@@ -2045,6 +3553,15 @@ export class DiscordGatewayBotService {
           this.customFetch || undefined
         );
         try {
+          const cmdResolved = (data.data as {
+            resolved?: { attachments?: Record<string, { url?: string; content_type?: string }> };
+          })?.resolved;
+          const attachedId = opts.get('fondo_imagen') ? String(opts.get('fondo_imagen')) : '';
+          const attachedUrl =
+            attachedId && cmdResolved?.attachments?.[attachedId]?.url
+              ? String(cmdResolved.attachments[attachedId].url)
+              : undefined;
+
           const attachmentsOut: Array<{ buffer: Buffer; filename: string; mimeType: string }> = [];
           const res = (await this.executeScopedToolInDiscord({
             guildId,
@@ -2054,7 +3571,11 @@ export class DiscordGatewayBotService {
             args: {
               title: opts.get('titulo') || 'LOST COMPANY',
               subtitle: opts.get('subtitulo') || undefined,
-              theme: opts.get('tema') || 'primal_swamp',
+              stylePrompt: opts.get('estilo') ? String(opts.get('estilo')) : undefined,
+              motif: opts.get('motivo') ? String(opts.get('motivo')) : undefined,
+              theme: opts.get('tema') ? String(opts.get('tema')) : undefined,
+              backgroundImageUrl: attachedUrl,
+              useAiArt: Boolean(opts.get('estilo')) && !attachedUrl && !opts.get('motivo'),
               animated: opts.get('animado') !== false,
               applyAs: opts.get('aplicar') || 'channel',
               channelId
@@ -2101,14 +3622,10 @@ export class DiscordGatewayBotService {
 
       if (cmdName === 'autorol') {
         if (!isAuthorizedAdmin) {
-          await DiscordExecutor.respondInteraction(
+          await this.replyEphemeral(
             interactionId,
             interactionToken,
-            {
-              type: 4,
-              data: { flags: 64, content: '🔒 Solo administradores o roles autorizados pueden configurar el Auto-Rol.' }
-            },
-            this.customFetch || undefined
+            '🔒 Solo administradores o roles autorizados pueden configurar el Auto-Rol.'
           );
           return;
         }
@@ -2153,31 +3670,19 @@ export class DiscordGatewayBotService {
           });
           msg = `✅ **Auto-Rol configurado**: al entrar un jugador recibirá ${nextRoles.map((r) => `<@&${r}>`).join(', ')}.`;
         } else {
-          msg = 'ℹ️ Indica un rol con `/autorol rol:@TuRol` o elige varios desde `/alpha-config` -> **Auto-Rol, Chat y Textos**.';
+          msg = 'ℹ️ Indica un rol con `/autorol rol:@TuRol` o elige varios desde `/alpha-config` -> **Pág 2: Auto-Rol**.';
         }
 
-        await DiscordExecutor.respondInteraction(
-          interactionId,
-          interactionToken,
-          { type: 4, data: { flags: 64, content: msg } },
-          this.customFetch || undefined
-        );
+        await this.replyEphemeral(interactionId, interactionToken, msg);
         return;
       }
 
       if (cmdName === 'alpha') {
         if (!isAuthorizedAdmin && !cfg.allowPublicChat) {
-          await DiscordExecutor.respondInteraction(
+          await this.replyEphemeral(
             interactionId,
             interactionToken,
-            {
-              type: 4,
-              data: {
-                flags: 64,
-                content: '🔒 Solo administradores o roles configurados en `/alpha-config` pueden ejecutar Alpha aquí.'
-              }
-            },
-            this.customFetch || undefined
+            '🔒 Solo administradores o roles configurados en `/alpha-config` pueden ejecutar Alpha aquí.'
           );
           return;
         }
@@ -2193,7 +3698,7 @@ export class DiscordGatewayBotService {
             guildId,
             channelId,
             userId,
-            authorName: user?.global_name || user?.username || 'Usuario',
+            authorName: username,
             prompt,
             isAuthorizedAdmin
           });
@@ -2227,21 +3732,8 @@ export class DiscordGatewayBotService {
       }
     }
 
-    // Type 3 = Select Menus y Botones del Menú de Configuración dentro de Discord
+    // Type 3 = Select Menus y Botones (Menú Config + Tickets + Roles + Voz Temp + Anti-Raid)
     if (interactionType === 3) {
-      if (!isAuthorizedAdmin) {
-        await DiscordExecutor.respondInteraction(
-          interactionId,
-          interactionToken,
-          {
-            type: 4,
-            data: { flags: 64, content: '🔒 No tienes el rol autorizado para cambiar la configuración de Alpha.' }
-          },
-          this.customFetch || undefined
-        );
-        return;
-      }
-
       const compData = (data.data || {}) as {
         custom_id?: string;
         values?: string[];
@@ -2250,91 +3742,464 @@ export class DiscordGatewayBotService {
       const vals = Array.isArray(compData.values) ? compData.values : [];
       const guildName = cached?.name || cfg.guildName || 'Servidor';
 
-      if (cid === 'alpha_cfg_open_modal') {
+      // Acciones interactivas de miembros (Tickets, Roles por botón, Sala de voz del usuario)
+      if (cid.startsWith('alpha_ticket_open:')) {
+        const catId = cid.slice('alpha_ticket_open:'.length) || 'soporte';
+        const cat = cfg.tickets?.categories?.find((c) => c.id === catId);
+        await this.openDiscordModal(
+          interactionId,
+          interactionToken,
+          buildOpenTicketModalPayload(catId, cat?.label || catId)
+        );
+        return;
+      }
+
+      if (cid.startsWith('alpha_ticket_close:')) {
+        const ticketOwnerId = cid.slice('alpha_ticket_close:'.length);
+        const isStaff =
+          isAuthorizedAdmin ||
+          (cfg.tickets?.supportRoleIds || []).some((r) => (member.roles || []).includes(r));
+        if (!isStaff && userId !== ticketOwnerId) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            '🔒 Solo el creador del ticket o el staff autorizado puede cerrar este ticket.'
+          );
+          return;
+        }
         await DiscordExecutor.respondInteraction(
           interactionId,
           interactionToken,
-          {
-            type: 9,
-            data: {
-              custom_id: 'alpha_cfg_texts_modal',
-              title: 'Mensajes de Entrada y Salida',
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const closed = await closeAndTranscribeTicket({
+            token: this.token,
+            guildId,
+            channelId,
+            closedByUserId: userId,
+            closedByUsername: username,
+            fetchOverride: this.customFetch || undefined
+          });
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            {
+              content: `✅ Ticket cerrado (${closed.transcriptMessages} mensajes archivados${
+                closed.archivedToChannelId ? ` en <#${closed.archivedToChannelId}>` : ''
+              }).`
+            },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ Error cerrando ticket: ${err instanceof Error ? err.message : 'Error'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cid.startsWith('alpha_role_btn:')) {
+        const [, panelId, roleId] = cid.split(':');
+        try {
+          const msg = await handleRolePanelButtonClick({
+            token: this.token,
+            guildId,
+            userId,
+            currentMemberRoleIds: member.roles || [],
+            panelId: panelId || '',
+            roleId: roleId || '',
+            fetchOverride: this.customFetch || undefined
+          });
+          await this.replyEphemeral(interactionId, interactionToken, msg);
+        } catch (err: unknown) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            `⚠️ No pude cambiar tu rol: ${err instanceof Error ? err.message : 'Error de jerarquía de roles'}`
+          );
+        }
+        return;
+      }
+
+      if (cid.startsWith('alpha_vc_')) {
+        const parts = cid.split(':');
+        const ownerId = parts[parts.length - 1] || '';
+        if (!isAuthorizedAdmin && userId !== ownerId) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            '🔒 Solo el creador de esta sala temporal (o admin) puede editarla.'
+          );
+          return;
+        }
+        if (cid.startsWith('alpha_vc_rename:')) {
+          await this.openDiscordModal(interactionId, interactionToken, {
+            custom_id: `alpha_vc_rename_modal:${channelId}`,
+            title: 'Renombrar Sala Temporal',
+            components: [
+              {
+                type: 1,
+                components: [
+                  {
+                    type: 4,
+                    custom_id: 'vc_name',
+                    label: 'Nuevo nombre de la sala de voz',
+                    style: 1,
+                    required: true
+                  }
+                ]
+              }
+            ]
+          });
+          return;
+        }
+        if (cid.startsWith('alpha_vc_limit:')) {
+          await this.openDiscordModal(interactionId, interactionToken, {
+            custom_id: `alpha_vc_limit_modal:${channelId}`,
+            title: 'Límite de Usuarios',
+            components: [
+              {
+                type: 1,
+                components: [
+                  {
+                    type: 4,
+                    custom_id: 'vc_limit',
+                    label: 'Máximo de usuarios (0 = sin límite, max 99)',
+                    style: 1,
+                    required: true
+                  }
+                ]
+              }
+            ]
+          });
+          return;
+        }
+        if (cid.startsWith('alpha_vc_toggle_lock:')) {
+          const activeMeta = cfg.tempVoice?.activeChannels?.[channelId];
+          const nextLocked = !(activeMeta?.locked === true);
+          await DiscordExecutor.apiRequest(
+            this.token,
+            `/channels/${channelId}`,
+            {
+              method: 'PATCH',
+              body: {
+                permission_overwrites: nextLocked
+                  ? [{ id: guildId, type: 0, deny: '1048576' }]
+                  : [{ id: guildId, type: 0, allow: '1048576' }]
+              }
+            },
+            this.customFetch || undefined
+          );
+          if (activeMeta) {
+            discordGuildStore.updateGuildConfig(guildId, {
+              tempVoice: {
+                ...cfg.tempVoice,
+                activeChannels: {
+                  ...cfg.tempVoice.activeChannels,
+                  [channelId]: { ...activeMeta, locked: nextLocked }
+                }
+              }
+            });
+          }
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            nextLocked ? '🔒 Sala bloqueada para nuevas entradas.' : '🔓 Sala abierta nuevamente.'
+          );
+          return;
+        }
+      }
+
+      if (!isAuthorizedAdmin) {
+        await this.replyEphemeral(
+          interactionId,
+          interactionToken,
+          '🔒 No tienes el rol autorizado para cambiar la configuración de Alpha.'
+        );
+        return;
+      }
+
+      if (cid === 'alpha_antiraid_pause_autorole') {
+        discordGuildStore.updateGuildConfig(guildId, { autoRoleEnabled: false });
+        await this.replyEphemeral(
+          interactionId,
+          interactionToken,
+          '⏸️ Auto-Rol al entrar pausado por alerta Anti-Raid. Puedes reactivarlo en `/alpha-config`.'
+        );
+        return;
+      }
+
+      if (cid === 'alpha_antiraid_dismiss') {
+        await this.replyEphemeral(interactionId, interactionToken, '✅ Alerta Anti-Raid descartada.');
+        return;
+      }
+
+      if (cid === 'alpha_cfg_open_modal') {
+        await this.openDiscordModal(interactionId, interactionToken, {
+          custom_id: 'alpha_cfg_texts_modal',
+          title: 'Mensajes de Entrada y Salida',
+          components: [
+            {
+              type: 1,
               components: [
                 {
-                  type: 1,
-                  components: [
-                    {
-                      type: 4,
-                      custom_id: 'welcome_title',
-                      label: 'Título Bienvenida ({user} {server})',
-                      style: 1,
-                      value: cfg.welcomeTitle.slice(0, 120),
-                      required: true
-                    }
-                  ]
-                },
+                  type: 4,
+                  custom_id: 'welcome_title',
+                  label: 'Título Bienvenida ({user} {server})',
+                  style: 1,
+                  value: cfg.welcomeTitle.slice(0, 120),
+                  required: true
+                }
+              ]
+            },
+            {
+              type: 1,
+              components: [
                 {
-                  type: 1,
-                  components: [
-                    {
-                      type: 4,
-                      custom_id: 'welcome_message',
-                      label: 'Texto Bienvenida ({user} {memberCount})',
-                      style: 2,
-                      value: cfg.welcomeMessage.slice(0, 600),
-                      required: true
-                    }
-                  ]
-                },
+                  type: 4,
+                  custom_id: 'welcome_message',
+                  label: 'Texto Bienvenida ({user} {memberCount})',
+                  style: 2,
+                  value: cfg.welcomeMessage.slice(0, 600),
+                  required: true
+                }
+              ]
+            },
+            {
+              type: 1,
+              components: [
                 {
-                  type: 1,
-                  components: [
-                    {
-                      type: 4,
-                      custom_id: 'goodbye_title',
-                      label: 'Título Salida ({username} {server})',
-                      style: 1,
-                      value: cfg.goodbyeTitle.slice(0, 120),
-                      required: true
-                    }
-                  ]
-                },
+                  type: 4,
+                  custom_id: 'goodbye_title',
+                  label: 'Título Salida ({username} {server})',
+                  style: 1,
+                  value: cfg.goodbyeTitle.slice(0, 120),
+                  required: true
+                }
+              ]
+            },
+            {
+              type: 1,
+              components: [
                 {
-                  type: 1,
-                  components: [
-                    {
-                      type: 4,
-                      custom_id: 'goodbye_message',
-                      label: 'Texto Salida ({username} {memberCount})',
-                      style: 2,
-                      value: cfg.goodbyeMessage.slice(0, 600),
-                      required: true
-                    }
-                  ]
+                  type: 4,
+                  custom_id: 'goodbye_message',
+                  label: 'Texto Salida ({username} {memberCount})',
+                  style: 2,
+                  value: cfg.goodbyeMessage.slice(0, 600),
+                  required: true
                 }
               ]
             }
-          },
+          ]
+        });
+        return;
+      }
+
+      if (cid === 'alpha_cfg_open_automod_modal') {
+        await this.openDiscordModal(interactionId, interactionToken, {
+          custom_id: 'alpha_automod_words_modal',
+          title: 'Auto-Moderación (Palabras y Timeout)',
+          components: [
+            {
+              type: 1,
+              components: [
+                {
+                  type: 4,
+                  custom_id: 'blocked_words',
+                  label: 'Palabras prohibidas (separadas por coma)',
+                  style: 2,
+                  value: cfg.autoMod.blockedWords.join(', ').slice(0, 800),
+                  required: false
+                }
+              ]
+            },
+            {
+              type: 1,
+              components: [
+                {
+                  type: 4,
+                  custom_id: 'timeout_minutes',
+                  label: 'Minutos de silencio automático (0-1440)',
+                  style: 1,
+                  value: String(cfg.autoMod.timeoutMinutes || 10),
+                  required: true
+                }
+              ]
+            }
+          ]
+        });
+        return;
+      }
+
+      if (cid === 'alpha_cfg_open_add_stream_modal') {
+        await this.openDiscordModal(interactionId, interactionToken, {
+          custom_id: 'alpha_streams_add_modal',
+          title: 'Añadir Creador para Avisos de Directo',
+          components: [
+            {
+              type: 1,
+              components: [
+                {
+                  type: 4,
+                  custom_id: 'stream_platform',
+                  label: 'Plataforma: twitch, youtube, kick o tiktok',
+                  style: 1,
+                  placeholder: 'twitch',
+                  required: true
+                }
+              ]
+            },
+            {
+              type: 1,
+              components: [
+                {
+                  type: 4,
+                  custom_id: 'stream_handle',
+                  label: 'Usuario, @handle, UC... o URL del canal',
+                  style: 1,
+                  placeholder: 'Ej: auronplay o @canal',
+                  required: true
+                }
+              ]
+            },
+            {
+              type: 1,
+              components: [
+                {
+                  type: 4,
+                  custom_id: 'stream_message',
+                  label: 'Mensaje personalizado ({streamer} {platform} {url})',
+                  style: 2,
+                  value: '🔴 **{streamer}** está en directo en **{platform}** {mention}\n**{title}**\n{url}',
+                  required: false
+                }
+              ]
+            }
+          ]
+        });
+        return;
+      }
+
+      if (cid === 'alpha_cfg_open_twitch_modal') {
+        await this.openDiscordModal(interactionId, interactionToken, {
+          custom_id: 'alpha_streams_twitch_modal',
+          title: 'Credenciales Twitch (Privado)',
+          components: [
+            {
+              type: 1,
+              components: [
+                {
+                  type: 4,
+                  custom_id: 'twitch_client_id',
+                  label: 'Twitch Client ID',
+                  style: 1,
+                  value: (cfg.streams.twitchClientId || '').slice(0, 100),
+                  required: true
+                }
+              ]
+            },
+            {
+              type: 1,
+              components: [
+                {
+                  type: 4,
+                  custom_id: 'twitch_client_secret',
+                  label: 'Twitch Client Secret',
+                  style: 1,
+                  required: true
+                }
+              ]
+            }
+          ]
+        });
+        return;
+      }
+
+      if (cid === 'alpha_cfg_open_add_faq_modal') {
+        await this.openDiscordModal(interactionId, interactionToken, {
+          custom_id: 'alpha_faq_add_modal',
+          title: 'Añadir Regla / FAQ del Servidor',
+          components: [
+            {
+              type: 1,
+              components: [
+                {
+                  type: 4,
+                  custom_id: 'faq_topic',
+                  label: 'Tema o pregunta corta',
+                  style: 1,
+                  placeholder: 'Ej: Horario de Wipes / Eventos',
+                  required: true
+                }
+              ]
+            },
+            {
+              type: 1,
+              components: [
+                {
+                  type: 4,
+                  custom_id: 'faq_answer',
+                  label: 'Respuesta oficial que dará Alpha',
+                  style: 2,
+                  required: true
+                }
+              ]
+            }
+          ]
+        });
+        return;
+      }
+
+      if (cid === 'alpha_cfg_send_ticket_panel') {
+        const panelPayload = buildTicketPanelPayload(guildName, cfg);
+        await DiscordExecutor.apiRequest(
+          this.token,
+          `/channels/${channelId}/messages`,
+          { method: 'POST', body: panelPayload },
+          this.customFetch || undefined
+        );
+        await this.replyEphemeral(
+          interactionId,
+          interactionToken,
+          `🎫 Panel de tickets enviado en <#${channelId}>.`
+        );
+        return;
+      }
+
+      if (cid === 'alpha_cfg_check_streams_now') {
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        const res = await this.pollConnectedGuildStreamsNow(guildId);
+        const text =
+          res.details.length === 0
+            ? 'ℹ️ No hay streamers habilitados con canal destino configurado.'
+            : res.details.map((d) => `• **${d.platform.toUpperCase()}** \`${d.handle}\`: ${d.statusText}`).join('\n');
+        await DiscordExecutor.editOriginalInteractionResponse(
+          this.status.botId || String(data.application_id || ''),
+          interactionToken,
+          { content: text },
           this.customFetch || undefined
         );
         return;
       }
 
       if (cid === 'alpha_cfg_test_welcome_leave') {
-        await DiscordExecutor.respondInteraction(
+        await this.replyEphemeral(
           interactionId,
           interactionToken,
-          {
-            type: 4,
-            data: {
-              flags: 64,
-              content:
-                cfg.welcomeEnabled || cfg.goodbyeEnabled
-                  ? '🧪 Enviando mensajes de prueba a los canales de Entrada / Salida configurados...'
-                  : '⚠️ Activa primero Bienvenidas o Salidas y elige un canal para probar.'
-            }
-          },
-          this.customFetch || undefined
+          cfg.welcomeEnabled || cfg.goodbyeEnabled
+            ? '🧪 Enviando mensajes de prueba a los canales de Entrada / Salida configurados...'
+            : '⚠️ Activa primero Bienvenidas o Salidas y elige un canal para probar.'
         );
         if (cfg.welcomeEnabled && cfg.welcomeChannelId) {
           await this.handleMemberJoin({ guild_id: guildId, user }, true);
@@ -2346,7 +4211,7 @@ export class DiscordGatewayBotService {
       }
 
       let nextCfg = cfg;
-      let page: 1 | 2 = 1;
+      let page: 1 | 2 | 3 | 4 = 1;
 
       if (cid === 'alpha_cfg_welcome_ch') {
         const ch = vals[0] || '';
@@ -2402,6 +4267,75 @@ export class DiscordGatewayBotService {
         nextCfg = discordGuildStore.updateGuildConfig(guildId, {
           allowPublicChat: !cfg.allowPublicChat
         });
+      } else if (cid === 'alpha_cfg_tempvoice_ch') {
+        page = 3;
+        const ch = vals[0] || '';
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          tempVoice: {
+            ...cfg.tempVoice,
+            creatorChannelId: ch || undefined,
+            ...(ch ? { enabled: true } : {})
+          }
+        });
+      } else if (cid === 'alpha_cfg_tickets_cat') {
+        page = 3;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          tickets: { ...cfg.tickets, categoryId: vals[0] || undefined }
+        });
+      } else if (cid === 'alpha_cfg_tickets_roles') {
+        page = 3;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          tickets: { ...cfg.tickets, supportRoleIds: vals }
+        });
+      } else if (cid === 'alpha_cfg_toggle_automod') {
+        page = 3;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          autoMod: { ...cfg.autoMod, enabled: !cfg.autoMod.enabled }
+        });
+      } else if (cid === 'alpha_cfg_toggle_antiscam') {
+        page = 3;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          autoMod: { ...cfg.autoMod, antiScamEnabled: !cfg.autoMod.antiScamEnabled }
+        });
+      } else if (cid === 'alpha_cfg_toggle_antiinvite') {
+        page = 3;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          autoMod: { ...cfg.autoMod, antiInviteEnabled: !cfg.autoMod.antiInviteEnabled }
+        });
+      } else if (cid === 'alpha_cfg_toggle_antiraid') {
+        page = 3;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          autoMod: { ...cfg.autoMod, antiRaidEnabled: !cfg.autoMod.antiRaidEnabled }
+        });
+      } else if (cid === 'alpha_cfg_toggle_tempvoice') {
+        page = 3;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          tempVoice: { ...cfg.tempVoice, enabled: !cfg.tempVoice.enabled }
+        });
+      } else if (cid === 'alpha_cfg_stream_ch') {
+        page = 4;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          streams: { ...cfg.streams, defaultChannelId: vals[0] || undefined }
+        });
+      } else if (cid === 'alpha_cfg_stream_role') {
+        page = 4;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          streams: { ...cfg.streams, defaultMentionRoleId: vals[0] || undefined }
+        });
+      } else if (cid === 'alpha_cfg_toggle_streams') {
+        page = 4;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          streams: { ...cfg.streams, enabled: !cfg.streams.enabled }
+        });
+      } else if (cid === 'alpha_cfg_toggle_faq') {
+        page = 4;
+        nextCfg = discordGuildStore.updateGuildConfig(guildId, {
+          knowledgeFaq: { ...cfg.knowledgeFaq, enabled: !cfg.knowledgeFaq.enabled }
+        });
+      } else if (cid === 'alpha_cfg_page_4') {
+        page = 4;
+      } else if (cid === 'alpha_cfg_page_3') {
+        page = 3;
       } else if (cid === 'alpha_cfg_page_2') {
         page = 2;
       } else if (cid === 'alpha_cfg_page_1') {
@@ -2418,50 +4352,221 @@ export class DiscordGatewayBotService {
       return;
     }
 
-    // Type 5 = Modal Submit (Textos personalizados Entrada / Salida)
+    // Type 5 = Modal Submit
     if (interactionType === 5) {
-      if (!isAuthorizedAdmin) {
+      const modalData = (data.data || {}) as { custom_id?: string };
+      const modalId = String(modalData.custom_id || '');
+      const fields = this.parseModalFields(data);
+
+      if (modalId.startsWith('alpha_ticket_modal:')) {
+        const categoryId = modalId.slice('alpha_ticket_modal:'.length) || 'soporte';
+        const subject = fields.get('ticket_subject') || 'Consulta';
+        const details = fields.get('ticket_details') || 'Sin descripción';
         await DiscordExecutor.respondInteraction(
           interactionId,
           interactionToken,
-          { type: 4, data: { flags: 64, content: '🔒 No autorizado.' } },
+          { type: 5, data: { flags: 64 } },
           this.customFetch || undefined
+        );
+        try {
+          const created = await createPrivateTicketChannel({
+            token: this.token,
+            botId: this.status.botId,
+            guildId,
+            userId,
+            username,
+            categoryId,
+            subject,
+            details,
+            fetchOverride: this.customFetch || undefined
+          });
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `✅ Tu ticket **#${String(created.ticketNumber).padStart(4, '0')}** ha sido abierto en <#${created.channelId}>.` },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ No se pudo abrir el ticket: ${err instanceof Error ? err.message : 'Error'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (modalId.startsWith('alpha_vc_rename_modal:')) {
+        const targetCh = modalId.slice('alpha_vc_rename_modal:'.length) || channelId;
+        const activeMeta = cfg.tempVoice?.activeChannels?.[targetCh];
+        if (!isAuthorizedAdmin && activeMeta?.ownerId !== userId) {
+          await this.replyEphemeral(interactionId, interactionToken, '🔒 No autorizado.');
+          return;
+        }
+        const nextName = (fields.get('vc_name') || '').slice(0, 95);
+        if (nextName) {
+          await DiscordExecutor.apiRequest(
+            this.token,
+            `/channels/${targetCh}`,
+            { method: 'PATCH', body: { name: nextName } },
+            this.customFetch || undefined
+          );
+        }
+        await this.replyEphemeral(interactionId, interactionToken, `✏️ Sala renombrada a **${nextName}**.`);
+        return;
+      }
+
+      if (modalId.startsWith('alpha_vc_limit_modal:')) {
+        const targetCh = modalId.slice('alpha_vc_limit_modal:'.length) || channelId;
+        const activeMeta = cfg.tempVoice?.activeChannels?.[targetCh];
+        if (!isAuthorizedAdmin && activeMeta?.ownerId !== userId) {
+          await this.replyEphemeral(interactionId, interactionToken, '🔒 No autorizado.');
+          return;
+        }
+        const parsedLimit = Math.min(Math.max(Math.floor(Number(fields.get('vc_limit') || 0)), 0), 99);
+        await DiscordExecutor.apiRequest(
+          this.token,
+          `/channels/${targetCh}`,
+          { method: 'PATCH', body: { user_limit: parsedLimit } },
+          this.customFetch || undefined
+        );
+        await this.replyEphemeral(
+          interactionId,
+          interactionToken,
+          parsedLimit === 0 ? '👥 Límite de usuarios eliminado.' : `👥 Límite fijado en **${parsedLimit}** usuarios.`
         );
         return;
       }
 
-      const modalData = (data.data || {}) as {
-        custom_id?: string;
-        components?: Array<{ components?: Array<{ custom_id?: string; value?: string }> }>;
-      };
-      if (modalData.custom_id === 'alpha_cfg_texts_modal') {
-        const fields = new Map<string, string>();
-        for (const row of modalData.components || []) {
-          for (const input of row.components || []) {
-            if (input.custom_id && input.value !== undefined) {
-              fields.set(input.custom_id, String(input.value).trim());
-            }
-          }
-        }
+      if (!isAuthorizedAdmin) {
+        await this.replyEphemeral(interactionId, interactionToken, '🔒 No autorizado.');
+        return;
+      }
+
+      if (modalId === 'alpha_cfg_texts_modal') {
         discordGuildStore.updateGuildConfig(guildId, {
           ...(fields.get('welcome_title') ? { welcomeTitle: fields.get('welcome_title') } : {}),
           ...(fields.get('welcome_message') ? { welcomeMessage: fields.get('welcome_message') } : {}),
           ...(fields.get('goodbye_title') ? { goodbyeTitle: fields.get('goodbye_title') } : {}),
           ...(fields.get('goodbye_message') ? { goodbyeMessage: fields.get('goodbye_message') } : {})
         });
-
-        await DiscordExecutor.respondInteraction(
+        await this.replyEphemeral(
           interactionId,
           interactionToken,
-          {
-            type: 4,
-            data: {
-              flags: 64,
-              content: '✅ Textos de bienvenida y salida actualizados correctamente.'
-            }
-          },
-          this.customFetch || undefined
+          '✅ Textos de bienvenida y salida actualizados correctamente.'
         );
+        return;
+      }
+
+      if (modalId === 'alpha_automod_words_modal') {
+        const wordsRaw = fields.get('blocked_words') || '';
+        const blockedWords = wordsRaw
+          .split(',')
+          .map((w) => w.trim().toLowerCase())
+          .filter(Boolean);
+        const timeoutMinutes = Math.min(
+          Math.max(Math.floor(Number(fields.get('timeout_minutes') || 10)), 0),
+          1440
+        );
+        discordGuildStore.updateGuildConfig(guildId, {
+          autoMod: {
+            ...cfg.autoMod,
+            blockedWords,
+            timeoutMinutes
+          }
+        });
+        await this.replyEphemeral(
+          interactionId,
+          interactionToken,
+          `🛡️ Auto-Mod actualizado: **${blockedWords.length}** palabras bloqueadas · Timeout automático **${timeoutMinutes} min**.`
+        );
+        return;
+      }
+
+      if (modalId === 'alpha_streams_twitch_modal') {
+        const clientId = fields.get('twitch_client_id') || '';
+        const clientSecret = fields.get('twitch_client_secret') || '';
+        discordGuildStore.updateGuildConfig(guildId, {
+          streams: {
+            ...cfg.streams,
+            twitchClientId: clientId,
+            twitchClientSecret: clientSecret
+          }
+        });
+        await this.replyEphemeral(
+          interactionId,
+          interactionToken,
+          '🔑 Credenciales de Twitch guardadas de forma privada. Ya puedes comprobar/vigilar directos de Twitch desde Discord.'
+        );
+        return;
+      }
+
+      if (modalId === 'alpha_streams_add_modal') {
+        const platformRaw = (fields.get('stream_platform') || 'twitch').toLowerCase();
+        const platform: DiscordStreamPlatform =
+          platformRaw === 'youtube' || platformRaw === 'kick' || platformRaw === 'tiktok'
+            ? platformRaw
+            : 'twitch';
+        const rawHandle = fields.get('stream_handle') || '';
+        const handle = normalizeStreamTarget(platform, rawHandle);
+        if (!handle) {
+          await this.replyEphemeral(interactionId, interactionToken, '⚠️ Indica un usuario o enlace válido.');
+          return;
+        }
+        const targetCh = cfg.streams.defaultChannelId || channelId;
+        const customMessage =
+          fields.get('stream_message') ||
+          '🔴 **{streamer}** está en directo en **{platform}** {mention}\n**{title}**\n{url}';
+        const watcherId = `${platform}_${handle}`;
+        const nextWatchers = [
+          ...cfg.streams.watchers.filter((w) => w.id !== watcherId),
+          {
+            id: watcherId,
+            platform,
+            handle,
+            displayName: handle,
+            channelId: targetCh,
+            ...(cfg.streams.defaultMentionRoleId ? { mentionRoleId: cfg.streams.defaultMentionRoleId } : {}),
+            customMessage,
+            enabled: true,
+            isLive: false
+          }
+        ];
+        discordGuildStore.updateGuildConfig(guildId, {
+          streams: { ...cfg.streams, enabled: true, watchers: nextWatchers }
+        });
+        await this.replyEphemeral(
+          interactionId,
+          interactionToken,
+          `📡 Streamer **${platform.toUpperCase()}** \`${handle}\` añadido. Avisos irán a <#${targetCh}>.`
+        );
+        return;
+      }
+
+      if (modalId === 'alpha_faq_add_modal') {
+        const topic = fields.get('faq_topic') || '';
+        const answer = fields.get('faq_answer') || '';
+        if (!topic || !answer) {
+          await this.replyEphemeral(interactionId, interactionToken, '⚠️ Rellena tema y respuesta.');
+          return;
+        }
+        const id = `faq_${topic.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32)}`;
+        const entry = {
+          id,
+          topic,
+          keywords: topic.toLowerCase().split(/\s+/).filter((w) => w.length >= 3),
+          answer,
+          updatedAt: new Date().toISOString()
+        };
+        discordGuildStore.updateGuildConfig(guildId, {
+          knowledgeFaq: {
+            ...cfg.knowledgeFaq,
+            enabled: true,
+            entries: [...cfg.knowledgeFaq.entries.filter((e) => e.id !== id), entry]
+          }
+        });
+        await this.replyEphemeral(interactionId, interactionToken, `📚 Entrada FAQ guardada: **${topic}**.`);
       }
     }
   }

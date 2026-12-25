@@ -1,10 +1,12 @@
 import { IAction, IActionExecutor } from '../contracts/types';
+import { googleAIProvider } from '../../ai-provider-os';
 import { serviceRegistry } from '../../genesis-core/service-registry';
 import {
   DiscordBannerAnimationStyle,
   DiscordBannerEngine,
   DiscordBannerMotif,
-  DiscordBannerTheme
+  DiscordBannerTheme,
+  inferBannerVisualSpecFromPrompt
 } from '../discord/discord-banner-engine';
 
 export type DiscordFetchResponse = {
@@ -12,7 +14,13 @@ export type DiscordFetchResponse = {
   status: number;
   headers?: { get?(name: string): string | null };
   text(): Promise<string>;
+  arrayBuffer?: () => Promise<ArrayBuffer>;
 };
+
+export type DiscordBannerArtGenerator = (prompt: string, aspectRatio: string) => Promise<{
+  mimeType: string;
+  base64Data: string;
+} | null>;
 
 export type DiscordFetchProvider = (
   url: string,
@@ -483,11 +491,20 @@ function defaultSleep(ms: number): Promise<void> {
 export class DiscordExecutor implements IActionExecutor {
   public executorId = 'discord';
   private static customFetch: DiscordFetchProvider | null = null;
+  private static customBannerArtGenerator: DiscordBannerArtGenerator | null = null;
   private static tokenResolver: DiscordTokenResolver | null = null;
   private static sleepFn: (ms: number) => Promise<void> = defaultSleep;
 
   public static setFetchForTests(fetchFn: DiscordFetchProvider | null): void {
     this.customFetch = fetchFn;
+  }
+
+  public static setBannerArtGeneratorForTests(genFn: DiscordBannerArtGenerator | null): void {
+    this.customBannerArtGenerator = genFn;
+  }
+
+  public static getFetchForTests(): DiscordFetchProvider | null {
+    return this.customFetch;
   }
 
   public static setTokenResolverForTests(resolver: DiscordTokenResolver | null): void {
@@ -1642,29 +1659,109 @@ export class DiscordExecutor implements IActionExecutor {
         const title = String(params.title || 'ALPHA BANNER').trim();
         const subtitle = params.subtitle ? String(params.subtitle).trim() : undefined;
         const badgeText = params.badgeText ? String(params.badgeText).trim() : undefined;
-        const theme = (params.theme || 'primal_swamp') as DiscordBannerTheme;
+        const stylePrompt = params.stylePrompt ? String(params.stylePrompt).trim() : undefined;
+        const customSvgScene = params.customSvgScene ? String(params.customSvgScene).trim() : undefined;
+        const rawBgUrl = params.backgroundImageUrl ? String(params.backgroundImageUrl).trim() : '';
+        let backgroundDataUri = params.backgroundDataUri ? String(params.backgroundDataUri).trim() : '';
+
+        const inferred = inferBannerVisualSpecFromPrompt({
+          title,
+          subtitle,
+          stylePrompt,
+          theme: params.theme ? (String(params.theme) as DiscordBannerTheme) : undefined,
+          motif: params.motif ? (String(params.motif) as DiscordBannerMotif) : undefined,
+          animationStyle: params.animationStyle
+            ? (String(params.animationStyle) as DiscordBannerAnimationStyle)
+            : undefined
+        });
+
         const animated = params.animated !== false;
+        const width = typeof params.width === 'number' ? params.width : animated ? 720 : 960;
+        const height = typeof params.height === 'number' ? params.height : animated ? 300 : 420;
         const applyAs = String(params.applyAs || (params.channelId ? 'channel' : 'guild_banner')).toLowerCase();
+
+        // Modo 3: Imagen adjunta o URL HTTPS segura usada como fondo del banner
+        if (!backgroundDataUri && /^https:\/\/[^\s]+$/i.test(rawBgUrl)) {
+          try {
+            const fetchFn = DiscordExecutor.customFetch || globalThis.fetch;
+            if (typeof fetchFn === 'function') {
+              const imgRes = await fetchFn(rawBgUrl, {
+                method: 'GET',
+                signal: AbortSignal.timeout(15000)
+              });
+              if (imgRes.ok) {
+                const rawCt = String(imgRes.headers?.get?.('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
+                if (rawCt.startsWith('image/')) {
+                  let imgBuf: Buffer | null = null;
+                  if (typeof (imgRes as { arrayBuffer?: () => Promise<ArrayBuffer> }).arrayBuffer === 'function') {
+                    const ab = await (imgRes as { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer();
+                    if (ab.byteLength > 0 && ab.byteLength <= 8 * 1024 * 1024) {
+                      imgBuf = Buffer.from(ab);
+                    }
+                  } else {
+                    const rawTxt = await imgRes.text();
+                    if (rawTxt && rawTxt.length <= 8 * 1024 * 1024) {
+                      imgBuf = Buffer.from(rawTxt, 'binary');
+                    }
+                  }
+                  if (imgBuf && imgBuf.length > 0) {
+                    backgroundDataUri = `data:${rawCt};base64,${imgBuf.toString('base64')}`;
+                  }
+                }
+              }
+            }
+          } catch {}
+        }
+
+        // Modo 1: Arte IA generativo opcional (con caída automática sin errores si no hay cuota/imagen)
+        let aiArtFallbackReason = '';
+        const shouldTryAiArt =
+          !backgroundDataUri &&
+          !customSvgScene &&
+          (params.useAiArt === true || (Boolean(stylePrompt) && params.useAiArt !== false));
+
+        if (shouldTryAiArt) {
+          const scenePrompt =
+            `Epic wide atmospheric illustration background artwork for a gaming Discord banner: ` +
+            `${stylePrompt || `${title} ${subtitle || ''}`}. ` +
+            `Dramatic volumetric lighting, rich environment details, ancient ruins or lush depth, NO text, NO letters, NO watermark.`;
+          const aspectRatio = width > height ? '16:9' : '1:1';
+          try {
+            const artOut = DiscordExecutor.customBannerArtGenerator
+              ? await DiscordExecutor.customBannerArtGenerator(scenePrompt, aspectRatio)
+              : await googleAIProvider.generateImage(scenePrompt, { aspectRatio });
+            if (artOut?.base64Data && artOut?.mimeType?.startsWith('image/')) {
+              backgroundDataUri = `data:${artOut.mimeType};base64,${artOut.base64Data}`;
+            }
+          } catch (err: unknown) {
+            aiArtFallbackReason = err instanceof Error ? err.message : 'Sin cuota de imagen';
+          }
+        }
 
         const rendered = await DiscordBannerEngine.renderBanner({
           title,
           subtitle,
           badgeText,
-          theme,
+          theme: inferred.theme,
+          stylePrompt,
           primaryColor: params.primaryColor ? String(params.primaryColor) : undefined,
           secondaryColor: params.secondaryColor ? String(params.secondaryColor) : undefined,
           accentColor: params.accentColor ? String(params.accentColor) : undefined,
           animated,
-          animationStyle: params.animationStyle as DiscordBannerAnimationStyle | undefined,
-          motif: params.motif as DiscordBannerMotif | undefined,
-          width: typeof params.width === 'number' ? params.width : undefined,
-          height: typeof params.height === 'number' ? params.height : undefined
+          animationStyle: inferred.animationStyle,
+          motif: inferred.motif,
+          backgroundDataUri: backgroundDataUri || undefined,
+          customSvgScene,
+          width,
+          height
         });
 
         const base64DataUri = `data:${rendered.mimeType};base64,${rendered.buffer.toString('base64')}`;
         let bannerAppliedToGuild = false;
         let iconAppliedToGuild = false;
-        let guildApplyWarning = '';
+        let guildApplyWarning = aiArtFallbackReason
+          ? `Usado motor vectorial ilustrado (${inferred.motif}) como respaldo automático.`
+          : '';
         let sentMessageId = '';
         let pinned = false;
 

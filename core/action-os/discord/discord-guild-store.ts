@@ -2,6 +2,114 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 
+export type DiscordStreamPlatform = 'twitch' | 'youtube' | 'kick' | 'tiktok';
+
+export interface IDiscordStreamWatcher {
+  id: string;
+  platform: DiscordStreamPlatform;
+  handle: string;
+  displayName: string;
+  channelId: string;
+  mentionRoleId?: string;
+  customMessage: string;
+  enabled: boolean;
+  isLive: boolean;
+  lastStreamKey?: string;
+  lastStartedAt?: string;
+  lastNotifiedAt?: string;
+  lastCheckStatus?: string;
+  lastCheckAt?: string;
+}
+
+export interface IDiscordStreamSettings {
+  enabled: boolean;
+  defaultChannelId?: string;
+  defaultMentionRoleId?: string;
+  pollIntervalSeconds: number;
+  twitchClientId?: string;
+  twitchClientSecret?: string;
+  watchers: IDiscordStreamWatcher[];
+}
+
+export interface IDiscordAutoModSettings {
+  enabled: boolean;
+  antiScamEnabled: boolean;
+  antiInviteEnabled: boolean;
+  antiSpamEnabled: boolean;
+  antiRaidEnabled: boolean;
+  aiContextFilterEnabled: boolean;
+  raidJoinThreshold: number;
+  raidWindowSeconds: number;
+  timeoutMinutes: number;
+  blockedWords: string[];
+  exemptRoleIds: string[];
+}
+
+export interface IDiscordTicketCategory {
+  id: string;
+  label: string;
+  emoji?: string;
+  description?: string;
+}
+
+export interface IDiscordTicketSettings {
+  enabled: boolean;
+  categoryId?: string;
+  logChannelId?: string;
+  panelChannelId?: string;
+  supportRoleIds: string[];
+  nextTicketNumber: number;
+  categories: IDiscordTicketCategory[];
+}
+
+export interface IDiscordActiveTempVoice {
+  ownerId: string;
+  createdAt: string;
+  name: string;
+  locked?: boolean;
+}
+
+export interface IDiscordTempVoiceSettings {
+  enabled: boolean;
+  creatorChannelId?: string;
+  categoryId?: string;
+  nameTemplate: string;
+  defaultUserLimit: number;
+  activeChannels: Record<string, IDiscordActiveTempVoice>;
+}
+
+export interface IDiscordRolePanelItem {
+  roleId: string;
+  label: string;
+  emoji?: string;
+  style?: number;
+}
+
+export interface IDiscordRolePanel {
+  id: string;
+  title: string;
+  description?: string;
+  channelId?: string;
+  messageId?: string;
+  mode: 'toggle' | 'single' | 'verify';
+  items: IDiscordRolePanelItem[];
+}
+
+export interface IDiscordFaqEntry {
+  id: string;
+  topic: string;
+  keywords: string[];
+  answer: string;
+  updatedAt: string;
+}
+
+export interface IDiscordKnowledgeFaqSettings {
+  enabled: boolean;
+  autoReplyInChat: boolean;
+  rulesChannelId?: string;
+  entries: IDiscordFaqEntry[];
+}
+
 export interface IDiscordGuildConfig {
   guildId: string;
   guildName?: string;
@@ -22,6 +130,12 @@ export interface IDiscordGuildConfig {
   goodbyeTitle: string;
   goodbyeMessage: string;
   modLogChannelId?: string;
+  autoMod: IDiscordAutoModSettings;
+  tickets: IDiscordTicketSettings;
+  tempVoice: IDiscordTempVoiceSettings;
+  rolePanels: IDiscordRolePanel[];
+  knowledgeFaq: IDiscordKnowledgeFaqSettings;
+  streams: IDiscordStreamSettings;
   updatedAt: string;
 }
 
@@ -31,6 +145,63 @@ const DEFAULT_WELCOME_MESSAGE =
 const DEFAULT_GOODBYE_TITLE = 'Un miembro abandonó {server}';
 const DEFAULT_GOODBYE_MESSAGE =
   '**{username}** ha salido de **{server}**. Quedan **{memberCount}** miembros.';
+
+const DEFAULT_TICKET_CATEGORIES: IDiscordTicketCategory[] = [
+  { id: 'soporte', label: 'Soporte General', emoji: '🎫', description: 'Ayuda general del servidor' },
+  { id: 'reporte', label: 'Reportar Jugador', emoji: '🚨', description: 'Conductas o trampas' },
+  { id: 'bug', label: 'Reportar Bug', emoji: '🐛', description: 'Fallos técnicos o del mapa' },
+  { id: 'apelacion', label: 'Apelar Sanción', emoji: '⚖️', description: 'Revisión de expulsión o silencio' }
+];
+
+export function createDefaultAutoModSettings(): IDiscordAutoModSettings {
+  return {
+    enabled: false,
+    antiScamEnabled: true,
+    antiInviteEnabled: false,
+    antiSpamEnabled: true,
+    antiRaidEnabled: true,
+    aiContextFilterEnabled: false,
+    raidJoinThreshold: 5,
+    raidWindowSeconds: 15,
+    timeoutMinutes: 10,
+    blockedWords: [],
+    exemptRoleIds: []
+  };
+}
+
+export function createDefaultTicketSettings(): IDiscordTicketSettings {
+  return {
+    enabled: true,
+    supportRoleIds: [],
+    nextTicketNumber: 1,
+    categories: DEFAULT_TICKET_CATEGORIES.map((c) => ({ ...c }))
+  };
+}
+
+export function createDefaultTempVoiceSettings(): IDiscordTempVoiceSettings {
+  return {
+    enabled: false,
+    nameTemplate: '🎧 Sala de {username}',
+    defaultUserLimit: 0,
+    activeChannels: {}
+  };
+}
+
+export function createDefaultKnowledgeFaqSettings(): IDiscordKnowledgeFaqSettings {
+  return {
+    enabled: true,
+    autoReplyInChat: true,
+    entries: []
+  };
+}
+
+export function createDefaultStreamSettings(): IDiscordStreamSettings {
+  return {
+    enabled: true,
+    pollIntervalSeconds: 90,
+    watchers: []
+  };
+}
 
 export function createDefaultGuildConfig(guildId: string, guildName?: string): IDiscordGuildConfig {
   return {
@@ -48,6 +219,12 @@ export function createDefaultGuildConfig(guildId: string, guildName?: string): I
     goodbyeEnabled: false,
     goodbyeTitle: DEFAULT_GOODBYE_TITLE,
     goodbyeMessage: DEFAULT_GOODBYE_MESSAGE,
+    autoMod: createDefaultAutoModSettings(),
+    tickets: createDefaultTicketSettings(),
+    tempVoice: createDefaultTempVoiceSettings(),
+    rolePanels: [],
+    knowledgeFaq: createDefaultKnowledgeFaqSettings(),
+    streams: createDefaultStreamSettings(),
     updatedAt: new Date().toISOString()
   };
 }
@@ -96,6 +273,107 @@ export function isDiscordMemberAdminAuthorized(input: {
   return (input.memberRoleIds || []).some((roleId) => configuredRoles.has(String(roleId).trim()));
 }
 
+function mergeGuildConfig(
+  current: IDiscordGuildConfig,
+  patch: Partial<IDiscordGuildConfig>
+): IDiscordGuildConfig {
+  let nextAutoRoleIds = current.autoRoleIds || (current.autoRoleId ? [current.autoRoleId] : []);
+  if (Array.isArray(patch.autoRoleIds)) {
+    nextAutoRoleIds = Array.from(
+      new Set(patch.autoRoleIds.map((r) => String(r).trim()).filter(Boolean))
+    );
+  } else if ('autoRoleId' in patch) {
+    nextAutoRoleIds = patch.autoRoleId ? [String(patch.autoRoleId).trim()] : [];
+  }
+
+  const nextAutoMod: IDiscordAutoModSettings = {
+    ...createDefaultAutoModSettings(),
+    ...(current.autoMod || {}),
+    ...(patch.autoMod || {}),
+    blockedWords: Array.isArray(patch.autoMod?.blockedWords)
+      ? Array.from(new Set(patch.autoMod.blockedWords.map((w) => String(w).trim()).filter(Boolean)))
+      : current.autoMod?.blockedWords || [],
+    exemptRoleIds: Array.isArray(patch.autoMod?.exemptRoleIds)
+      ? Array.from(new Set(patch.autoMod.exemptRoleIds.map((r) => String(r).trim()).filter(Boolean)))
+      : current.autoMod?.exemptRoleIds || []
+  };
+
+  const nextTickets: IDiscordTicketSettings = {
+    ...createDefaultTicketSettings(),
+    ...(current.tickets || {}),
+    ...(patch.tickets || {}),
+    supportRoleIds: Array.isArray(patch.tickets?.supportRoleIds)
+      ? Array.from(new Set(patch.tickets.supportRoleIds.map((r) => String(r).trim()).filter(Boolean)))
+      : current.tickets?.supportRoleIds || [],
+    categories:
+      Array.isArray(patch.tickets?.categories) && patch.tickets.categories.length > 0
+        ? patch.tickets.categories
+        : current.tickets?.categories || createDefaultTicketSettings().categories
+  };
+
+  const nextTempVoice: IDiscordTempVoiceSettings = {
+    ...createDefaultTempVoiceSettings(),
+    ...(current.tempVoice || {}),
+    ...(patch.tempVoice || {}),
+    activeChannels:
+      patch.tempVoice?.activeChannels && typeof patch.tempVoice.activeChannels === 'object'
+        ? patch.tempVoice.activeChannels
+        : current.tempVoice?.activeChannels || {}
+  };
+
+  const nextKnowledgeFaq: IDiscordKnowledgeFaqSettings = {
+    ...createDefaultKnowledgeFaqSettings(),
+    ...(current.knowledgeFaq || {}),
+    ...(patch.knowledgeFaq || {}),
+    entries: Array.isArray(patch.knowledgeFaq?.entries)
+      ? patch.knowledgeFaq.entries
+      : current.knowledgeFaq?.entries || []
+  };
+
+  const nextStreams: IDiscordStreamSettings = {
+    ...createDefaultStreamSettings(),
+    ...(current.streams || {}),
+    ...(patch.streams || {}),
+    watchers: Array.isArray(patch.streams?.watchers)
+      ? patch.streams.watchers
+      : current.streams?.watchers || []
+  };
+
+  const nextRolePanels = Array.isArray(patch.rolePanels)
+    ? patch.rolePanels
+    : Array.isArray(current.rolePanels)
+      ? current.rolePanels
+      : [];
+
+  return {
+    ...current,
+    ...patch,
+    guildId: current.guildId,
+    adminRoleIds: Array.isArray(patch.adminRoleIds)
+      ? Array.from(new Set(patch.adminRoleIds.map((r) => String(r).trim()).filter(Boolean)))
+      : Array.isArray(current.adminRoleIds)
+        ? current.adminRoleIds.map((r) => String(r))
+        : [],
+    autoRoleIds: nextAutoRoleIds,
+    autoRoleId: nextAutoRoleIds[0] || undefined,
+    autoRoleEnabled:
+      typeof patch.autoRoleEnabled === 'boolean'
+        ? patch.autoRoleEnabled
+        : nextAutoRoleIds.length > 0
+          ? Array.isArray(patch.autoRoleIds) || 'autoRoleId' in patch
+            ? true
+            : current.autoRoleEnabled
+          : false,
+    autoMod: nextAutoMod,
+    tickets: nextTickets,
+    tempVoice: nextTempVoice,
+    rolePanels: nextRolePanels,
+    knowledgeFaq: nextKnowledgeFaq,
+    streams: nextStreams,
+    updatedAt: patch.updatedAt || new Date().toISOString()
+  };
+}
+
 class DiscordGuildStoreManager {
   private customStorePath: string | null = null;
   private cache = new Map<string, IDiscordGuildConfig>();
@@ -134,23 +412,11 @@ class DiscordGuildStoreManager {
         for (const [guildId, entry] of Object.entries(parsed)) {
           if (!guildId || !entry || typeof entry !== 'object') continue;
           const base = createDefaultGuildConfig(guildId, entry.guildName);
-          this.cache.set(guildId, {
-            ...base,
-            ...entry,
-            guildId,
-            adminRoleIds: Array.isArray(entry.adminRoleIds)
-              ? entry.adminRoleIds.map((r) => String(r))
-              : [],
-            autoRoleIds: Array.isArray(entry.autoRoleIds)
-              ? entry.autoRoleIds.map((r) => String(r))
-              : entry.autoRoleId
-                ? [String(entry.autoRoleId)]
-                : [],
-            autoRoleEnabled:
-              typeof entry.autoRoleEnabled === 'boolean'
-                ? entry.autoRoleEnabled
-                : Boolean(entry.autoRoleId || (Array.isArray(entry.autoRoleIds) && entry.autoRoleIds.length > 0))
-          });
+          const merged = mergeGuildConfig(base, entry);
+          if (typeof entry.autoRoleEnabled !== 'boolean') {
+            merged.autoRoleEnabled = merged.autoRoleIds.length > 0;
+          }
+          this.cache.set(guildId, merged);
         }
       }
     } catch {}
@@ -188,32 +454,10 @@ class DiscordGuildStoreManager {
     this.ensureLoaded();
     const cleanId = String(guildId || '').trim();
     const current = this.getGuildConfig(cleanId, patch.guildName);
-    let nextAutoRoleIds = current.autoRoleIds || (current.autoRoleId ? [current.autoRoleId] : []);
-    if (Array.isArray(patch.autoRoleIds)) {
-      nextAutoRoleIds = Array.from(
-        new Set(patch.autoRoleIds.map((r) => String(r).trim()).filter(Boolean))
-      );
-    } else if ('autoRoleId' in patch) {
-      nextAutoRoleIds = patch.autoRoleId ? [String(patch.autoRoleId).trim()] : [];
-    }
-
-    const next: IDiscordGuildConfig = {
-      ...current,
+    const next = mergeGuildConfig(current, {
       ...patch,
-      guildId: cleanId,
-      adminRoleIds: Array.isArray(patch.adminRoleIds)
-        ? Array.from(new Set(patch.adminRoleIds.map((r) => String(r).trim()).filter(Boolean)))
-        : current.adminRoleIds,
-      autoRoleIds: nextAutoRoleIds,
-      autoRoleId: nextAutoRoleIds[0] || undefined,
-      autoRoleEnabled:
-        typeof patch.autoRoleEnabled === 'boolean'
-          ? patch.autoRoleEnabled
-          : nextAutoRoleIds.length > 0
-            ? (Array.isArray(patch.autoRoleIds) || 'autoRoleId' in patch ? true : current.autoRoleEnabled)
-            : false,
       updatedAt: new Date().toISOString()
-    };
+    });
     this.cache.set(cleanId, next);
     this.persist();
     return next;
