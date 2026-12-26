@@ -67,6 +67,28 @@ Estás conversando con el propietario de la plataforma. Responde siempre de form
           temperature: 0.7,
           max_tokens: 2048
         };
+      } else if (provider === 'groq') {
+        activeModel = overrideModel || this.config.groqModel || process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
+        endpoint = 'https://api.groq.com/openai/v1/chat/completions';
+        headers['Authorization'] = `Bearer ${this.config.groqApiKey || apiKey || process.env.GROQ_API_KEY || ''}`;
+        body = {
+          model: activeModel,
+          messages: formattedMessages,
+          temperature: 0.7,
+          max_tokens: 2048
+        };
+      } else if (provider === 'openrouter') {
+        activeModel = overrideModel || this.config.openRouterModel || process.env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free';
+        endpoint = 'https://openrouter.ai/api/v1/chat/completions';
+        headers['Authorization'] = `Bearer ${this.config.openRouterApiKey || apiKey || process.env.OPENROUTER_API_KEY || ''}`;
+        headers['HTTP-Referer'] = 'https://alphaddiction.com';
+        headers['X-Title'] = 'Alpha Genesis';
+        body = {
+          model: activeModel,
+          messages: formattedMessages,
+          temperature: 0.7,
+          max_tokens: 2048
+        };
       } else if (provider === 'gemini') {
         activeModel = overrideModel || 'gemini-3.5-flash';
         endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${activeModel}:generateContent?key=${apiKey}`;

@@ -29,6 +29,10 @@ export interface KVNamespaceLike {
 
 export interface GatewayEnv {
   GEMINI_API_KEY: string;
+  GROQ_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
+  GROQ_MODEL?: string;
+  OPENROUTER_MODEL?: string;
   ALPHA_GATEWAY_TOKENS?: string;
   ALPHA_GATEWAY_TOKEN?: string;
   ALPHA_ADMIN_SECRET?: string;
@@ -102,6 +106,11 @@ const DEFAULT_ALLOWED_MODELS = [
   'gemini-2.5-pro',
   'gemini-3.5-flash',
   'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.7-flash',
+  'gemini-3.8-flash',
+  'gemini-3.1-flash-lite',
+  'gemini-3.1-flash-lite-preview',
   'gemini-flash-latest',
   'gemini-flash-lite-latest',
   'gemini-pro-latest',
@@ -125,6 +134,424 @@ const LEGACY_GEMINI_MODEL_FALLBACK: Record<string, string> = {
   'gemini-1.5-flash': 'gemini-3.5-flash',
   'gemini-1.5-pro': 'gemini-pro-latest'
 };
+
+const GATEWAY_CHAT_FALLBACK_CHAIN = [
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.7-flash',
+  'gemini-3.8-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest'
+];
+
+const DEFAULT_GROQ_MODELS = [
+  'openai/gpt-oss-120b',
+  'qwen/qwen3.8-27b',
+  'openai/gpt-oss-20b',
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant'
+];
+
+const DEFAULT_OPENROUTER_MODELS = [
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'qwen/qwen3-32b:free',
+  'openrouter/free'
+];
+
+function resolveGatewayGeminiFallbackModels(requestedModel: string, allowedModels: string[]): string[] {
+  if (isImageGenerationModel(requestedModel) || /tts/i.test(requestedModel)) {
+    return [requestedModel];
+  }
+  const legacyTarget = LEGACY_GEMINI_MODEL_FALLBACK[requestedModel];
+  const raw = [requestedModel, ...(legacyTarget ? [legacyTarget] : []), ...GATEWAY_CHAT_FALLBACK_CHAIN];
+  const allowedSet = new Set(allowedModels);
+  return Array.from(new Set(raw.filter((m) => m && allowedSet.has(m))));
+}
+
+function normalizeSchemaTypes(schema: any): any {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema)) return schema.map(normalizeSchemaTypes);
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === 'type' && typeof v === 'string') {
+      out[k] = v.toLowerCase();
+    } else if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const nextProps: Record<string, any> = {};
+      for (const [pk, pv] of Object.entries(v)) {
+        nextProps[pk] = normalizeSchemaTypes(pv);
+      }
+      out[k] = nextProps;
+    } else {
+      out[k] = normalizeSchemaTypes(v);
+    }
+  }
+  return out;
+}
+
+function convertGeminiRequestToOpenAI(
+  geminiBodyText: string,
+  targetModel: string,
+  stream: boolean,
+  includeTools: boolean
+): Record<string, unknown> {
+  let parsed: any = {};
+  try {
+    parsed = JSON.parse(geminiBodyText || '{}');
+  } catch {}
+
+  const messages: Array<Record<string, any>> = [];
+  const sysParts = parsed?.systemInstruction?.parts;
+  if (Array.isArray(sysParts)) {
+    const sysText = sysParts.map((p: any) => String(p?.text || '')).filter(Boolean).join('\n');
+    if (sysText) messages.push({ role: 'system', content: sysText });
+  }
+
+  const contents = Array.isArray(parsed?.contents) ? parsed.contents : [];
+  for (let cIdx = 0; cIdx < contents.length; cIdx++) {
+    const item = contents[cIdx] || {};
+    const parts = Array.isArray(item.parts) ? item.parts : [];
+
+    const fnResponses = parts.filter((p: any) => p?.functionResponse);
+    if (fnResponses.length > 0) {
+      for (let rIdx = 0; rIdx < fnResponses.length; rIdx++) {
+        const fr = fnResponses[rIdx].functionResponse;
+        messages.push({
+          role: 'tool',
+          tool_call_id: fr.id || `call_${cIdx}_${rIdx}`,
+          ...(fr.name ? { name: fr.name } : {}),
+          content: typeof fr.response === 'string' ? fr.response : JSON.stringify(fr.response ?? {})
+        });
+      }
+      continue;
+    }
+
+    if (item.role === 'model') {
+      const text = parts.map((p: any) => String(p?.text || '')).filter(Boolean).join('');
+      const fnCalls = parts.filter((p: any) => p?.functionCall);
+      const msg: Record<string, any> = {
+        role: 'assistant',
+        content: text || (fnCalls.length > 0 ? null : '')
+      };
+      if (fnCalls.length > 0) {
+        msg.tool_calls = fnCalls.map((p: any, fIdx: number) => ({
+          id: p.functionCall.id || `call_${cIdx}_${fIdx}`,
+          type: 'function',
+          function: {
+            name: p.functionCall.name,
+            arguments: JSON.stringify(p.functionCall.args || {})
+          }
+        }));
+      }
+      messages.push(msg);
+      continue;
+    }
+
+    const contentParts: any[] = [];
+    let hasInlineMedia = false;
+    for (const p of parts) {
+      const inline = p?.inlineData || p?.inline_data;
+      if (inline?.data && String(inline.mimeType || inline.mime_type || '').startsWith('image/')) {
+        hasInlineMedia = true;
+        const mime = String(inline.mimeType || inline.mime_type || 'image/jpeg').split(';')[0].trim();
+        contentParts.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${inline.data}` } });
+      } else if (typeof p?.text === 'string') {
+        contentParts.push({ type: 'text', text: p.text });
+      }
+    }
+
+    if (hasInlineMedia) {
+      messages.push({ role: 'user', content: contentParts });
+    } else {
+      const joined = contentParts.map((p) => p.text || '').join('\n');
+      messages.push({ role: 'user', content: joined || 'Hola' });
+    }
+  }
+
+  const genCfg = parsed?.generationConfig || {};
+  const payload: Record<string, unknown> = {
+    model: targetModel,
+    messages: messages.length > 0 ? messages : [{ role: 'user', content: 'Hola' }],
+    temperature: typeof genCfg.temperature === 'number' ? genCfg.temperature : 0.7,
+    max_tokens: typeof genCfg.maxOutputTokens === 'number' ? genCfg.maxOutputTokens : 2048,
+    stream
+  };
+
+  if (includeTools && Array.isArray(parsed?.tools)) {
+    const decls: any[] = [];
+    for (const tGroup of parsed.tools) {
+      if (Array.isArray(tGroup?.functionDeclarations)) {
+        decls.push(...tGroup.functionDeclarations);
+      }
+    }
+    if (decls.length > 0) {
+      payload.tools = decls.map((fn) => ({
+        type: 'function',
+        function: {
+          name: fn.name,
+          description: fn.description || '',
+          parameters: normalizeSchemaTypes(fn.parameters || { type: 'object', properties: {} })
+        }
+      }));
+      payload.tool_choice = 'auto';
+    }
+  }
+
+  return payload;
+}
+
+function buildGeminiCandidateChunk(parts: Array<Record<string, unknown>>, finishReason?: string) {
+  return {
+    candidates: [
+      {
+        content: {
+          role: 'model',
+          parts
+        },
+        ...(finishReason ? { finishReason } : {})
+      }
+    ]
+  };
+}
+
+function convertOpenAIJsonToGeminiBody(body: any): Record<string, unknown> {
+  const choice = body?.choices?.[0]?.message || {};
+  const parts: Array<Record<string, unknown>> = [];
+  if (typeof choice.content === 'string' && choice.content.length > 0) {
+    parts.push({ text: choice.content });
+  }
+  if (Array.isArray(choice.tool_calls)) {
+    for (const tc of choice.tool_calls) {
+      const fn = tc?.function || {};
+      let args = {};
+      if (typeof fn.arguments === 'string' && fn.arguments.trim()) {
+        try { args = JSON.parse(fn.arguments); } catch {}
+      } else if (fn.arguments && typeof fn.arguments === 'object') {
+        args = fn.arguments;
+      }
+      parts.push({
+        functionCall: {
+          name: String(fn.name || ''),
+          args,
+          ...(tc.id ? { id: String(tc.id) } : {})
+        }
+      });
+    }
+  }
+  if (parts.length === 0) parts.push({ text: '' });
+
+  const usage = body?.usage;
+  return {
+    candidates: [
+      {
+        content: { role: 'model', parts },
+        finishReason: 'STOP'
+      }
+    ],
+    ...(usage
+      ? {
+          usageMetadata: {
+            promptTokenCount: usage.prompt_tokens || 0,
+            candidatesTokenCount: usage.completion_tokens || 0,
+            totalTokenCount: usage.total_tokens || 0
+          }
+        }
+      : {})
+  };
+}
+
+function convertOpenAIStreamToGeminiStream(
+  upstreamBody: ReadableStream<Uint8Array>,
+  isSse: boolean
+): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let emittedArrayPrefix = false;
+  let hasArrayItem = false;
+  const toolAccumulators = new Map<number, { id: string; name: string; arguments: string }>();
+
+  const emitChunkObject = (controller: TransformStreamDefaultController<Uint8Array>, obj: unknown) => {
+    if (isSse) {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+    } else {
+      const prefix = !emittedArrayPrefix ? '[' : ',';
+      emittedArrayPrefix = true;
+      hasArrayItem = true;
+      controller.enqueue(encoder.encode(`${prefix}${JSON.stringify(obj)}`));
+    }
+  };
+
+  return upstreamBody.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let nlIdx: number;
+        while ((nlIdx = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, nlIdx).trim();
+          buffer = buffer.slice(nlIdx + 1);
+          if (!line || !line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+
+          let parsed: any;
+          try {
+            parsed = JSON.parse(payload);
+          } catch {
+            continue;
+          }
+          const delta = parsed?.choices?.[0]?.delta;
+          if (!delta) continue;
+
+          if (typeof delta.content === 'string' && delta.content.length > 0) {
+            emitChunkObject(controller, buildGeminiCandidateChunk([{ text: delta.content }]));
+          }
+
+          if (Array.isArray(delta.tool_calls)) {
+            for (const tc of delta.tool_calls) {
+              const idx = Number(tc.index ?? 0);
+              const entry = toolAccumulators.get(idx) || { id: '', name: '', arguments: '' };
+              if (typeof tc.id === 'string' && tc.id) entry.id = tc.id;
+              if (typeof tc.function?.name === 'string' && tc.function.name) entry.name += tc.function.name;
+              if (typeof tc.function?.arguments === 'string' && tc.function.arguments) entry.arguments += tc.function.arguments;
+              toolAccumulators.set(idx, entry);
+            }
+          }
+        }
+      },
+      flush(controller) {
+        if (toolAccumulators.size > 0) {
+          const fnParts = Array.from(toolAccumulators.entries())
+            .sort((a, b) => a[0] - b[0])
+            .map(([, entry]) => {
+              let args = {};
+              if (entry.arguments.trim()) {
+                try { args = JSON.parse(entry.arguments); } catch {}
+              }
+              return {
+                functionCall: {
+                  name: entry.name,
+                  args,
+                  ...(entry.id ? { id: entry.id } : {})
+                }
+              };
+            });
+          emitChunkObject(controller, buildGeminiCandidateChunk(fnParts, 'STOP'));
+        }
+        if (!isSse) {
+          if (!emittedArrayPrefix) {
+            controller.enqueue(encoder.encode('[]'));
+          } else if (hasArrayItem) {
+            controller.enqueue(encoder.encode(']'));
+          }
+        }
+      }
+    })
+  );
+}
+
+async function tryGatewayOpenAICompatFallback(params: {
+  env: GatewayEnv;
+  bodyText: string;
+  action: 'generateContent' | 'streamGenerateContent';
+  isSse: boolean;
+}): Promise<{ response: Response; provider: string; model: string } | null> {
+  const providers: Array<{
+    name: 'groq' | 'openrouter';
+    apiKey: string;
+    endpoint: string;
+    models: string[];
+    extraHeaders?: Record<string, string>;
+  }> = [];
+
+  if (params.env.GROQ_API_KEY && params.env.GROQ_API_KEY.trim()) {
+    const customModel = (params.env.GROQ_MODEL || '').trim();
+    providers.push({
+      name: 'groq',
+      apiKey: params.env.GROQ_API_KEY.trim(),
+      endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+      models: Array.from(new Set([...(customModel ? [customModel] : []), ...DEFAULT_GROQ_MODELS]))
+    });
+  }
+  if (params.env.OPENROUTER_API_KEY && params.env.OPENROUTER_API_KEY.trim()) {
+    const customModel = (params.env.OPENROUTER_MODEL || '').trim();
+    providers.push({
+      name: 'openrouter',
+      apiKey: params.env.OPENROUTER_API_KEY.trim(),
+      endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+      models: Array.from(new Set([...(customModel ? [customModel] : []), ...DEFAULT_OPENROUTER_MODELS])),
+      extraHeaders: {
+        'HTTP-Referer': 'https://alphaddiction.com',
+        'X-Title': 'Alpha Genesis'
+      }
+    });
+  }
+
+  const stream = params.action === 'streamGenerateContent';
+  let hasTools = false;
+  try {
+    const p = JSON.parse(params.bodyText || '{}');
+    hasTools = Array.isArray(p?.tools) && p.tools.length > 0;
+  } catch {}
+
+  for (const prov of providers) {
+    for (const candidateModel of prov.models) {
+      for (const useTools of hasTools ? [true, false] : [false]) {
+        const reqBody = convertGeminiRequestToOpenAI(params.bodyText, candidateModel, stream, useTools);
+        const res = await fetch(prov.endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${prov.apiKey}`,
+            ...(prov.extraHeaders || {})
+          },
+          body: JSON.stringify(reqBody)
+        });
+
+        if (!res.ok) {
+          const errStatus = res.status;
+          try { await res.body?.cancel?.(); } catch {}
+          if (useTools && (errStatus === 400 || errStatus === 422)) {
+            continue;
+          }
+          break;
+        }
+
+        if (stream && res.body) {
+          const geminiStream = convertOpenAIStreamToGeminiStream(res.body, params.isSse);
+          return {
+            provider: prov.name,
+            model: candidateModel,
+            response: new Response(geminiStream, {
+              status: 200,
+              headers: {
+                'Content-Type': params.isSse
+                  ? 'text/event-stream; charset=utf-8'
+                  : 'application/json; charset=utf-8'
+              }
+            })
+          };
+        }
+
+        const rawJson = await res.json();
+        const geminiPayload = convertOpenAIJsonToGeminiBody(rawJson);
+        return {
+          provider: prov.name,
+          model: candidateModel,
+          response: new Response(JSON.stringify(geminiPayload), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' }
+          })
+        };
+      }
+    }
+  }
+
+  return null;
+}
 
 const DEFAULT_DAILY_LIMIT = 250;
 const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
@@ -848,6 +1275,8 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       ok: true,
       service: 'alpha-cloud-gateway',
       geminiConfigured: Boolean(env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim()),
+      groqConfigured: Boolean(env.GROQ_API_KEY && env.GROQ_API_KEY.trim()),
+      openRouterConfigured: Boolean(env.OPENROUTER_API_KEY && env.OPENROUTER_API_KEY.trim()),
       authConfigured: staticTokens.length > 0 || adminConfigured || kvConfigured,
       adminConfigured,
       kvConfigured,
@@ -1773,31 +2202,60 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       }
     }
 
-    const altParam =
-      action === 'streamGenerateContent' && url.searchParams.get('alt') === 'sse' ? '&alt=sse' : '';
+    const isSse = action === 'streamGenerateContent' && url.searchParams.get('alt') === 'sse';
+    const altParam = isSse ? '&alt=sse' : '';
     const buildUpstreamUrl = (targetModel: string) =>
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:${action}?key=${encodeURIComponent(env.GEMINI_API_KEY)}${altParam}`;
 
     const bodyText = await request.text();
-    let upstream = await fetch(buildUpstreamUrl(model), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: bodyText
-    });
+    const geminiCandidates = resolveGatewayGeminiFallbackModels(model, allowedModels);
+    let upstream: Response | null = null;
+    let servedProvider = 'google';
+    let servedModel = model;
 
-    if (upstream.status === 404 && LEGACY_GEMINI_MODEL_FALLBACK[model]) {
-      try {
-        await upstream.body?.cancel?.();
-      } catch {}
-      upstream = await fetch(buildUpstreamUrl(LEGACY_GEMINI_MODEL_FALLBACK[model]), {
+    for (let idx = 0; idx < geminiCandidates.length; idx++) {
+      const candidateModel = geminiCandidates[idx];
+      const candidateRes = await fetch(buildUpstreamUrl(candidateModel), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
         },
         body: bodyText
       });
+
+      upstream = candidateRes;
+      servedModel = candidateModel;
+
+      const shouldRotate =
+        candidateRes.status === 404 ||
+        candidateRes.status === 429 ||
+        candidateRes.status >= 500;
+
+      if (!shouldRotate || idx === geminiCandidates.length - 1) {
+        if (!candidateRes.ok && shouldRotate && !isImageGenerationModel(model) && !/tts/i.test(model)) {
+          try { await candidateRes.body?.cancel?.(); } catch {}
+          const fallbackRes = await tryGatewayOpenAICompatFallback({
+            env,
+            bodyText,
+            action: action as 'generateContent' | 'streamGenerateContent',
+            isSse
+          });
+          if (fallbackRes) {
+            upstream = fallbackRes.response;
+            servedProvider = fallbackRes.provider;
+            servedModel = fallbackRes.model;
+          }
+        }
+        break;
+      }
+
+      try {
+        await candidateRes.body?.cancel?.();
+      } catch {}
+    }
+
+    if (!upstream) {
+      return jsonResponse({ error: 'No se pudo obtener respuesta de ningún proveedor configurado.' }, 502);
     }
 
     const responseHeaders = corsHeaders({
@@ -1805,6 +2263,8 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       'X-Alpha-Plan': planSpec.displayName,
       'X-Alpha-Remaining-Today': remainingTodayHeader,
       'X-Alpha-Images-Remaining': remainingImagesHeader,
+      'X-Alpha-Served-Provider': servedProvider,
+      'X-Alpha-Served-Model': servedModel,
       'Cache-Control': 'no-store'
     });
 

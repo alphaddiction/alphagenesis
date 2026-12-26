@@ -28,6 +28,12 @@ export interface AlphaConfig {
   apiKey?: string;
   apiKeyConfigured?: boolean;
   apiKeyPreview?: string;
+  groqApiKey?: string;
+  groqApiKeyConfigured?: boolean;
+  groqApiKeyPreview?: string;
+  openRouterApiKey?: string;
+  openRouterApiKeyConfigured?: boolean;
+  openRouterApiKeyPreview?: string;
   cloudGatewayUrl?: string;
   cloudGatewayToken?: string;
   cloudGatewayTokenConfigured?: boolean;

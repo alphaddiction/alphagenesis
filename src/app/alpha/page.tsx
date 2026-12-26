@@ -125,6 +125,12 @@ export default function AlphaStandalonePage() {
   const [apiKey, setApiKey] = useState<string>('');
   const [apiKeyConfigured, setApiKeyConfigured] = useState<boolean>(false);
   const [apiKeyPreview, setApiKeyPreview] = useState<string>('');
+  const [groqApiKey, setGroqApiKey] = useState<string>('');
+  const [groqApiKeyConfigured, setGroqApiKeyConfigured] = useState<boolean>(false);
+  const [groqApiKeyPreview, setGroqApiKeyPreview] = useState<string>('');
+  const [openRouterApiKey, setOpenRouterApiKey] = useState<string>('');
+  const [openRouterApiKeyConfigured, setOpenRouterApiKeyConfigured] = useState<boolean>(false);
+  const [openRouterApiKeyPreview, setOpenRouterApiKeyPreview] = useState<string>('');
   const [cloudGatewayUrl, setCloudGatewayUrl] = useState<string>('https://alpha-cloud-gateway.alphagenesis.workers.dev');
   const [cloudGatewayToken, setCloudGatewayToken] = useState<string>('');
   const [cloudGatewayTokenConfigured, setCloudGatewayTokenConfigured] = useState<boolean>(false);
@@ -475,6 +481,12 @@ export default function AlphaStandalonePage() {
     apiKey?: string;
     apiKeyConfigured?: boolean;
     apiKeyPreview?: string;
+    groqApiKey?: string;
+    groqApiKeyConfigured?: boolean;
+    groqApiKeyPreview?: string;
+    openRouterApiKey?: string;
+    openRouterApiKeyConfigured?: boolean;
+    openRouterApiKeyPreview?: string;
     cloudGatewayUrl?: string;
     cloudGatewayToken?: string;
     cloudGatewayTokenConfigured?: boolean;
@@ -625,6 +637,12 @@ export default function AlphaStandalonePage() {
           setApiKey('');
           setApiKeyConfigured(Boolean(cfg.apiKeyConfigured));
           setApiKeyPreview(cfg.apiKeyPreview || '');
+          setGroqApiKey('');
+          setGroqApiKeyConfigured(Boolean(cfg.groqApiKeyConfigured));
+          setGroqApiKeyPreview(cfg.groqApiKeyPreview || '');
+          setOpenRouterApiKey('');
+          setOpenRouterApiKeyConfigured(Boolean(cfg.openRouterApiKeyConfigured));
+          setOpenRouterApiKeyPreview(cfg.openRouterApiKeyPreview || '');
           setCloudGatewayUrl(cfg.cloudGatewayUrl || 'https://alpha-cloud-gateway.alphagenesis.workers.dev');
           setCloudGatewayToken('');
           setCloudGatewayTokenConfigured(Boolean(cfg.cloudGatewayTokenConfigured));
@@ -1885,6 +1903,22 @@ export default function AlphaStandalonePage() {
         cleanPatch.apiKey = trimmed;
       }
     }
+    if (cleanPatch.groqApiKey !== undefined) {
+      const trimmed = String(cleanPatch.groqApiKey || '').trim();
+      if (!trimmed || trimmed.includes('••••')) {
+        delete cleanPatch.groqApiKey;
+      } else {
+        cleanPatch.groqApiKey = trimmed;
+      }
+    }
+    if (cleanPatch.openRouterApiKey !== undefined) {
+      const trimmed = String(cleanPatch.openRouterApiKey || '').trim();
+      if (!trimmed || trimmed.includes('••••')) {
+        delete cleanPatch.openRouterApiKey;
+      } else {
+        cleanPatch.openRouterApiKey = trimmed;
+      }
+    }
     if (cleanPatch.cloudGatewayToken !== undefined) {
       const trimmed = String(cleanPatch.cloudGatewayToken || '').trim();
       if (!trimmed || trimmed.includes('••••')) {
@@ -1909,10 +1943,16 @@ export default function AlphaStandalonePage() {
           if (savedCfg.workspaceDir) setWorkspaceDir(savedCfg.workspaceDir);
           setApiKeyConfigured(Boolean(savedCfg.apiKeyConfigured));
           setApiKeyPreview(savedCfg.apiKeyPreview || '');
+          setGroqApiKeyConfigured(Boolean(savedCfg.groqApiKeyConfigured));
+          setGroqApiKeyPreview(savedCfg.groqApiKeyPreview || '');
+          setOpenRouterApiKeyConfigured(Boolean(savedCfg.openRouterApiKeyConfigured));
+          setOpenRouterApiKeyPreview(savedCfg.openRouterApiKeyPreview || '');
           setCloudGatewayTokenConfigured(Boolean(savedCfg.cloudGatewayTokenConfigured));
           setCloudGatewayTokenPreview(savedCfg.cloudGatewayTokenPreview || '');
           if (savedCfg.vaultStatus) setVaultStatus(savedCfg.vaultStatus);
           if (cleanPatch.apiKey) setApiKey('');
+          if (cleanPatch.groqApiKey) setGroqApiKey('');
+          if (cleanPatch.openRouterApiKey) setOpenRouterApiKey('');
           if (cleanPatch.cloudGatewayToken) setCloudGatewayToken('');
         }
       } catch (err: any) {
@@ -3184,6 +3224,8 @@ export default function AlphaStandalonePage() {
                           options={[
                             { value: 'alpha-cloud', label: 'Alpha Cloud Gateway (Recomendado)' },
                             { value: 'gemini', label: 'Google Gemini (API Key propia)' },
+                            { value: 'groq', label: 'Groq (Ultrarrápido · API Key propia)' },
+                            { value: 'openrouter', label: 'OpenRouter (Multi-modelo · API Key propia)' },
                             { value: 'openai', label: 'OpenAI (GPT Models)' },
                             { value: 'claude', label: 'Anthropic Claude' }
                           ]}
@@ -6898,6 +6940,8 @@ export default function AlphaStandalonePage() {
                       options={[
                         { value: 'alpha-cloud', label: 'Alpha Cloud Gateway (Sin Key)' },
                         { value: 'gemini', label: 'Google Gemini (API Key)' },
+                        { value: 'groq', label: 'Groq (Ultrarrápido · API Key)' },
+                        { value: 'openrouter', label: 'OpenRouter (Multi-modelo · API Key)' },
                         { value: 'openai', label: 'OpenAI (GPT)' },
                         { value: 'claude', label: 'Anthropic Claude' },
                         { value: 'local', label: 'Ollama (Local API)' }
@@ -7001,6 +7045,68 @@ export default function AlphaStandalonePage() {
                     </div>
                   </div>
                 ) : null}
+
+                {/* Claves de Respaldo Automático ante Cuota (Groq / OpenRouter) */}
+                {aiProvider !== 'local' && (
+                  <div className="p-4 rounded-xl bg-[#05050a]/70 border border-white/10 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-mono tracking-wider uppercase text-emerald-300 font-bold">
+                        Respaldo Automático ante Cuota (429)
+                      </span>
+                      <span className="text-[9px] text-gray-500">Opcional · Gemini Lite → Groq → OpenRouter</span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-[9px] font-mono uppercase text-gray-400">Groq API Key</label>
+                          {groqApiKeyConfigured && (
+                            <span className="text-[9px] font-mono text-emerald-400">({groqApiKeyPreview || '••••'})</span>
+                          )}
+                        </div>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="password"
+                            value={groqApiKey}
+                            onChange={(e) => setGroqApiKey(e.target.value)}
+                            placeholder={groqApiKeyConfigured ? `Cifrada (${groqApiKeyPreview || '••••'})` : 'gsk_...'}
+                            className="flex-grow bg-[#090911] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white font-mono outline-none focus:border-emerald-500/50"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSaveSettings({ groqApiKey })}
+                            className="px-3 py-1.5 bg-white/10 hover:bg-emerald-500/20 border border-white/10 rounded-xl text-[9px] font-bold uppercase tracking-wider"
+                          >
+                            Guardar
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-[9px] font-mono uppercase text-gray-400">OpenRouter API Key</label>
+                          {openRouterApiKeyConfigured && (
+                            <span className="text-[9px] font-mono text-emerald-400">({openRouterApiKeyPreview || '••••'})</span>
+                          )}
+                        </div>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="password"
+                            value={openRouterApiKey}
+                            onChange={(e) => setOpenRouterApiKey(e.target.value)}
+                            placeholder={openRouterApiKeyConfigured ? `Cifrada (${openRouterApiKeyPreview || '••••'})` : 'sk-or-v1-...'}
+                            className="flex-grow bg-[#090911] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white font-mono outline-none focus:border-emerald-500/50"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSaveSettings({ openRouterApiKey })}
+                            className="px-3 py-1.5 bg-white/10 hover:bg-emerald-500/20 border border-white/10 rounded-xl text-[9px] font-bold uppercase tracking-wider"
+                          >
+                            Guardar
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Directorio de Workspace */}
                 <div className="space-y-2">

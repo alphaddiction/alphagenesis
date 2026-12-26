@@ -5,7 +5,11 @@ import { providerHealthService } from '../intelligence-orchestrator/provider-hea
 import { healthMonitor } from '../genesis-core/health-monitor';
 import { identityService, sessionManager, preSessionAuth } from '../identity-os';
 import { memoryOS } from '../memory-os';
-import { googleAIProvider } from '../ai-provider-os';
+import {
+  googleAIProvider,
+  GoogleErrorHandler,
+  resolveFallbackServiceIdsAfterPrimary
+} from '../ai-provider-os';
 import { personaService, affectiveSessionEngine, IConversationAdaptation, IVoiceProsodySignals } from '../persona-engine';
 import { ActionToolBridge } from '../action-os/bridge/action-tool-bridge';
 import { NotionExecutor } from '../action-os/executors/notion-executor';
@@ -118,6 +122,160 @@ export class BrainOS {
 
     const abortController = new AbortController();
     this.activeAbortControllers.set(requestId, abortController);
+    const executeTurnStreamWithTools = async (
+      provService: any,
+      initialModelName: string | undefined,
+      baseMessages: any[],
+      activeTools: any[],
+      sessionIdKey: string
+    ): Promise<{ modelName: string; fullText: string }> => {
+      let currentModel = String(initialModelName || '');
+      let accumulatedText = '';
+      const turnMessages = baseMessages.map((m) => ({ ...m }));
+      let toolIterations = 0;
+      const maxToolIterations = 8;
+      let endedOnToolCalls = false;
+      const executedToolsSummary: string[] = [];
+
+      while (toolIterations < maxToolIterations) {
+        if (abortController.signal.aborted || emergencyModeManager.isFrozen()) {
+          throw new Error('Operación detenida por el Modo de Emergencia.');
+        }
+        toolIterations++;
+
+        const resObj = await provService.generateStream(
+          turnMessages,
+          {
+            ...(currentModel ? { model: currentModel } : {}),
+            temperature: 0.7,
+            tools: activeTools,
+            signal: abortController.signal
+          },
+          (chunk: string) => {
+            onChunk(chunk);
+            accumulatedText += chunk;
+            this.publishEvent('request:streaming', { requestId, chunk });
+          }
+        );
+
+        currentModel = String(resObj.model || currentModel);
+
+        if (!resObj.toolCalls || resObj.toolCalls.length === 0) {
+          endedOnToolCalls = false;
+          break;
+        }
+
+        endedOnToolCalls = true;
+        this.logInfo(
+          requestId,
+          `[Tool Calling] ${resObj.toolCalls.length} acciones requeridas: ${resObj.toolCalls.map((tc: any) => tc.name).join(', ')}`
+        );
+        this.publishEvent('action:tool-calls-requested', { requestId, toolCalls: resObj.toolCalls });
+
+        turnMessages.push({
+          role: 'assistant',
+          content: resObj.response || '',
+          toolCalls: resObj.toolCalls
+        });
+
+        for (const tc of resObj.toolCalls) {
+          if (abortController.signal.aborted || emergencyModeManager.isFrozen()) {
+            throw new Error('Operación detenida por el Modo de Emergencia.');
+          }
+          this.publishEvent('action:tool-status', {
+            requestId,
+            toolName: tc.name,
+            phase: 'running'
+          });
+
+          const executionResult = await ActionToolBridge.executeTool(
+            tc.name,
+            tc.arguments,
+            workspacePath,
+            requestId
+          );
+
+          this.publishEvent('action:tool-status', {
+            requestId,
+            toolName: tc.name,
+            phase: 'completed',
+            success: Boolean(executionResult?.success)
+          });
+          executedToolsSummary.push(
+            `${tc.name}${executionResult?.success === false ? ' (con error)' : ''}`
+          );
+          if (executionResult?.success === false) {
+            const prevFail = this.recentToolFailuresBySession.get(sessionIdKey);
+            this.recentToolFailuresBySession.set(sessionIdKey, {
+              count: (prevFail && Date.now() - prevFail.updatedAtMs <= 10 * 60 * 1000 ? prevFail.count : 0) + 1,
+              updatedAtMs: Date.now()
+            });
+          } else {
+            this.recentToolFailuresBySession.delete(sessionIdKey);
+          }
+
+          const { attachment, ...serializableResult } = executionResult || {};
+          let functionPayload: unknown = serializableResult;
+
+          if (isUntrustedExternalTool(tc.name)) {
+            turnTaintRegistry.markTainted(requestId, tc.name);
+            functionPayload = {
+              ...serializableResult,
+              result: frameExternalUntrustedData(
+                tc.name,
+                (serializableResult as any).result ?? serializableResult
+              )
+            };
+          }
+
+          turnMessages.push({
+            role: 'function',
+            name: tc.name,
+            ...(tc.remoteCallId ? { toolCallId: tc.remoteCallId } : {}),
+            content: JSON.stringify(functionPayload),
+            ...(attachment?.data ? { attachments: [attachment] } : {})
+          });
+        }
+      }
+
+      if (endedOnToolCalls || (executedToolsSummary.length > 0 && !accumulatedText.trim())) {
+        const lastMsg = turnMessages[turnMessages.length - 1];
+        if (lastMsg && lastMsg.role !== 'assistant') {
+          turnMessages.push({
+            role: 'assistant',
+            content: 'He completado la ejecución de las herramientas solicitadas.'
+          });
+        }
+        turnMessages.push({
+          role: 'user',
+          content:
+            'Ahora informa brevemente en español al usuario exactamente qué archivo modificaste o creaste, qué contiene y si algún paso tuvo error.'
+        });
+        const summaryObj = await provService.generateStream(
+          turnMessages,
+          {
+            ...(currentModel ? { model: currentModel } : {}),
+            temperature: 0.4,
+            signal: abortController.signal
+          },
+          (chunk: string) => {
+            onChunk(chunk);
+            accumulatedText += chunk;
+            this.publishEvent('request:streaming', { requestId, chunk });
+          }
+        );
+        currentModel = String(summaryObj.model || currentModel);
+      }
+
+      if (!accumulatedText.trim() && executedToolsSummary.length > 0) {
+        const fallbackNotice = `He completado las operaciones solicitadas (${executedToolsSummary.join(', ')}). Revisa el resultado para confirmar que todo esté a tu gusto.`;
+        onChunk(fallbackNotice);
+        accumulatedText = fallbackNotice;
+        this.publishEvent('request:streaming', { requestId, chunk: fallbackNotice });
+      }
+
+      return { modelName: currentModel, fullText: accumulatedText };
+    };
 
     const consentConfigManager = this.getConfigManager();
     let activeUserName = String(consentConfigManager?.get?.('username') || '').trim();
@@ -297,18 +455,38 @@ export class BrainOS {
     let providerName = '';
     let modelName = '';
     let lastErrorMsg = '';
+    let lastBaseMessages: any[] = [];
+    let lastActiveTools: any[] = [];
+    let configuredProviderMode = '';
+    try {
+      const cfgMgr = this.getConfigManager();
+      configuredProviderMode = String(cfgMgr?.get?.('aiProvider') || '').trim().toLowerCase();
+    } catch {}
 
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    const directConfiguredPrimary =
+      configuredProviderMode === 'groq' || configuredProviderMode === 'openrouter';
+
+    const maxPrimaryLoop = directConfiguredPrimary ? 1 : maxRetries;
+
+    for (let attempt = 1; attempt <= maxPrimaryLoop; attempt++) {
       if (abortController.signal.aborted || emergencyModeManager.isFrozen()) {
         lastErrorMsg = 'Operación cancelada por activación del Modo de Emergencia.';
         break;
       }
-      const selection = intelligenceOrchestrator.selectModel(category, complexity);
-      providerName = selection.provider;
-      modelName = selection.model;
+      if (directConfiguredPrimary) {
+        providerName = configuredProviderMode;
+        modelName = '';
+      } else {
+        const selection = intelligenceOrchestrator.selectModel(category, complexity);
+        providerName = selection.provider;
+        modelName = selection.model;
+      }
 
-      this.publishEvent('request:provider-selected', { requestId, provider: providerName, model: modelName });
-      this.logInfo(requestId, `[Intento ${attempt}/${maxRetries}] IntelligenceOrchestrator seleccionó: "${providerName}" (Modelo: "${modelName}").`);
+      this.publishEvent('request:provider-selected', { requestId, provider: providerName, model: modelName || 'auto' });
+      this.logInfo(
+        requestId,
+        `[Intento ${attempt}/${maxPrimaryLoop}] Proveedor seleccionado: "${providerName}" (Modelo: "${modelName || 'auto'}").`
+      );
 
       // Componer system instructions con Persona Engine + User Model + nombre real y calibración de respuestas
       let systemInstructions = 'Tú eres Alpha.';
@@ -438,152 +616,23 @@ export class BrainOS {
         ...history.map(h => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content })),
         { role: 'user', content: message }
       ];
+      lastBaseMessages = currentMessages;
+      lastActiveTools = activeTools;
 
       try {
         const serviceId = `ai:provider:${providerName === 'gemini' ? 'google' : providerName}`;
-        
+
         if (serviceRegistry.has(serviceId)) {
           const provService = serviceRegistry.get<any>(serviceId);
-          
-          let toolIterations = 0;
-          const maxToolIterations = 8;
-          let endedOnToolCalls = false;
-          const executedToolsSummary: string[] = [];
-
-          while (toolIterations < maxToolIterations) {
-            if (abortController.signal.aborted || emergencyModeManager.isFrozen()) {
-              throw new Error('Operación detenida por el Modo de Emergencia.');
-            }
-            toolIterations++;
-
-            const resObj = await provService.generateStream(
-              currentMessages,
-              { model: modelName, temperature: 0.7, tools: activeTools, signal: abortController.signal },
-              (chunk: string) => {
-                onChunk(chunk);
-                fullResponseText += chunk;
-                this.publishEvent('request:streaming', { requestId, chunk });
-              }
-            );
-
-            modelName = resObj.model;
-
-            // Si no hay llamadas a herramientas, la respuesta conversacional es final
-            if (!resObj.toolCalls || resObj.toolCalls.length === 0) {
-              endedOnToolCalls = false;
-              break;
-            }
-
-            endedOnToolCalls = true;
-
-            // Reportar tool calls detectadas (sin ensuciar el texto del chat)
-            this.logInfo(requestId, `[Tool Calling] ${resObj.toolCalls.length} acciones requeridas: ${resObj.toolCalls.map((tc: any) => tc.name).join(', ')}`);
-            this.publishEvent('action:tool-calls-requested', { requestId, toolCalls: resObj.toolCalls });
-
-            // Registrar turno de modelo con las llamadas a herramientas
-            currentMessages.push({
-              role: 'assistant',
-              content: resObj.response || '',
-              toolCalls: resObj.toolCalls
-            });
-
-            // Ejecutar cada herramienta mediante ActionOS
-            for (const tc of resObj.toolCalls) {
-              if (abortController.signal.aborted || emergencyModeManager.isFrozen()) {
-                throw new Error('Operación detenida por el Modo de Emergencia.');
-              }
-              this.publishEvent('action:tool-status', {
-                requestId,
-                toolName: tc.name,
-                phase: 'running'
-              });
-
-              const executionResult = await ActionToolBridge.executeTool(
-                tc.name,
-                tc.arguments,
-                workspacePath,
-                requestId
-              );
-
-              this.publishEvent('action:tool-status', {
-                requestId,
-                toolName: tc.name,
-                phase: 'completed',
-                success: Boolean(executionResult?.success)
-              });
-              executedToolsSummary.push(
-                `${tc.name}${executionResult?.success === false ? ' (con error)' : ''}`
-              );
-              if (executionResult?.success === false) {
-                const prevFail = this.recentToolFailuresBySession.get(sessionId);
-                this.recentToolFailuresBySession.set(sessionId, {
-                  count: (prevFail && Date.now() - prevFail.updatedAtMs <= 10 * 60 * 1000 ? prevFail.count : 0) + 1,
-                  updatedAtMs: Date.now()
-                });
-              } else {
-                this.recentToolFailuresBySession.delete(sessionId);
-              }
-
-              const { attachment, ...serializableResult } = executionResult || {};
-              let functionPayload: unknown = serializableResult;
-
-              if (isUntrustedExternalTool(tc.name)) {
-                turnTaintRegistry.markTainted(requestId, tc.name);
-                functionPayload = {
-                  ...serializableResult,
-                  result: frameExternalUntrustedData(
-                    tc.name,
-                    (serializableResult as any).result ?? serializableResult
-                  )
-                };
-              }
-
-              currentMessages.push({
-                role: 'function',
-                name: tc.name,
-                ...(tc.remoteCallId ? { toolCallId: tc.remoteCallId } : {}),
-                content: JSON.stringify(functionPayload),
-                ...(attachment?.data ? { attachments: [attachment] } : {})
-              });
-            }
-
-            // Siguiente iteración: Gemini recibe los resultados de ActionOS y sintetiza la respuesta final
-          }
-
-          // Garantizar SIEMPRE respuesta final de confirmación si alcanzó el límite tras tool calls
-          // o si el modelo devolvió 0 texto tras ejecutar herramientas
-          if (endedOnToolCalls || (executedToolsSummary.length > 0 && !fullResponseText.trim())) {
-            const lastMsg = currentMessages[currentMessages.length - 1];
-            if (lastMsg && lastMsg.role !== 'assistant') {
-              currentMessages.push({
-                role: 'assistant',
-                content: 'He completado la ejecución de las herramientas solicitadas.'
-              });
-            }
-            currentMessages.push({
-              role: 'user',
-              content:
-                'Ahora informa brevemente en español al usuario exactamente qué archivo modificaste o creaste, qué contiene y si algún paso tuvo error.'
-            });
-            const summaryObj = await provService.generateStream(
-              currentMessages,
-              { model: modelName, temperature: 0.4, signal: abortController.signal },
-              (chunk: string) => {
-                onChunk(chunk);
-                fullResponseText += chunk;
-                this.publishEvent('request:streaming', { requestId, chunk });
-              }
-            );
-            modelName = summaryObj.model;
-          }
-
-          if (!fullResponseText.trim() && executedToolsSummary.length > 0) {
-            const fallbackNotice = `He completado las operaciones solicitadas (${executedToolsSummary.join(', ')}). Revisa el resultado para confirmar que todo esté a tu gusto.`;
-            onChunk(fallbackNotice);
-            fullResponseText = fallbackNotice;
-            this.publishEvent('request:streaming', { requestId, chunk: fallbackNotice });
-          }
-
+          const turnResult = await executeTurnStreamWithTools(
+            provService,
+            modelName || undefined,
+            currentMessages,
+            activeTools,
+            sessionId
+          );
+          modelName = turnResult.modelName;
+          fullResponseText = turnResult.fullText;
           success = true;
         } else {
           // Fallback Inferencia tradicional síncrona
@@ -595,30 +644,77 @@ export class BrainOS {
 
         const latencyMs = Date.now() - start;
         // Registrar éxito en el Health Manager
-        await providerHealthService.updateSuccess(providerName, modelName, latencyMs);
+        await providerHealthService.updateSuccess(providerName, modelName || 'auto', latencyMs);
         this.publishEvent('request:provider-completed', { requestId, success: true });
         break; // Éxito total, salir del bucle
 
       } catch (err: any) {
         lastErrorMsg = err.message || 'Error desconocido';
-        this.logError(requestId, `[Intento ${attempt} Fallido] Error en modelo ${modelName}: ${lastErrorMsg}`);
+        this.logError(requestId, `[Intento ${attempt} Fallido] Error en modelo ${modelName || providerName}: ${lastErrorMsg}`);
 
         if (abortController.signal.aborted || emergencyModeManager.isFrozen()) {
           break;
         }
-        
+
         // Registrar fallo de salud
-        await providerHealthService.updateFailure(providerName, modelName, lastErrorMsg);
-        
+        if (modelName) {
+          await providerHealthService.updateFailure(providerName, modelName, lastErrorMsg);
+        }
+
         // Disparar evento de failover
-        if (attempt < maxRetries) {
-          eventBus.publish('orchestrator:failover-started', { 
-            requestId, 
-            failedModel: modelName, 
-            attempt, 
-            error: lastErrorMsg 
+        if (attempt < maxPrimaryLoop) {
+          eventBus.publish('orchestrator:failover-started', {
+            requestId,
+            failedModel: modelName || providerName,
+            attempt,
+            error: lastErrorMsg
           });
-          // Limpiar cualquier residuo de texto
+          fullResponseText = '';
+        }
+      }
+    }
+
+    // Respaldo automático entre proveedores (ej: Gemini -> Groq -> OpenRouter) si el proveedor principal agotó cuota o falló sin emitir texto
+    if (
+      !success &&
+      !fullResponseText.trim() &&
+      !abortController.signal.aborted &&
+      !emergencyModeManager.isFrozen() &&
+      !GoogleErrorHandler.isAlphaPlanLimitError({ message: lastErrorMsg }) &&
+      lastBaseMessages.length > 0
+    ) {
+      const backupIds = resolveFallbackServiceIdsAfterPrimary(providerName || 'gemini');
+      for (const backupProv of backupIds) {
+        const svcId = `ai:provider:${backupProv}`;
+        if (!serviceRegistry.has(svcId)) continue;
+        const backupService = serviceRegistry.get<any>(svcId);
+        try {
+          eventBus.publish('orchestrator:failover-started', {
+            requestId,
+            failedModel: modelName || providerName,
+            nextProvider: backupProv,
+            error: lastErrorMsg
+          });
+          this.logInfo(
+            requestId,
+            `[Failover Cross-Provider] Proveedor "${providerName}" no disponible (${lastErrorMsg.slice(0, 120)}). Cambiando automáticamente a "${backupProv}"...`
+          );
+          const backupTurn = await executeTurnStreamWithTools(
+            backupService,
+            undefined,
+            lastBaseMessages,
+            lastActiveTools,
+            sessionId
+          );
+          providerName = backupProv;
+          modelName = backupTurn.modelName;
+          fullResponseText = backupTurn.fullText;
+          success = true;
+          this.publishEvent('request:provider-completed', { requestId, success: true, provider: providerName, model: modelName });
+          break;
+        } catch (backupErr: any) {
+          lastErrorMsg = backupErr?.message || lastErrorMsg;
+          this.logError(requestId, `[Failover Cross-Provider] "${backupProv}" también falló: ${lastErrorMsg}`);
           fullResponseText = '';
         }
       }

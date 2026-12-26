@@ -7,24 +7,84 @@ import { GoogleErrorHandler } from '../errors/google-error-handler';
 import { serviceRegistry } from '../../../../genesis-core/service-registry';
 
 const LEGACY_MODEL_FALLBACKS: Record<string, string[]> = {
-  'gemini-2.5-flash': ['gemini-3.5-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite'],
-  'gemini-2.0-flash': ['gemini-3.5-flash-lite', 'gemini-flash-latest'],
-  'gemini-2.5-flash-lite': ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'],
-  'gemini-2.5-pro': ['gemini-pro-latest', 'gemini-3.1-pro-preview', 'gemini-3.5-flash'],
-  'gemini-2.0-flash-exp': ['gemini-3.5-flash', 'gemini-flash-latest']
+  'gemini-2.5-flash': [
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-flash-latest',
+    'gemini-2.5-flash-lite',
+    'gemini-flash-lite-latest',
+    'gemini-2.0-flash'
+  ],
+  'gemini-3.5-flash': [
+    'gemini-3.5-flash-lite',
+    'gemini-3.6-flash',
+    'gemini-3.7-flash',
+    'gemini-3.8-flash',
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-flash-latest',
+    'gemini-flash-lite-latest'
+  ],
+  'gemini-3.5-flash-lite': [
+    'gemini-2.5-flash-lite',
+    'gemini-flash-lite-latest',
+    'gemini-2.5-flash',
+    'gemini-3.5-flash',
+    'gemini-flash-latest',
+    'gemini-2.0-flash'
+  ],
+  'gemini-2.0-flash': [
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash-lite',
+    'gemini-flash-lite-latest',
+    'gemini-3.5-flash',
+    'gemini-flash-latest'
+  ],
+  'gemini-2.5-flash-lite': [
+    'gemini-3.5-flash-lite',
+    'gemini-flash-lite-latest',
+    'gemini-2.5-flash',
+    'gemini-3.5-flash',
+    'gemini-2.0-flash'
+  ],
+  'gemini-2.5-pro': [
+    'gemini-pro-latest',
+    'gemini-3.1-pro-preview',
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash'
+  ],
+  'gemini-2.0-flash-exp': [
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-flash-latest',
+    'gemini-2.5-flash-lite'
+  ]
 };
+
+const DEFAULT_CHAT_ROTATION_CHAIN = [
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.7-flash',
+  'gemini-3.8-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest'
+];
 
 export class GoogleAIProvider implements IAIProvider {
   public id = 'google';
 
   private resolveModelFallbackCandidates(model: string): string[] {
     const clean = String(model || '').trim();
+    if (/tts|image/i.test(clean)) return [];
     const mapped = LEGACY_MODEL_FALLBACKS[clean];
-    if (mapped) return mapped;
-    if (clean !== 'gemini-3.5-flash' && clean !== 'gemini-flash-latest' && !/tts|image/i.test(clean)) {
-      return ['gemini-3.5-flash', 'gemini-flash-latest'];
-    }
-    return [];
+    const pool = mapped ? mapped : DEFAULT_CHAT_ROTATION_CHAIN;
+    return Array.from(new Set(pool.filter((candidate) => candidate && candidate !== clean)));
   }
 
   private resolveInferenceTarget(
@@ -66,20 +126,22 @@ export class GoogleAIProvider implements IAIProvider {
     const configManager = serviceRegistry.has('core:config-manager')
       ? serviceRegistry.get<any>('core:config-manager')
       : null;
-    let activeModel = options?.model || configManager?.get('aiModel') || 'gemini-2.5-flash';
+    let activeModel = options?.model || configManager?.get('aiModel') || process.env.AI_MODEL || 'gemini-2.5-flash';
     const maxRetries = Math.max(0, options?.maxRetries ?? 3);
 
     const mappedBody = GoogleRequestMapper.mapRequest(messages, options);
     const bodyPayload = JSON.stringify(mappedBody);
     const fallbackQueue = this.resolveModelFallbackCandidates(activeModel);
     let fallbackIndex = 0;
+    let modelSwitches = 0;
+    let sameModelRetries = 0;
 
     let target = this.resolveInferenceTarget(activeModel, 'generateContent');
     this.logInfo(`Iniciando inferencia. Modelo: "${activeModel}". Destino: ${target.targetLabel}`);
 
     let lastErr: any = null;
 
-    for (let attempt = 0; attempt <= maxRetries + fallbackQueue.length; attempt++) {
+    for (let attempt = 0; attempt <= maxRetries + fallbackQueue.length + 1; attempt++) {
       if (options?.signal?.aborted) {
         throw GoogleErrorHandler.handleError({ message: 'AbortError: solicitud cancelada' });
       }
@@ -96,7 +158,7 @@ export class GoogleAIProvider implements IAIProvider {
           const errText = await response.text();
           let errJson: any = {};
           try { errJson = JSON.parse(errText); } catch (e) {}
-          throw { status: response.status, message: errJson?.error?.message || errText };
+          throw { status: response.status, message: errJson?.error?.message || errJson?.error || errText };
         }
 
         const responseBody = await response.json();
@@ -109,19 +171,31 @@ export class GoogleAIProvider implements IAIProvider {
         return mappedResponse;
       } catch (err: any) {
         lastErr = err;
-        if (err?.status === 404 && fallbackIndex < fallbackQueue.length && !options?.signal?.aborted) {
+        if (
+          GoogleErrorHandler.isModelSwitchableError(err) &&
+          fallbackIndex < fallbackQueue.length &&
+          !options?.signal?.aborted
+        ) {
           const nextModel = fallbackQueue[fallbackIndex++];
-          this.logError(`Modelo "${activeModel}" devolvió 404 (${err?.message || 'no disponible'}). Probando automáticamente "${nextModel}"...`);
+          modelSwitches++;
+          this.logError(
+            `Modelo "${activeModel}" devolvió ${err?.status || 'cuota/error'} (${String(err?.message || '').slice(0, 120)}). Rotando automáticamente a "${nextModel}" (${modelSwitches}/${fallbackQueue.length})...`
+          );
           activeModel = nextModel;
           target = this.resolveInferenceTarget(activeModel, 'generateContent');
           continue;
         }
-        const canRetry = attempt < maxRetries && GoogleErrorHandler.isTransientError(err) && !options?.signal?.aborted;
+        const canRetry =
+          sameModelRetries < maxRetries &&
+          GoogleErrorHandler.isTransientError(err) &&
+          !GoogleErrorHandler.isAlphaPlanLimitError(err) &&
+          !options?.signal?.aborted;
         if (!canRetry) {
           break;
         }
-        const backoffMs = Math.round(700 * Math.pow(2, attempt) + Math.random() * 250);
-        this.logError(`Error temporal (${err?.status || err?.message}) en ${activeModel}. Reintento ${attempt + 1}/${maxRetries} en ${backoffMs}ms...`);
+        sameModelRetries++;
+        const backoffMs = Math.round(700 * Math.pow(2, sameModelRetries - 1) + Math.random() * 250);
+        this.logError(`Error temporal (${err?.status || err?.message}) en ${activeModel}. Reintento ${sameModelRetries}/${maxRetries} en ${backoffMs}ms...`);
         await new Promise((resolve) => setTimeout(resolve, backoffMs));
       }
     }
@@ -140,7 +214,7 @@ export class GoogleAIProvider implements IAIProvider {
     const configManager = serviceRegistry.has('core:config-manager')
       ? serviceRegistry.get<any>('core:config-manager')
       : null;
-    let model = options?.model || configManager?.get('aiModel') || 'gemini-2.5-flash';
+    let model = options?.model || configManager?.get('aiModel') || process.env.AI_MODEL || 'gemini-2.5-flash';
     let target = this.resolveInferenceTarget(model, 'streamGenerateContent');
     const mappedBody = GoogleRequestMapper.mapRequest(messages, options);
     const bodyPayload = JSON.stringify(mappedBody);
@@ -161,8 +235,9 @@ export class GoogleAIProvider implements IAIProvider {
 
       let response: Response | null = null;
       let streamConnectErr: any = null;
+      let sameModelRetries = 0;
 
-      for (let attempt = 0; attempt <= maxStreamRetries + fallbackQueue.length; attempt++) {
+      for (let attempt = 0; attempt <= maxStreamRetries + fallbackQueue.length + 1; attempt++) {
         if (options?.signal?.aborted) {
           throw GoogleErrorHandler.handleError({ message: 'AbortError: solicitud cancelada' });
         }
@@ -178,30 +253,38 @@ export class GoogleAIProvider implements IAIProvider {
             const errText = await candidateRes.text();
             let errJson: any = {};
             try { errJson = JSON.parse(errText); } catch (e) {}
-            throw { status: candidateRes.status, message: errJson?.error?.message || errText };
+            throw { status: candidateRes.status, message: errJson?.error?.message || errJson?.error || errText };
           }
 
           response = candidateRes;
           break;
         } catch (attemptErr: any) {
           streamConnectErr = attemptErr;
-          if (attemptErr?.status === 404 && fallbackIndex < fallbackQueue.length && !options?.signal?.aborted) {
+          if (
+            GoogleErrorHandler.isModelSwitchableError(attemptErr) &&
+            fallbackIndex < fallbackQueue.length &&
+            !options?.signal?.aborted
+          ) {
             const nextModel = fallbackQueue[fallbackIndex++];
-            this.logError(`Stream "${model}" devolvió 404. Probando automáticamente "${nextModel}"...`);
+            this.logError(
+              `Stream "${model}" devolvió ${attemptErr?.status || 'cuota/error'}. Rotando automáticamente a "${nextModel}"...`
+            );
             model = nextModel;
             target = this.resolveInferenceTarget(model, 'streamGenerateContent');
             continue;
           }
           const canRetry =
-            attempt < maxStreamRetries &&
+            sameModelRetries < maxStreamRetries &&
             GoogleErrorHandler.isTransientError(attemptErr) &&
+            !GoogleErrorHandler.isAlphaPlanLimitError(attemptErr) &&
             !options?.signal?.aborted;
           if (!canRetry) {
             throw attemptErr;
           }
-          const backoffMs = Math.round(600 * Math.pow(2, attempt) + Math.random() * 200);
+          sameModelRetries++;
+          const backoffMs = Math.round(600 * Math.pow(2, sameModelRetries - 1) + Math.random() * 200);
           this.logError(
-            `Error temporal en stream (${attemptErr?.status || attemptErr?.message}) con ${model}. Reintento ${attempt + 1}/${maxStreamRetries} en ${backoffMs}ms...`
+            `Error temporal en stream (${attemptErr?.status || attemptErr?.message}) con ${model}. Reintento ${sameModelRetries}/${maxStreamRetries} en ${backoffMs}ms...`
           );
           await new Promise((resolve) => setTimeout(resolve, backoffMs));
         }

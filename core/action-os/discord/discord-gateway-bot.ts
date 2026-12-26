@@ -1,4 +1,5 @@
 import { IToolDeclaration } from '../../ai-provider-os/types';
+import { executeResilientChatResponse } from '../../ai-provider-os';
 import { serviceRegistry } from '../../genesis-core/service-registry';
 import { DiscordExecutor, DiscordFetchProvider } from '../executors/discord-executor';
 import {
@@ -3154,13 +3155,22 @@ export class DiscordGatewayBotService {
 
     const tools = params.isAuthorizedAdmin ? DISCORD_SCOPED_CHAT_TOOLS : [];
     let finalReply = '';
+    let activeModelForTurn: string | undefined = model;
+    let lockedProviderForTurn: string | undefined;
 
     for (let iter = 0; iter < 6; iter++) {
-      const res = await provService.generateChatResponse(messages, {
-        model,
+      const res = await executeResilientChatResponse(messages as any, {
+        model: activeModelForTurn,
+        preferredProvider: lockedProviderForTurn,
         temperature: 0.65,
         tools
       });
+      if (res?.provider) {
+        lockedProviderForTurn = res.provider;
+      }
+      if (res?.model) {
+        activeModelForTurn = res.model;
+      }
       finalReply = String(res?.response || '').trim();
       const toolCalls = Array.isArray(res?.toolCalls) ? res.toolCalls : [];
       if (toolCalls.length === 0) {

@@ -1,6 +1,35 @@
 import { serviceRegistry } from '../../../../genesis-core/service-registry';
 
 export class GoogleErrorHandler {
+  public static isAlphaPlanLimitError(err: any): boolean {
+    const msg = String(err?.message || '').toLowerCase();
+    return (
+      msg.includes('para este token') ||
+      msg.includes('límite semanal de imágenes') ||
+      msg.includes('limite semanal de imagenes')
+    );
+  }
+
+  public static isModelSwitchableError(err: any): boolean {
+    if (this.isAlphaPlanLimitError(err)) {
+      return false;
+    }
+    const status = Number(err?.status || 0);
+    if (status === 404 || status === 429 || status === 503) {
+      return true;
+    }
+    const msg = String(err?.message || '').toLowerCase();
+    return (
+      msg.includes('resource_exhausted') ||
+      msg.includes('exceeded your current quota') ||
+      msg.includes('quota') ||
+      msg.includes('rate_limit') ||
+      msg.includes('not found') ||
+      msg.includes('no longer available') ||
+      msg.includes('no permitido')
+    );
+  }
+
   public static isTransientError(err: any): boolean {
     const status = Number(err?.status || 0);
     const msg = String(err?.message || '').toLowerCase();

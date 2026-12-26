@@ -569,7 +569,8 @@ async function runDefaultAiTranslation(input: {
         `Responde ÚNICAMENTE JSON válido: {"sameLanguage":false,"detectedLang":"es|en|other","targetLang":"${input.targetLang}","translation":"..."}`;
 
   try {
-    const res = await provService.generateChatResponse(
+    const { executeResilientChatResponse } = require('../../ai-provider-os');
+    const res = await executeResilientChatResponse(
       [
         { role: 'system', content: instruction },
         { role: 'user', content: input.text.slice(0, 1500) }

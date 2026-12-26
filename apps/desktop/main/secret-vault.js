@@ -10,6 +10,8 @@ try {
 
 const SECRET_CONFIG_KEYS = Object.freeze([
   'apiKey',
+  'groqApiKey',
+  'openRouterApiKey',
   'cloudGatewayToken',
   'cloudAdminSecret',
   'notionToken',

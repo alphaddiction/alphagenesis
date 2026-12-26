@@ -196,6 +196,105 @@ async function runTests() {
       fallbackSrv.close();
     }
 
+    // Fallback automático cuando gemini-3.5-flash alcanza cuota 429 -> cambia a gemini-3.5-flash-lite
+    const seen429Paths: string[] = [];
+    const srv429 = http.createServer((req, res) => {
+      seen429Paths.push(req.url || '');
+      if ((req.url || '').includes('gemini-3.5-flash:')) {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 429, message: 'RESOURCE_EXHAUSTED quota' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Fallback 3.5-lite tras 429 OK' }] } }] }));
+    });
+    await new Promise<void>((resolve) => srv429.listen(0, '127.0.0.1', resolve));
+    try {
+      const a429 = srv429.address() as any;
+      await configManager.set('cloudGatewayUrl', `http://127.0.0.1:${a429.port}`);
+      const fb429 = await provider.generateChatResponse(
+        [{ role: 'user', content: 'test fallback 429' }],
+        { model: 'gemini-3.5-flash', maxRetries: 1 }
+      );
+      assert.strictEqual(fb429.response, 'Fallback 3.5-lite tras 429 OK');
+      assert.strictEqual(fb429.model, 'gemini-3.5-flash-lite');
+      assert.ok(seen429Paths.some((p) => p.includes('/v1/gemini/gemini-3.5-flash:generateContent')));
+      assert.ok(seen429Paths.some((p) => p.includes('/v1/gemini/gemini-3.5-flash-lite:generateContent')));
+    } finally {
+      srv429.close();
+    }
+
+    // Gateway mismo: ante 429 de Gemini rota por modelos y luego cae a Groq devolviendo formato Gemini (JSON + SSE)
+    const origFetch = globalThis.fetch;
+    const seenGatewayUpstreamCalls: string[] = [];
+    (globalThis as any).fetch = async (urlInput: RequestInfo | URL, init?: RequestInit) => {
+      const targetUrl = typeof urlInput === 'string' ? urlInput : urlInput.toString();
+      seenGatewayUpstreamCalls.push(targetUrl);
+      if (targetUrl.startsWith('https://generativelanguage.googleapis.com/')) {
+        return new Response(JSON.stringify({ error: { code: 429, message: 'Quota exhausted' } }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (targetUrl === 'https://api.groq.com/openai/v1/chat/completions') {
+        const bodyObj = JSON.parse(String(init?.body || '{}'));
+        if (bodyObj.stream) {
+          const sseText =
+            'data: {"choices":[{"delta":{"content":"Hola desde Groq "}}]}\n\n' +
+            'data: {"choices":[{"delta":{"content":"en streaming SSE"}}]}\n\n' +
+            'data: [DONE]\n\n';
+          return new Response(sseText, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' }
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: 'Groq Gateway JSON OK' } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected fetch URL in Gateway test: ${targetUrl}`);
+    };
+    try {
+      const gwEnv: GatewayEnv = {
+        ...testEnv,
+        GROQ_API_KEY: 'gsk_test_mock_gateway_only',
+        DAILY_LIMIT_PER_TOKEN: '10'
+      };
+      const gwJsonRes = await handleGatewayRequest(
+        new Request('https://gw.test/v1/gemini/gemini-3.5-flash:generateContent', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ALPHA-TEST-1', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Hola' }] }] })
+        }),
+        gwEnv
+      );
+      assert.strictEqual(gwJsonRes.status, 200);
+      assert.strictEqual(gwJsonRes.headers.get('X-Alpha-Served-Provider'), 'groq');
+      const gwJsonBody: any = await gwJsonRes.json();
+      assert.strictEqual(gwJsonBody.candidates?.[0]?.content?.parts?.[0]?.text, 'Groq Gateway JSON OK');
+      assert.ok(seenGatewayUpstreamCalls.some((u) => u.includes('gemini-3.5-flash-lite:generateContent')));
+
+      const gwSseRes = await handleGatewayRequest(
+        new Request('https://gw.test/v1/gemini/gemini-3.5-flash:streamGenerateContent?alt=sse', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ALPHA-TEST-1', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Hola stream' }] }] })
+        }),
+        gwEnv
+      );
+      assert.strictEqual(gwSseRes.status, 200);
+      assert.strictEqual(gwSseRes.headers.get('X-Alpha-Served-Provider'), 'groq');
+      const gwSseText = await gwSseRes.text();
+      assert.ok(gwSseText.includes('Hola desde Groq '));
+      assert.ok(gwSseText.includes('en streaming SSE'));
+    } finally {
+      (globalThis as any).fetch = origFetch;
+    }
+
     console.log('ALL CLOUD GATEWAY ROUTING TESTS PASSED');
   } finally {
     await configManager.set('aiProvider', 'gemini');

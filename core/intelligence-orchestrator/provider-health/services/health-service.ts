@@ -56,6 +56,50 @@ export class ProviderHealthService implements IProviderHealthService {
         successRate: 100,
         failureCount: 0,
         metadata: {}
+      },
+      {
+        provider: 'gemini',
+        model: 'gemini-3.5-flash',
+        status: ModelHealthStatus.AVAILABLE,
+        enabled: true,
+        priority: 5,
+        averageLatency: 380,
+        successRate: 100,
+        failureCount: 0,
+        metadata: {}
+      },
+      {
+        provider: 'gemini',
+        model: 'gemini-3.5-flash-lite',
+        status: ModelHealthStatus.AVAILABLE,
+        enabled: true,
+        priority: 6,
+        averageLatency: 280,
+        successRate: 100,
+        failureCount: 0,
+        metadata: {}
+      },
+      {
+        provider: 'gemini',
+        model: 'gemini-flash-latest',
+        status: ModelHealthStatus.AVAILABLE,
+        enabled: true,
+        priority: 7,
+        averageLatency: 400,
+        successRate: 100,
+        failureCount: 0,
+        metadata: {}
+      },
+      {
+        provider: 'gemini',
+        model: 'gemini-flash-lite-latest',
+        status: ModelHealthStatus.AVAILABLE,
+        enabled: true,
+        priority: 8,
+        averageLatency: 300,
+        successRate: 100,
+        failureCount: 0,
+        metadata: {}
       }
     ];
   }

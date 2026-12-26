@@ -44,6 +44,10 @@ class ConfigManager {
       language: 'es',
       aiProvider: 'alpha-cloud',
       apiKey: '',
+      groqApiKey: '',
+      openRouterApiKey: '',
+      groqModel: 'openai/gpt-oss-120b',
+      openRouterModel: 'meta-llama/llama-3.3-70b-instruct:free',
       cloudGatewayUrl: 'https://alpha-cloud-gateway.alphagenesis.workers.dev',
       cloudGatewayToken: '',
       cloudAdminSecret: '',
@@ -221,6 +225,25 @@ class ConfigManager {
    */
   async initializeAsync() {
     try {
+      // Cargar variables de .env.local si faltan en process.env (desarrollo local / Discord / failover)
+      try {
+        const localEnvPath = path.resolve(__dirname, '../../../.env.local');
+        if (fs.existsSync(localEnvPath)) {
+          const lines = fs.readFileSync(localEnvPath, 'utf8').split(/\r?\n/);
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line || line.startsWith('#')) continue;
+            const eqIdx = line.indexOf('=');
+            if (eqIdx <= 0) continue;
+            const k = line.slice(0, eqIdx).trim();
+            const v = line.slice(eqIdx + 1).trim().replace(/^['"]|['"]$/g, '');
+            if (k && v && !process.env[k]) {
+              process.env[k] = v;
+            }
+          }
+        }
+      } catch {}
+
       const userDataPath = app.getPath('userData');
       this.configPath = path.join(userDataPath, 'config.json');
 

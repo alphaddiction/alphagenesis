@@ -726,6 +726,16 @@ function sanitizeConfigForRenderer(cfg) {
   safe.apiKeyPreview = safe.apiKeyConfigured ? maskSecretPreview(safe.apiKey) : '';
   delete safe.apiKey;
 
+  safe.groqApiKeyConfigured = Boolean(safe.groqApiKey && String(safe.groqApiKey).trim());
+  safe.groqApiKeyPreview = safe.groqApiKeyConfigured ? maskSecretPreview(safe.groqApiKey) : '';
+  delete safe.groqApiKey;
+
+  safe.openRouterApiKeyConfigured = Boolean(safe.openRouterApiKey && String(safe.openRouterApiKey).trim());
+  safe.openRouterApiKeyPreview = safe.openRouterApiKeyConfigured
+    ? maskSecretPreview(safe.openRouterApiKey)
+    : '';
+  delete safe.openRouterApiKey;
+
   safe.cloudGatewayTokenConfigured = Boolean(
     safe.cloudGatewayToken && String(safe.cloudGatewayToken).trim()
   );
@@ -816,6 +826,10 @@ ipcMain.handle('save-config', async (event, newConfig) => {
   delete cleanPatch.homeWorkspaceAuthorized;
   delete cleanPatch.apiKeyConfigured;
   delete cleanPatch.apiKeyPreview;
+  delete cleanPatch.groqApiKeyConfigured;
+  delete cleanPatch.groqApiKeyPreview;
+  delete cleanPatch.openRouterApiKeyConfigured;
+  delete cleanPatch.openRouterApiKeyPreview;
   delete cleanPatch.cloudGatewayTokenConfigured;
   delete cleanPatch.cloudGatewayTokenPreview;
   delete cleanPatch.cloudAdminConfigured;
@@ -891,6 +905,8 @@ ipcMain.handle('save-config', async (event, newConfig) => {
 
   const protectedSecretKeys = [
     'apiKey',
+    'groqApiKey',
+    'openRouterApiKey',
     'cloudGatewayToken',
     'cloudAdminSecret',
     'notionToken',
