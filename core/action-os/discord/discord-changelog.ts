@@ -17,6 +17,16 @@ export interface IDiscordReleaseChangelogEntry {
  */
 export const DISCORD_RELEASE_NOTES: IDiscordReleaseChangelogEntry[] = [
   {
+    version: '0.1.19',
+    date: '2026-12-26',
+    title: 'Panel Interactivo de Tribus con Botones y Registro Directo',
+    highlights: [
+      '🛡️ **Panel con Botón `Registrar Tribu` (`/tribu accion:enviar_panel` y @Alpha):** Formulario rápido con nombre, jugadores y color por nombre (`verde`, `rojo`, `azul`...) o `#HEX`, asignando el rol estético abajo en la jerarquía al instante.',
+      '👥 **Botones `Añadir / Dar Rol a Tribu` y `Ver Tribus`:** Gestión directa desde el propio canal sin depender del chat.',
+      '✅ **Creación con 1 solo jugador y búsqueda ampliada:** Corregido el falso bloqueo de límite al crear tribus con un único miembro y ampliado el respaldo de búsqueda de usuarios hasta 500 miembros.'
+    ]
+  },
+  {
     version: '0.1.18',
     date: '2026-12-26',
     title: 'Encuestas Programadas con Roles Temporales, Tribus, Tablón y Cuenta Atrás',

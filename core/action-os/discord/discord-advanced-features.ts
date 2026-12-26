@@ -3,6 +3,7 @@ import { DiscordBannerEngine, DiscordBannerTheme } from './discord-banner-engine
 import {
   discordGuildStore,
   IDiscordBoardPost,
+  IDiscordGuildConfig,
   IDiscordLiveCountdown,
   IDiscordPollTempRoleGrant,
   IDiscordScheduledPoll,
@@ -1094,6 +1095,249 @@ async function placeRoleAtBottomOfChain(params: {
   return targetPosition;
 }
 
+const TRIBE_NAMED_COLORS: Record<string, number> = {
+  verde: 0x10b981,
+  green: 0x10b981,
+  esmeralda: 0x10b981,
+  azul: 0x3b82f6,
+  blue: 0x3b82f6,
+  cyan: 0x06b6d4,
+  cian: 0x06b6d4,
+  celeste: 0x0ea5e9,
+  rojo: 0xef4444,
+  red: 0xef4444,
+  morado: 0x8b5cf6,
+  violeta: 0x8b5cf6,
+  purple: 0x8b5cf6,
+  dorado: 0xf59e0b,
+  amarillo: 0xeab308,
+  gold: 0xf59e0b,
+  naranja: 0xf97316,
+  orange: 0xf97316,
+  rosa: 0xec4899,
+  pink: 0xec4899,
+  blanco: 0xf8fafc,
+  white: 0xf8fafc,
+  negro: 0x1e293b,
+  black: 0x1e293b
+};
+
+function parseTribeColor(rawColor?: string): number {
+  const clean = String(rawColor || '').trim().toLowerCase();
+  if (!clean) return 0x10b981;
+  if (clean in TRIBE_NAMED_COLORS) return TRIBE_NAMED_COLORS[clean];
+  if (/^#?[0-9a-f]{6}$/i.test(clean)) {
+    return parseInt(clean.replace('#', ''), 16);
+  }
+  return 0x10b981;
+}
+
+export function buildTribeRegistrationPanelPayload(cfg: IDiscordGuildConfig): {
+  embeds: unknown[];
+  components: unknown[];
+} {
+  const maxMembers = Math.max(1, Number(cfg.tribes?.maxMembers || 3));
+  const totalTribes = (cfg.tribes?.entries || []).length;
+  const usesChannels = Boolean(cfg.tribes?.allowTextChannel || cfg.tribes?.allowVoiceChannel);
+
+  return {
+    embeds: [
+      {
+        title: `🛡️ Registro de Tribus · ${cfg.guildName || 'Servidor'}`,
+        description:
+          'Pulsa **Registrar Tribu** para crear el **rol estético oficial** de tu tribu y recibirlo al instante.\n' +
+          `• Puedes registrarte solo (**1 jugador**) o indicar una lista de compañeros (**hasta ${maxMembers}** miembros).\n` +
+          '• Los administradores también pueden asignar o añadir jugadores a cualquier tribu desde los botones.',
+        color: 0x10b981,
+        fields: [
+          { name: '👥 Límite por tribu', value: `Hasta **${maxMembers}** miembros`, inline: true },
+          {
+            name: '🎨 Rol generado',
+            value: usesChannels ? 'Rol de tribu + canales privados' : 'Rol estético abajo en la jerarquía',
+            inline: true
+          },
+          { name: '📋 Tribus registradas', value: `**${totalTribes}** tribus`, inline: true }
+        ],
+        footer: { text: 'Alpha Tribus · Pulsa un botón para empezar' }
+      }
+    ],
+    components: [
+      {
+        type: 1,
+        components: [
+          {
+            type: 2,
+            style: 3,
+            label: '🛡️ Registrar Tribu',
+            custom_id: 'alpha_tribe_open_register'
+          },
+          {
+            type: 2,
+            style: 1,
+            label: '👥 Añadir / Dar Rol a Tribu',
+            custom_id: 'alpha_tribe_open_assign'
+          },
+          {
+            type: 2,
+            style: 2,
+            label: '📋 Ver Tribus',
+            custom_id: 'alpha_tribe_list_public'
+          }
+        ]
+      }
+    ]
+  };
+}
+
+export async function refreshGuildTribePanel(
+  token: string,
+  guildId: string,
+  fetchOverride?: DiscordFetchProvider
+): Promise<void> {
+  const cfg = discordGuildStore.getGuildConfig(guildId);
+  const chId = cfg.tribes?.panelChannelId;
+  const msgId = cfg.tribes?.panelMessageId;
+  if (!chId || !msgId) return;
+  try {
+    await DiscordExecutor.apiRequest(
+      token,
+      `/channels/${chId}/messages/${msgId}`,
+      { method: 'PATCH', body: buildTribeRegistrationPanelPayload(cfg) },
+      fetchOverride
+    );
+  } catch {}
+}
+
+export async function sendGuildTribePanel(params: {
+  token: string;
+  guildId: string;
+  channelId: string;
+  fetchOverride?: DiscordFetchProvider;
+}): Promise<{ channelId: string; messageId?: string }> {
+  const cfg = discordGuildStore.getGuildConfig(params.guildId);
+  const posted = (await DiscordExecutor.apiRequest(
+    params.token,
+    `/channels/${params.channelId}/messages`,
+    { method: 'POST', body: buildTribeRegistrationPanelPayload(cfg) },
+    params.fetchOverride
+  )) as { id?: string };
+
+  discordGuildStore.updateGuildConfig(params.guildId, {
+    tribes: {
+      ...cfg.tribes,
+      enabled: true,
+      panelChannelId: params.channelId,
+      ...(posted?.id ? { panelMessageId: posted.id } : {})
+    }
+  });
+
+  return { channelId: params.channelId, ...(posted?.id ? { messageId: posted.id } : {}) };
+}
+
+export function buildTribeRegisterModalPayload(): Record<string, unknown> {
+  return {
+    custom_id: 'alpha_tribe_modal_register',
+    title: 'Registrar Tribu / Rol Estético',
+    components: [
+      {
+        type: 1,
+        components: [
+          {
+            type: 4,
+            custom_id: 'tribe_name',
+            label: 'Nombre de la tribu',
+            style: 1,
+            placeholder: 'Ej: Los Raptores',
+            min_length: 2,
+            max_length: 48,
+            required: true
+          }
+        ]
+      },
+      {
+        type: 1,
+        components: [
+          {
+            type: 4,
+            custom_id: 'tribe_members',
+            label: 'Jugador(es) (opcional: nombres o IDs)',
+            style: 1,
+            placeholder: 'Ej: Carlos, Maria (vacío = solo tú)',
+            max_length: 300,
+            required: false
+          }
+        ]
+      },
+      {
+        type: 1,
+        components: [
+          {
+            type: 4,
+            custom_id: 'tribe_color',
+            label: 'Color del rol (opcional: verde, azul, #HEX)',
+            style: 1,
+            placeholder: 'Ej: verde, rojo, dorado o #10b981',
+            max_length: 20,
+            required: false
+          }
+        ]
+      }
+    ]
+  };
+}
+
+export function buildTribeAssignModalPayload(): Record<string, unknown> {
+  return {
+    custom_id: 'alpha_tribe_modal_assign',
+    title: 'Dar Rol de Tribu a Jugadores',
+    components: [
+      {
+        type: 1,
+        components: [
+          {
+            type: 4,
+            custom_id: 'tribe_name',
+            label: 'Nombre de la tribu',
+            style: 1,
+            placeholder: 'Ej: Los Raptores (si no existe y eres admin, se crea)',
+            min_length: 2,
+            max_length: 48,
+            required: true
+          }
+        ]
+      },
+      {
+        type: 1,
+        components: [
+          {
+            type: 4,
+            custom_id: 'tribe_members',
+            label: 'Jugadores a asignar (nombres, @menciones o IDs)',
+            style: 2,
+            placeholder: 'Ej: Carlos, Maria, 300000000000000022',
+            max_length: 400,
+            required: true
+          }
+        ]
+      },
+      {
+        type: 1,
+        components: [
+          {
+            type: 4,
+            custom_id: 'tribe_color',
+            label: 'Color si se crea nueva (opcional)',
+            style: 1,
+            placeholder: 'Ej: morado o #8b5cf6',
+            max_length: 20,
+            required: false
+          }
+        ]
+      }
+    ]
+  };
+}
+
 async function createCosmeticTribeRole(params: {
   token: string;
   guildId: string;
@@ -1105,10 +1349,7 @@ async function createCosmeticTribeRole(params: {
   actorDesc: string;
   fetchOverride?: DiscordFetchProvider;
 }): Promise<{ roleId: string | undefined; rolePosition: number }> {
-  const colorNum =
-    params.colorHex && /^#?[0-9a-f]{6}$/i.test(params.colorHex.trim())
-      ? parseInt(params.colorHex.replace('#', ''), 16)
-      : 0x10b981;
+  const colorNum = parseTribeColor(params.colorHex);
 
   const roleRes = (await DiscordExecutor.apiRequest(
     params.token,
@@ -1402,6 +1643,7 @@ export async function createGuildTribe(params: {
       entries: [...existing, tribe]
     }
   });
+  await refreshGuildTribePanel(params.token, params.guildId, params.fetchOverride);
 
   return {
     ...tribe,
@@ -1639,19 +1881,29 @@ export async function inviteMemberToTribe(params: {
   channelId: string;
   inviterUserId: string;
   targetUserId: string;
+  tribeId?: string;
+  tribeName?: string;
   isAuthorizedAdmin: boolean;
   fetchOverride?: DiscordFetchProvider;
 }): Promise<{ tribe: IDiscordTribeRecord }> {
   const cfg = discordGuildStore.getGuildConfig(params.guildId);
   const tribes = cfg.tribes?.entries || [];
-  const tribe = tribes.find(
-    (t) => t.leaderId === params.inviterUserId || (params.isAuthorizedAdmin && t.memberIds.includes(params.inviterUserId))
-  );
+  const cleanName = String(params.tribeName || '').trim();
+  const tribe = params.tribeId
+    ? tribes.find((t) => t.id === params.tribeId)
+    : cleanName
+      ? tribes.find(
+          (t) =>
+            t.name.toLowerCase() === cleanName.toLowerCase() || t.slug === slugifyName(cleanName)
+        )
+      : tribes.find(
+          (t) => t.leaderId === params.inviterUserId || (params.isAuthorizedAdmin && t.memberIds.includes(params.inviterUserId))
+        );
   if (!tribe) {
-    throw new Error('Debes ser líder de una tribu registrada para invitar jugadores (`/tribu crear`).');
+    throw new Error('Debes indicar una tribu existente o ser líder de una tribu registrada (`/tribu crear`).');
   }
   const maxM = Math.max(1, Number(cfg.tribes?.maxMembers || 3));
-  if (tribe.memberIds.length >= maxM) {
+  if (!params.isAuthorizedAdmin && tribe.memberIds.length >= maxM) {
     throw new Error(`Tu tribu **${tribe.name}** ya alcanzó el límite máximo de **${maxM}** miembros.`);
   }
   if (tribe.memberIds.includes(params.targetUserId)) {

@@ -1,7 +1,7 @@
 # ALPHA GENESIS LAB — COSAS QUE HACER (ROADMAP Y PENDIENTES)
 
 > **Estado del E-commerce:** PAUSADO por decisión del fundador (su backlog específico permanece preservado en [PENDIENTES.md](./PENDIENTES.md)).  
-> **Última actualización:** 2026-12-25 (`v0.1.16`)
+> **Última actualización:** 2026-12-26 (`v0.1.18`)
 
 ---
 
@@ -43,6 +43,7 @@
 - [x] Botón de cierre limpio (`Salir`) y liberación automática de procesos/puerto `3001`.
 - [x] Empaquetado instalable Windows (`electron-builder` NSIS en `electron-builder.json`) y canal de actualizaciones remotas con `electron-updater` (`apps/desktop/main/app-auto-updater.js`, `latest.yml` con hash `SHA-512`).
 - [ ] Firma comercial de código Windows (Authenticode) para evitar aviso de SmartScreen en el instalador.
+- [ ] **Holo-HUD también al actualizar (`--updated` / delta):** ajustar [AlphaHoloInstaller.cs](build/installer/AlphaHoloInstaller.cs) para que `--updated` (sin `/S`) lance el Holo-HUD en modo actualización automática en lugar de la caja blanca de NSIS, más HUD visual opcional durante parches delta ([delta-updater.js](apps/desktop/main/delta-updater.js)).
 
 ---
 

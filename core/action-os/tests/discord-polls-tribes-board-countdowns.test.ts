@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { discordGuildStore } from '../discord/discord-guild-store';
-import { buildSlashCommandDefinitions } from '../discord/discord-gateway-bot';
+import {
+  buildSlashCommandDefinitions,
+  DiscordGatewayBotService,
+  DiscordGatewaySocketLike
+} from '../discord/discord-gateway-bot';
 import {
   assignMembersToTribe,
   closeOrCancelPollNow,
@@ -19,6 +23,7 @@ import {
   parseFlexibleScheduleDate,
   publishStructuredBoardPost,
   removeMembersFromTribe,
+  sendGuildTribePanel,
   tickGuildCountdowns,
   tickGuildPolls
 } from '../discord/discord-advanced-features';
@@ -572,8 +577,141 @@ async function runTests(): Promise<void> {
     );
 
     // -----------------------------------------------------------------------
-    // 6. Integración en Bot Gateway (Slash commands registrados)
+    // 6. Integración en Bot Gateway (Slash commands + Panel Botón/Modal de Tribus)
     // -----------------------------------------------------------------------
+    discordGuildStore.updateGuildConfig(guildId, {
+      tribes: { enabled: true, maxMembers: 3, allowTextChannel: false, allowVoiceChannel: false, entries: [] }
+    });
+
+    // Crear tribu con 1 solo jugador y color nombrado ("rojo") sin falsos bloqueos de límite
+    const singleMemberTribe = await createGuildTribe({
+      token,
+      guildId,
+      botId,
+      founderUserId: adminId,
+      name: 'Lobos Solitarios',
+      colorHex: 'rojo',
+      memberList: 'carlos_ark',
+      isAuthorizedAdmin: true,
+      fetchOverride: mockFetch
+    });
+    const singleRoleCall = apiCalls
+      .slice(-10)
+      .find((c) => c.method === 'POST' && /\/guilds\/[^/]+\/roles$/.test(c.url));
+    assert.strictEqual(singleRoleCall?.body?.color, 0xef4444);
+    assert.deepStrictEqual(singleMemberTribe.memberIds, [carlosId]);
+
+    const gateway = new DiscordGatewayBotService();
+    gateway.setFetchForTests(mockFetch);
+    gateway.setWebSocketFactoryForTests(() => {
+      const sock: DiscordGatewaySocketLike = {
+        readyState: 1,
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+        send: () => {},
+        close: () => {}
+      };
+      return sock;
+    });
+
+    await gateway.start(`Bot ${token}`);
+    await gateway.handleRawMessage(JSON.stringify({ op: 10, d: { heartbeat_interval: 45000 } }));
+    await gateway.handleRawMessage(
+      JSON.stringify({ op: 0, s: 1, t: 'READY', d: { session_id: 's_adv', user: { id: botId, username: 'Alpha' } } })
+    );
+    await gateway.handleRawMessage(
+      JSON.stringify({
+        op: 0,
+        s: 2,
+        t: 'GUILD_CREATE',
+        d: { id: guildId, name: 'Lost Company', owner_id: adminId, member_count: 50 }
+      })
+    );
+
+    // Enviar Panel de Tribus con /tribu accion:enviar_panel
+    const beforePanelCalls = apiCalls.length;
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '930000000000000001',
+      token: 'tok_tribe_panel',
+      type: 2,
+      guild_id: guildId,
+      channel_id: chId,
+      member: { user: { id: adminId, username: 'Owner' }, roles: [], permissions: '0' },
+      data: { name: 'tribu', options: [{ name: 'accion', value: 'enviar_panel' }] }
+    });
+    const postedPanelCall = apiCalls
+      .slice(beforePanelCalls)
+      .find((c) => c.method === 'POST' && c.url.endsWith(`/channels/${chId}/messages`));
+    assert.ok(postedPanelCall);
+    assert.ok(JSON.stringify(postedPanelCall!.body).includes('alpha_tribe_open_register'));
+
+    // Botón Registrar Tribu abre Modal (type: 9)
+    const beforeBtnCalls = apiCalls.length;
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '930000000000000002',
+      token: 'tok_tribe_btn',
+      type: 3,
+      guild_id: guildId,
+      channel_id: chId,
+      member: { user: { id: player1, username: 'Jugador1' }, roles: [], permissions: '0' },
+      data: { custom_id: 'alpha_tribe_open_register' }
+    });
+    const modalOpenCall = apiCalls
+      .slice(beforeBtnCalls)
+      .find((c) => c.url.includes('/interactions/930000000000000002/'));
+    assert.strictEqual(modalOpenCall?.body?.type, 9);
+    assert.strictEqual(modalOpenCall?.body?.data?.custom_id, 'alpha_tribe_modal_register');
+
+    // Enviar Modal como jugador normal con 1 compañero -> crea rol estético abajo y asigna a ambos
+    const beforeSubmitCalls = apiCalls.length;
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '930000000000000003',
+      token: 'tok_tribe_sub',
+      application_id: botId,
+      type: 5,
+      guild_id: guildId,
+      channel_id: chId,
+      member: { user: { id: player1, username: 'Jugador1' }, roles: [], permissions: '0' },
+      data: {
+        custom_id: 'alpha_tribe_modal_register',
+        components: [
+          { components: [{ custom_id: 'tribe_name', value: 'Sombras Tek' }] },
+          { components: [{ custom_id: 'tribe_members', value: 'maria_tek' }] },
+          { components: [{ custom_id: 'tribe_color', value: 'azul' }] }
+        ]
+      }
+    });
+    const modalTribe = discordGuildStore.getGuildConfig(guildId).tribes.entries.find((t) => t.name === 'Sombras Tek');
+    assert.ok(modalTribe);
+    assert.ok(modalTribe!.roleId);
+    assert.ok(ensureMemberRoles(player1).has(modalTribe!.roleId!));
+    assert.ok(ensureMemberRoles(mariaId).has(modalTribe!.roleId!));
+    assert.ok(
+      apiCalls
+        .slice(beforeSubmitCalls)
+        .some((c) => c.method === 'PATCH' && c.url.includes('/webhooks/') && String(c.body?.content || '').includes('Sombras Tek'))
+    );
+
+    // Botón Ver Tribus muestra listado
+    const beforeListCalls = apiCalls.length;
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '930000000000000004',
+      token: 'tok_tribe_list',
+      type: 3,
+      guild_id: guildId,
+      channel_id: chId,
+      member: { user: { id: player1, username: 'Jugador1' }, roles: [], permissions: '0' },
+      data: { custom_id: 'alpha_tribe_list_public' }
+    });
+    const listReplyCall = apiCalls
+      .slice(beforeListCalls)
+      .find((c) => c.url.includes('/interactions/930000000000000004/'));
+    assert.ok(String(listReplyCall?.body?.data?.content || '').includes('Sombras Tek'));
+
+    gateway.stop(true);
+
     const slashDefs = buildSlashCommandDefinitions();
     assert.ok(slashDefs.some((c: { name: string }) => c.name === 'encuesta'));
     assert.ok(slashDefs.some((c: { name: string }) => c.name === 'tribu'));

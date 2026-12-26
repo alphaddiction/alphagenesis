@@ -897,7 +897,7 @@ export class DiscordExecutor implements IActionExecutor {
 
       const listedRaw = (await DiscordExecutor.request(
         token,
-        `/guilds/${gId}/members?limit=100`,
+        `/guilds/${gId}/members?limit=500`,
         { method: 'GET' },
         fetchOverride
       )) as unknown[];

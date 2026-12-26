@@ -51,6 +51,8 @@ import {
   assignMembersToTribe,
   buildBoardLauncherPayload,
   buildBoardModalPayload,
+  buildTribeAssignModalPayload,
+  buildTribeRegisterModalPayload,
   closeOrCancelPollNow,
   createGuildTribe,
   createLiveCountdown,
@@ -62,7 +64,9 @@ import {
   inviteMemberToTribe,
   leaveOrKickFromTribe,
   publishStructuredBoardPost,
+  refreshGuildTribePanel,
   removeMembersFromTribe,
+  sendGuildTribePanel,
   tickGuildCountdowns,
   tickGuildPolls
 } from './discord-advanced-features';
@@ -651,7 +655,7 @@ const DISCORD_SCOPED_CHAT_TOOLS: IToolDeclaration[] = [
         operation: {
           type: 'STRING',
           description:
-            '"configure", "create", "assign_members", "remove_members", "invite", "kick", "disband" o "list". Usa "create" para crear un rol estético abajo del todo y asignarlo a "memberUserIds". Usa "assign_members" para dárselo a una lista en una tribu existente (o crearla con createIfMissing: true).'
+            '"configure", "send_panel", "create", "assign_members", "remove_members", "invite", "kick", "disband" o "list". Usa "send_panel" para publicar el panel interactivo con botón Registrar Tribu. Usa "create" en UN solo paso para crear un rol estético abajo del todo y asignarlo a "memberUserIds" (aunque solo sea 1 jugador).'
         },
         enabled: { type: 'BOOLEAN' },
         maxMembers: { type: 'NUMBER' },
@@ -1077,7 +1081,7 @@ export function buildSlashCommandDefinitions() {
     {
       name: 'tribu',
       type: 1,
-      description: 'Tribus con rol estético abajo en la cadena, asignación a listas y canales opcionales',
+      description: 'Tribus con rol estético abajo en la cadena, panel con botón y asignación a listas',
       options: [
         {
           name: 'accion',
@@ -1086,6 +1090,7 @@ export function buildSlashCommandDefinitions() {
           required: true,
           choices: [
             { name: 'Crear tribu / rol estético', value: 'crear' },
+            { name: 'Enviar panel con botón de registro (admin)', value: 'enviar_panel' },
             { name: 'Dar rol de tribu a lista (admin)', value: 'asignar_lista' },
             { name: 'Quitar rol de tribu a lista (admin)', value: 'quitar_lista' },
             { name: 'Invitar jugador a mi tribu', value: 'invitar' },
@@ -1099,7 +1104,8 @@ export function buildSlashCommandDefinitions() {
         { name: 'nombre', type: 3, description: 'Nombre de la tribu (crear/asignar/disolver)', required: false },
         { name: 'miembros', type: 3, description: 'Lista de personas (@user1 @user2 o nombres separados por coma)', required: false },
         { name: 'jugador', type: 6, description: 'Jugador individual a invitar o expulsar', required: false },
-        { name: 'color_hex', type: 3, description: 'Color HEX opcional para el rol estético (ej: #10b981)', required: false },
+        { name: 'color_hex', type: 3, description: 'Color del rol (verde, azul o #10b981)', required: false },
+        { name: 'canal', type: 7, description: 'Canal destino para enviar el panel de registro de tribus', required: false },
         { name: 'max_miembros', type: 4, description: 'Límite máximo por tribu (solo config admin)', required: false },
         { name: 'canales_privados', type: 5, description: 'Solo config: crear canales privados además del rol (defecto: false)', required: false },
         { name: 'rol_referencia', type: 8, description: 'Solo config: rol separador debajo del cual colocar roles de tribu', required: false },
@@ -3424,14 +3430,26 @@ export class DiscordGatewayBotService {
         const cur = discordGuildStore.getGuildConfig(guildId);
         const op = String(args.operation || 'list').toLowerCase();
         const rawMembersArg =
-          Array.isArray(args.memberUserIds)
+          Array.isArray(args.memberUserIds) && args.memberUserIds.length > 0
             ? args.memberUserIds.map((v) => String(v || ''))
-            : typeof args.memberUserIds === 'string'
+            : typeof args.memberUserIds === 'string' && args.memberUserIds.trim()
               ? args.memberUserIds
-              : typeof args.targetUserId === 'string' && (op === 'assign_members' || op === 'assign' || op === 'add_members' || op === 'remove_members' || op === 'remove')
+              : typeof args.targetUserId === 'string' && args.targetUserId.trim()
                 ? args.targetUserId
-                : undefined;
+                : op === 'create' && typeof args.leaderUserId === 'string' && args.leaderUserId.trim()
+                  ? args.leaderUserId
+                  : undefined;
 
+        if (op === 'send_panel' || op === 'panel' || op === 'send_launcher' || op === 'launcher') {
+          const targetChannel = args.channelId ? String(args.channelId) : params.channelId;
+          const sent = await sendGuildTribePanel({
+            token: this.token,
+            guildId,
+            channelId: targetChannel,
+            fetchOverride: this.customFetch || undefined
+          });
+          return { sent: true, ...sent };
+        }
         if (op === 'configure') {
           const next = discordGuildStore.updateGuildConfig(guildId, {
             tribes: {
@@ -3511,6 +3529,8 @@ export class DiscordGatewayBotService {
             channelId: args.channelId ? String(args.channelId) : params.channelId,
             inviterUserId: args.leaderUserId ? String(args.leaderUserId) : params.moderatorId,
             targetUserId: String(args.targetUserId || ''),
+            tribeId: args.tribeId ? String(args.tribeId) : undefined,
+            tribeName: args.tribeName ? String(args.tribeName) : undefined,
             isAuthorizedAdmin: true,
             fetchOverride: this.customFetch || undefined
           });
@@ -3685,7 +3705,7 @@ export class DiscordGatewayBotService {
         ? '- El usuario TIENE PERMISOS DE ADMINISTRACIÓN / ROL AUTORIZADO en este servidor.\n' +
           '- Puedes editar el servidor directamente desde aquí usando las herramientas `discord_*`: crear roles/canales/blueprints, añadir o quitar roles reales a miembros existentes (`discord_manage_member_role` / `discord_find_members`), moderar (kick/ban/timeout/purge), activar Auto-Mod 24/7, Auto-Traducción ES <-> EN por canales (`discord_configure_translate`), Canal de Avisos de Updates solo-Discord (`discord_configure_changelog`), Encuestas programadas con botones y roles temporales (`discord_manage_polls`), Registro automático de Tribus (`discord_manage_tribes`), Tablón Busco Tribu / Intercambios (`discord_manage_board`), Cuentas atrás en vivo (`discord_manage_countdowns`), Salas de Voz Temporales, Paneles de Tickets, Paneles de Roles por Botones, Eventos Programados, FAQ Viva, Avisos de Directos (Twitch/YouTube/Kick/TikTok) o banners animados GIF/PNG.\n' +
           '- REGLA CRÍTICA SOBRE ROLES: Para dar o quitar un rol a un usuario existente, ejecuta SIEMPRE `discord_manage_member_role` (buscando primero con `discord_find_members` si hace falta). NUNCA afirmes haber dado o quitado un rol sin que `discord_manage_member_role` devuelva `{ ok: true }`. Si Discord rechaza la operación (por ejemplo error 403 o jerarquía de roles), explica el error real.\n' +
-          '- REGLA SOBRE TRIBUS: Cuando pidan crear o gestionar una tribu para una lista de jugadores, usa `discord_manage_tribes` pasando `memberUserIds`. Por defecto crea únicamente un **rol estético** (`permissions: "0"`) situado en la parte **inferior** de la cadena de roles (sin crear canales privados salvo que se pida explícitamente) y lo asigna directamente a las personas listadas.\n' +
+          '- REGLA SOBRE TRIBUS: Cuando pidan crear una tribu (con 1 o más jugadores) o publicar el panel interactivo de tribus, usa `discord_manage_tribes`. Para crear una tribu llama SIEMPRE en un solo paso a `operation: "create"` pasando `tribeName` y `memberUserIds` (NUNCA llames a `invite` para crear una tribu nueva, ni pienses que hace falta un mínimo de 3 personas: 1 jugador es totalmente válido y como administrador no estás limitado). Si piden un panel con botón para registrar tribus, usa `operation: "send_panel"`.\n' +
           '- Cuando te pidan un banner con estética específica (por ejemplo dinosaurios, T-Rex, Sarco, pantano, volcán, templo antiguo o una escena concreta), usa `discord_create_banner` indicando `stylePrompt`, un `motif` acorde (`dino_primal`, `sarco_swamp`, `raptor_volcano`, `ziggurat_ruins`...) y, si ayuda a enriquecer la ilustración, dibuja además una escena vectorial `<g>...</g>` limpia sobre 960x420 en `customSvgScene` (usando `<path>`, `<circle>`, `<polygon>`). Si el usuario adjuntó una imagen en el mensaje, pasa su URL en `backgroundImageUrl`.\n' +
           '- Nunca modifiques ningún archivo fuera de Discord; tus herramientas están encapsuladas exclusivamente para este servidor Discord.'
         : '- El usuario NO tiene rol administrativo para modificar el servidor ni moderar. Responde solo de forma conversacional apoyándote en la FAQ del servidor si aplica, sin ejecutar acciones administrativas.') +
@@ -5253,6 +5273,25 @@ export class DiscordGatewayBotService {
           );
           return;
         }
+        if (action === 'enviar_panel') {
+          if (!isAuthorizedAdmin) {
+            await this.replyEphemeral(interactionId, interactionToken, '🔒 Solo admins pueden enviar el panel de tribus.');
+            return;
+          }
+          const targetCh = opts.get('canal') ? String(opts.get('canal')) : channelId;
+          await sendGuildTribePanel({
+            token: this.token,
+            guildId,
+            channelId: targetCh,
+            fetchOverride: this.customFetch || undefined
+          });
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            `🛡️ Panel interactivo de Registro de Tribus enviado a <#${targetCh}>.`
+          );
+          return;
+        }
         if (action === 'info') {
           const mine = (cfg.tribes?.entries || []).find((t) => t.memberIds.includes(userId));
           const txt = mine
@@ -5599,6 +5638,44 @@ export class DiscordGatewayBotService {
           fetchOverride: this.customFetch || undefined
         });
         await this.replyEphemeral(interactionId, interactionToken, msg);
+        return;
+      }
+
+      if (cid === 'alpha_tribe_open_register') {
+        await this.openDiscordModal(interactionId, interactionToken, buildTribeRegisterModalPayload());
+        return;
+      }
+
+      if (cid === 'alpha_tribe_open_assign') {
+        const isLeaderOfAny = (cfg.tribes?.entries || []).some((t) => t.leaderId === userId);
+        if (!isAuthorizedAdmin && !isLeaderOfAny) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            '🔒 Para añadir jugadores con el botón rápido debes ser líder de una tribu o administrador. Usa **🛡️ Registrar Tribu** para crear la tuya.'
+          );
+          return;
+        }
+        await this.openDiscordModal(interactionId, interactionToken, buildTribeAssignModalPayload());
+        return;
+      }
+
+      if (cid === 'alpha_tribe_list_public') {
+        const entries = cfg.tribes?.entries || [];
+        const txt =
+          entries.length === 0
+            ? 'ℹ️ Todavía no hay tribus registradas en este servidor. Pulsa **🛡️ Registrar Tribu** para crear la primera.'
+            : `📋 **Tribus registradas (${entries.length}):**\n` +
+              entries
+                .slice(0, 15)
+                .map(
+                  (t) =>
+                    `• **${t.name}** ${t.roleId ? `<@&${t.roleId}>` : ''} — ${t.memberIds.length} miembro(s): ${t.memberIds
+                      .map((m) => `<@${m}>`)
+                      .join(', ')}`
+                )
+                .join('\n');
+        await this.replyEphemeral(interactionId, interactionToken, txt.slice(0, 1950));
         return;
       }
 
@@ -6448,6 +6525,108 @@ export class DiscordGatewayBotService {
           interactionToken,
           parsedLimit === 0 ? '👥 Límite de usuarios eliminado.' : `👥 Límite fijado en **${parsedLimit}** usuarios.`
         );
+        return;
+      }
+
+      if (modalId === 'alpha_tribe_modal_register') {
+        const tribeName = (fields.get('tribe_name') || '').trim();
+        const membersRaw = (fields.get('tribe_members') || '').trim();
+        const colorRaw = (fields.get('tribe_color') || '').trim();
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const tr = await createGuildTribe({
+            token: this.token,
+            guildId,
+            botId: this.status.botId,
+            founderUserId: userId,
+            name: tribeName,
+            colorHex: colorRaw || undefined,
+            memberList: membersRaw || undefined,
+            isAuthorizedAdmin,
+            fetchOverride: this.customFetch || undefined
+          });
+          const warnings: string[] = [];
+          if (tr.unresolvedMembers.length > 0) {
+            warnings.push(`⚠️ No encontrados: ${tr.unresolvedMembers.join(', ')}`);
+          }
+          if (tr.failedAssignments.length > 0) {
+            warnings.push(
+              `⚠️ Error asignando rol a ${tr.failedAssignments.map((f) => `<@${f.userId}>`).join(', ')}`
+            );
+          }
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            {
+              content:
+                `🛡️ Tribu **${tr.name}** registrada con rol estético ${
+                  tr.roleId ? `<@&${tr.roleId}>` : ''
+                } (abajo en la jerarquía, pos. **${tr.rolePosition}**)\n👥 Asignado a: ${tr.memberIds
+                  .map((m) => `<@${m}>`)
+                  .join(', ')}` + (warnings.length ? `\n${warnings.join('\n')}` : '')
+            },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ No se pudo registrar la tribu: ${err instanceof Error ? err.message : 'Error'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (modalId === 'alpha_tribe_modal_assign') {
+        const tribeName = (fields.get('tribe_name') || '').trim();
+        const membersRaw = (fields.get('tribe_members') || '').trim();
+        const colorRaw = (fields.get('tribe_color') || '').trim();
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const res = await assignMembersToTribe({
+            token: this.token,
+            guildId,
+            botId: this.status.botId,
+            actorUserId: userId,
+            tribeName,
+            memberList: membersRaw,
+            createIfMissing: isAuthorizedAdmin,
+            colorHex: colorRaw || undefined,
+            isAuthorizedAdmin,
+            fetchOverride: this.customFetch || undefined
+          });
+          await refreshGuildTribePanel(this.token, guildId, this.customFetch || undefined);
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            {
+              content:
+                `✅ Rol ${res.tribe.roleId ? `<@&${res.tribe.roleId}>` : `**${res.tribe.name}**`} asignado a: ${res.assignedUserIds
+                  .map((m) => `<@${m}>`)
+                  .join(', ')}.` +
+                (res.unresolvedMembers.length ? `\n⚠️ No encontrados: ${res.unresolvedMembers.join(', ')}` : '')
+            },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ No se pudo asignar el rol: ${err instanceof Error ? err.message : 'Error'}` },
+            this.customFetch || undefined
+          );
+        }
         return;
       }
 

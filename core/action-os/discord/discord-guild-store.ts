@@ -194,6 +194,8 @@ export interface IDiscordTribeSettings {
   allowVoiceChannel: boolean;
   cosmeticBottomRole?: boolean;
   bottomAnchorRoleId?: string;
+  panelChannelId?: string;
+  panelMessageId?: string;
   logChannelId?: string;
   entries: IDiscordTribeRecord[];
 }
