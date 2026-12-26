@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/alphaddiction/alphagenesis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.1.17%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.17" />
+    <img src="https://img.shields.io/badge/Release-v0.1.18%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.18" />
   </a>
   <img src="https://img.shields.io/badge/Android-Modo%20Voz%20%2B%20Dual%20SIM-8b5cf6?style=for-the-badge" alt="Android Modo Voz y Dual SIM" />
   <img src="https://img.shields.io/badge/Voz-Streaming%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
@@ -36,10 +36,10 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 ---
 
-## 🚀 Lo que Alpha hace por ti hoy (`v0.1.17`)
+## 🚀 Lo que Alpha hace por ti hoy (`v0.1.18`)
 
-> **Novedad destacada en `v0.1.17` — Continuidad Sin Cortes y Respaldo Inteligente Multi-Proveedor:**  
-> Si en mitad de una conversación o tarea el motor principal alcanza su límite temporal de cuota o carga, Alpha **cambia automáticamente en segundos entre modelos disponibles y proveedores de respaldo compatibles (como Groq u OpenRouter, protegidos en tu bóveda cifrada)** tanto en Windows como a través del servicio en la nube para Android, evitando bloqueos y esperas innecesarias *(sumándose a las actualizaciones incrementales ultrarrápidas en Windows introducidas en `v0.1.16`)*.
+> **Novedad en `v0.1.18` — Estabilidad, Despliegue Refinado y Continuidad Multi-Proveedor:**  
+> Esta actualización consolida la experiencia diaria en Windows y Android con ajustes internos de estabilidad y respuesta más ágil sobre el motor multi-proveedor introducido en `v0.1.17` (**rotación automática sin cortes** entre modelos y proveedores de respaldo configurados en tu bóveda cifrada como Groq u OpenRouter) y las actualizaciones incrementales con verificación SHA-256 en Windows (`v0.1.16`).
 
 ### 📱 Alpha Móvil (Android · Voz Principal y Manos Libres)
 - **Conversación adaptativa, pausas de pensamiento y blindaje vocal (`v0.1.12`):** tolera pausas naturales de ~3 segundos mientras piensas una frase sin interrumpirte, adapta el tono y longitud de respuesta si activas la adaptación emocional discreta y analiza el tono y energía vocal localmente (solo en RAM) para evitar responder a ruido o voces ajenas cercanas.
@@ -156,13 +156,13 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 > Las nuevas actualizaciones se publican de forma continua desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 
 ### En Windows (PC)
-1. Descarga **`Alpha-Setup-0.1.17.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Descarga **`Alpha-Setup-0.1.18.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Ejecuta el instalador inteligente **Alpha Genesis**.
 3. Introduce tu token de acceso, crea tu cuenta y **guarda a buen recaudo tu frase de recuperación de 12 palabras**.
 4. Ajusta tus **consentimientos de privacidad**, elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
 
 ### En Android (Móvil)
-1. Si ya tienes `v0.1.8` o superior instalada, abre **Control y Privacidad -> Buscar actualización -> Descargar e instalar `0.1.17`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.1.17.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Si ya tienes `v0.1.8` o superior instalada, abre **Control y Privacidad -> Buscar actualización -> Descargar e instalar `0.1.18`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.1.18.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Autoriza la instalación si Android te lo pide la primera vez.
 3. Escribe tu nombre y activa la aplicación con tu **token Alpha** *(el acceso móvil requiere token válido; según tu plan puedes compartirlo entre PC y móvil)*.
 4. Empieza hablando directamente con el orbe en **Modo Voz**, activa si lo deseas la escucha en segundo plano diciendo **«Alpha…»**, y revisa la opción de **Batería sin restricciones** y **Memoria compartida** en *Control y Privacidad*.
@@ -171,5 +171,5 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 
 <p align="center">
   <strong>Alpha Genesis</strong> · Tecnología cercana, productividad real y control en tus manos.<br />
-  <sub>Alpha Genesis Lab · Versión actual v0.1.17</sub>
+  <sub>Alpha Genesis Lab · Versión actual v0.1.18</sub>
 </p>

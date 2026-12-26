@@ -126,6 +126,119 @@ export interface IDiscordChangelogSettings {
   lastAnnouncedVersion?: string;
 }
 
+export interface IDiscordPollOption {
+  id: string;
+  label: string;
+  emoji?: string;
+  tempRoleId?: string;
+  votes: string[];
+}
+
+export interface IDiscordPollTempRoleGrant {
+  userId: string;
+  roleId: string;
+}
+
+export interface IDiscordScheduledPoll {
+  id: string;
+  guildId: string;
+  channelId: string;
+  messageId?: string;
+  title: string;
+  description?: string;
+  options: IDiscordPollOption[];
+  sharedTempRoleId?: string;
+  allowMultiple?: boolean;
+  allowVoteChange: boolean;
+  mentionRoleId?: string;
+  startAtIso: string;
+  endAtIso: string;
+  status: 'scheduled' | 'active' | 'closed' | 'cancelled';
+  createdByUserId: string;
+  grantedTempRoles: IDiscordPollTempRoleGrant[];
+  cleanupCompleted: boolean;
+  createdAt: string;
+  closedAt?: string;
+}
+
+export interface IDiscordTemporaryRoleGrant {
+  id: string;
+  userId: string;
+  roleId: string;
+  source: string;
+  sourceId?: string;
+  expiresAtIso: string;
+  reason?: string;
+  removedAtIso?: string;
+}
+
+export interface IDiscordTribeRecord {
+  id: string;
+  name: string;
+  slug: string;
+  leaderId: string;
+  memberIds: string[];
+  roleId?: string;
+  cosmeticOnly?: boolean;
+  textChannelId?: string;
+  voiceChannelId?: string;
+  panelMessageId?: string;
+  createdAt: string;
+}
+
+export interface IDiscordTribeSettings {
+  enabled: boolean;
+  maxMembers: number;
+  categoryId?: string;
+  allowTextChannel: boolean;
+  allowVoiceChannel: boolean;
+  cosmeticBottomRole?: boolean;
+  bottomAnchorRoleId?: string;
+  logChannelId?: string;
+  entries: IDiscordTribeRecord[];
+}
+
+export interface IDiscordBoardPost {
+  id: string;
+  kind: 'lfg' | 'trade';
+  authorId: string;
+  authorName: string;
+  channelId: string;
+  messageId?: string;
+  status: 'open' | 'closed';
+  fields: Array<{ name: string; value: string }>;
+  createdAt: string;
+}
+
+export interface IDiscordCommunityBoardSettings {
+  enabled: boolean;
+  lfgChannelId?: string;
+  tradeChannelId?: string;
+  panelChannelId?: string;
+  panelMessageId?: string;
+  posts: IDiscordBoardPost[];
+}
+
+export interface IDiscordLiveCountdown {
+  id: string;
+  guildId: string;
+  channelId: string;
+  messageId?: string;
+  title: string;
+  description?: string;
+  targetAtIso: string;
+  mentionRoleId?: string;
+  finishMessage?: string;
+  generateBannerOnFinish?: boolean;
+  theme?: string;
+  renameChannelId?: string;
+  status: 'running' | 'completed' | 'cancelled';
+  lastMessageUpdateAtMs?: number;
+  lastChannelRenameAtMs?: number;
+  createdAt: string;
+  completedAt?: string;
+}
+
 export interface IDiscordGuildConfig {
   guildId: string;
   guildName?: string;
@@ -154,6 +267,11 @@ export interface IDiscordGuildConfig {
   streams: IDiscordStreamSettings;
   autoTranslate: IDiscordAutoTranslateSettings;
   changelog: IDiscordChangelogSettings;
+  polls: IDiscordScheduledPoll[];
+  temporaryRoles: IDiscordTemporaryRoleGrant[];
+  tribes: IDiscordTribeSettings;
+  communityBoard: IDiscordCommunityBoardSettings;
+  countdowns: IDiscordLiveCountdown[];
   updatedAt: string;
 }
 
@@ -241,6 +359,24 @@ export function createDefaultChangelogSettings(): IDiscordChangelogSettings {
   };
 }
 
+export function createDefaultTribeSettings(): IDiscordTribeSettings {
+  return {
+    enabled: true,
+    maxMembers: 3,
+    allowTextChannel: false,
+    allowVoiceChannel: false,
+    cosmeticBottomRole: true,
+    entries: []
+  };
+}
+
+export function createDefaultCommunityBoardSettings(): IDiscordCommunityBoardSettings {
+  return {
+    enabled: true,
+    posts: []
+  };
+}
+
 export function createDefaultGuildConfig(guildId: string, guildName?: string): IDiscordGuildConfig {
   return {
     guildId,
@@ -265,6 +401,11 @@ export function createDefaultGuildConfig(guildId: string, guildName?: string): I
     streams: createDefaultStreamSettings(),
     autoTranslate: createDefaultAutoTranslateSettings(),
     changelog: createDefaultChangelogSettings(),
+    polls: [],
+    temporaryRoles: [],
+    tribes: createDefaultTribeSettings(),
+    communityBoard: createDefaultCommunityBoardSettings(),
+    countdowns: [],
     updatedAt: new Date().toISOString()
   };
 }
@@ -432,6 +573,42 @@ function mergeGuildConfig(
       ? current.rolePanels
       : [];
 
+  const nextPolls = Array.isArray(patch.polls)
+    ? patch.polls
+    : Array.isArray(current.polls)
+      ? current.polls
+      : [];
+
+  const nextTemporaryRoles = Array.isArray(patch.temporaryRoles)
+    ? patch.temporaryRoles
+    : Array.isArray(current.temporaryRoles)
+      ? current.temporaryRoles
+      : [];
+
+  const nextTribes: IDiscordTribeSettings = {
+    ...createDefaultTribeSettings(),
+    ...(current.tribes || {}),
+    ...(patch.tribes || {}),
+    entries: Array.isArray(patch.tribes?.entries)
+      ? patch.tribes.entries
+      : current.tribes?.entries || []
+  };
+
+  const nextCommunityBoard: IDiscordCommunityBoardSettings = {
+    ...createDefaultCommunityBoardSettings(),
+    ...(current.communityBoard || {}),
+    ...(patch.communityBoard || {}),
+    posts: Array.isArray(patch.communityBoard?.posts)
+      ? patch.communityBoard.posts
+      : current.communityBoard?.posts || []
+  };
+
+  const nextCountdowns = Array.isArray(patch.countdowns)
+    ? patch.countdowns
+    : Array.isArray(current.countdowns)
+      ? current.countdowns
+      : [];
+
   return {
     ...current,
     ...patch,
@@ -459,6 +636,11 @@ function mergeGuildConfig(
     streams: nextStreams,
     autoTranslate: nextAutoTranslate,
     changelog: nextChangelog,
+    polls: nextPolls,
+    temporaryRoles: nextTemporaryRoles,
+    tribes: nextTribes,
+    communityBoard: nextCommunityBoard,
+    countdowns: nextCountdowns,
     updatedAt: patch.updatedAt || new Date().toISOString()
   };
 }

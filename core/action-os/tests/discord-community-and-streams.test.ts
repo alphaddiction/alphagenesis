@@ -29,6 +29,7 @@ import {
 } from '../discord/discord-translator';
 import { capabilityPolicyEngine } from '../../security-os/policy-engine';
 import {
+  getLatestDiscordChangelogEntry,
   resetChangelogRuntimeState,
   setChangelogVersionForTests
 } from '../discord/discord-changelog';
@@ -1369,7 +1370,7 @@ async function runTests() {
       .find((c) => c.method === 'POST' && c.url.endsWith(`/channels/${streamCh}/messages`));
     assert.ok(previewPost, 'Debe enviar prueba del changelog solo-Discord al canal configurado');
     const previewEmbedStr = JSON.stringify(previewPost!.body || {});
-    assert.ok(previewEmbedStr.includes('v0.1.15'));
+    assert.ok(previewEmbedStr.includes(`v${getLatestDiscordChangelogEntry().version}`));
     assert.strictEqual(previewEmbedStr.includes('Android'), false, 'No debe filtrar cambios de Android/PC al canal Discord');
 
     // 11a. Si la versión nueva de Alpha NO toca Discord (ej. 0.9.99-pc-only) -> NO publica nada

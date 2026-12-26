@@ -17,6 +17,17 @@ export interface IDiscordReleaseChangelogEntry {
  */
 export const DISCORD_RELEASE_NOTES: IDiscordReleaseChangelogEntry[] = [
   {
+    version: '0.1.18',
+    date: '2026-12-26',
+    title: 'Encuestas Programadas con Roles Temporales, Tribus, Tablón y Cuenta Atrás',
+    highlights: [
+      '📊 **Encuestas Programadas (`/encuesta` y @Alpha):** Inicio y fin programables, votación con botones en vivo y asignación automática de rol temporal (único o por opción) que se retira solo al terminar.',
+      "🛡️ **Tribus con Rol Estético (`/tribu` y @Alpha):** Crea roles meramente estéticos abajo en la cadena de roles (sin canales privados por defecto) y los asigna al instante a las personas listadas.",
+      '📌 **Tablón Estructurado (`/tablon`):** Formularios modales rápidos para *Busco Tribu / Reclutar* e *Intercambios*, con botones de interés y cierre.',
+      '⏳ **Cuenta Atrás en Vivo (`/cuentatras` y @Alpha):** Reloj visual en tiempo real hasta aperturas/wipes/eventos con aviso y banner automático al llegar a cero.'
+    ]
+  },
+  {
     version: '0.1.15',
     date: '2026-12-25',
     title: 'FAQ Inteligente sin @mención y Canal de Updates Discord',
