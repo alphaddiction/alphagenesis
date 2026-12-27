@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/alphaddiction/alphagenesis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.1.21%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.21" />
+    <img src="https://img.shields.io/badge/Release-v0.1.22%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.22" />
   </a>
   <img src="https://img.shields.io/badge/Android-Modo%20Voz%20%2B%20Dual%20SIM-8b5cf6?style=for-the-badge" alt="Android Modo Voz y Dual SIM" />
   <img src="https://img.shields.io/badge/Voz-Streaming%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
@@ -36,13 +36,13 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 ---
 
-## 🚀 Lo que Alpha hace por ti hoy (`v0.1.21`)
+## 🚀 Lo que Alpha hace por ti hoy (`v0.1.22`)
 
-> **Novedad en `v0.1.21` — Puente Remoto en Vivo PC ↔ Móvil Corregido + Delta Updater Afinado:**  
-> Corrige la resolución del motor en Windows al recibir órdenes desde el móvil para que el **Puente Remoto PC ↔ Móvil (`v0.1.20–v0.1.21`)** funcione de principio a fin: al vincular Windows y Android con el mismo token, Alpha en tu teléfono ve en tiempo real tu carpeta de trabajo, archivos recientes, ventanas abiertas y conversaciones del PC, obtiene capturas al instante, crea documentos reales en el ordenador y solicita **confirmación de 1 toque en el móvil** ante cualquier acción sensible. Además incluye actualizaciones incrementales delta más rápidas en Windows.
+> **Novedad en `v0.1.22` — Auto-actualizador Windows Fiable + Puente Remoto PC ↔ Móvil:**  
+> Soluciona el lanzamiento desacoplado de las actualizaciones incrementales en Windows para que Alpha se cierre, aplique el parche y vuelva a abrirse automáticamente en segundos sin quedarse colgado; además incluye la corrección del motor del **Puente Remoto PC ↔ Móvil (`v0.1.20–v0.1.22`)** para consultar carpetas, ventanas, capturas de pantalla y ejecutar tareas con confirmación de 1 toque desde tu móvil.
 
 ### 📱 Alpha Móvil (Android · Voz Principal, Puente con tu PC y Manos Libres)
-- **Control y consulta en vivo de tu PC Windows (`v0.1.21`):** al compartir el mismo token entre PC y móvil, aparece el indicador **`PC`** arriba para ver archivos, ventanas y chats activos de tu ordenador o ejecutar órdenes por voz/chat con confirmación de seguridad de 1 toque.
+- **Control y consulta en vivo de tu PC Windows (`v0.1.22`):** al compartir el mismo token entre PC y móvil, aparece el indicador **`PC`** arriba para ver archivos, ventanas y chats activos de tu ordenador o ejecutar órdenes por voz/chat con confirmación de seguridad de 1 toque.
 - **Conversación adaptativa, pausas de pensamiento y blindaje vocal (`v0.1.12`):** tolera pausas naturales de ~3 segundos mientras piensas una frase sin interrumpirte, adapta el tono y longitud de respuesta si activas la adaptación emocional discreta y analiza el tono y energía vocal localmente (solo en RAM) para evitar responder a ruido o voces ajenas cercanas.
 - **Recordatorios hablados en voz alta (`v0.1.11`):** al saltar un aviso, Alpha baja suavemente la música/radio del coche si hace falta y te avisa por voz con tu nombre; si el móvil está en silencio respeta el altavoz pero sí te avisa si llevas auriculares o Bluetooth puestos.
 - **Identidad propia en el móvil y entrada directa a `Modo Voz`:** logotipo exclusivo para Android, orbe reactivo (Escuchando / Pensando / Respondiendo), subtítulo discreto opcional y cambio instantáneo arriba a `Modo Chat` para leer o copiar cualquier respuesta sin perder el hilo.
@@ -158,13 +158,13 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 > Las nuevas actualizaciones se publican de forma continua desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 
 ### En Windows (PC)
-1. Descarga **`Alpha-Setup-0.1.21.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Descarga **`Alpha-Setup-0.1.22.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Ejecuta el instalador inteligente **Alpha Genesis**.
 3. Introduce tu token de acceso, crea tu cuenta y **guarda a buen recaudo tu frase de recuperación de 12 palabras**.
 4. Ajusta tus **consentimientos de privacidad** (puedes activar o apagar cuando quieras el puente remoto PC ↔ Móvil), elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
 
 ### En Android (Móvil)
-1. Si ya tienes `v0.1.8` o superior instalada, abre **Control y Privacidad -> Buscar actualización -> Descargar e instalar `0.1.21`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.1.21.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Si ya tienes `v0.1.8` o superior instalada, abre **Control y Privacidad -> Buscar actualización -> Descargar e instalar `0.1.22`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.1.22.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Autoriza la instalación si Android te lo pide la primera vez.
 3. Escribe tu nombre y activa la aplicación con tu **token Alpha** *(al compartir el mismo token entre PC y móvil en planes multidispositivo se habilita automáticamente el puente en vivo PC ↔ Móvil)*.
 4. Empieza hablando directamente con el orbe en **Modo Voz**, activa si lo deseas la escucha en segundo plano diciendo **«Alpha…»**, y revisa la opción de **Batería sin restricciones** y **Memoria compartida** en *Control y Privacidad*.
@@ -173,5 +173,5 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 
 <p align="center">
   <strong>Alpha Genesis</strong> · Tecnología cercana, productividad real y control en tus manos.<br />
-  <sub>Alpha Genesis Lab · Versión actual v0.1.21</sub>
+  <sub>Alpha Genesis Lab · Versión actual v0.1.22</sub>
 </p>

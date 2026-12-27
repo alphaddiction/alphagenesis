@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const {
   MANIFEST_FILENAME,
   PAYLOAD_FILENAME,
@@ -12,6 +12,7 @@ const {
   compareSemver,
   computeEngineHash,
   downloadAndStageDelta,
+  launchDetachedDeltaApplier,
   planDeltaDiff
 } = require('../../apps/desktop/main/delta-updater');
 const { AppAutoUpdater } = require('../../apps/desktop/main/app-auto-updater');
@@ -268,6 +269,78 @@ async function runTests() {
       fetchOverride: async () => new Response(JSON.stringify(ciBuild.manifest), { status: 200 })
     });
     assert.equal(parityCheck.eligible, true, 'App empaquetada sin devDependencies y con schema CRLF debe usar delta');
+
+    // 8. Cambiar prisma/schema.prisma debe cambiar computeEngineHash (y CRLF vs LF no debe cambiarlo)
+    const crlfHash = computeEngineHash(packagedInstallDir, { electronVersion: '41.7.1' });
+    const lfHash = computeEngineHash(ciRepoDir, { electronVersion: '41.7.1' });
+    assert.equal(crlfHash, lfHash);
+    fs.writeFileSync(
+      path.join(ciRepoDir, 'prisma/schema.prisma'),
+      'datasource db {\n  provider = "postgresql"\n}\n',
+      'utf8'
+    );
+    const modifiedSchemaHash = computeEngineHash(ciRepoDir, { electronVersion: '41.7.1' });
+    assert.notEqual(modifiedSchemaHash, lfHash, 'Cambiar prisma/schema.prisma debe cambiar engineHash');
+
+    // 9. Verificar launchDetachedDeltaApplier tras el cierre del proceso padre (simula app.exit(0) en Windows)
+    if (process.platform === 'win32') {
+      const detachedDir = path.join(tmpDir, 'detached with spaces');
+      const detRoot = path.join(detachedDir, 'install root');
+      const detSource = path.join(detachedDir, 'src');
+      const detDist = path.join(detachedDir, 'dist');
+      const detStage = path.join(detachedDir, 'stage');
+      writeTree(detRoot, {
+        'package.json': JSON.stringify(basePkg, null, 2),
+        'apps/desktop/main.js': '// v1',
+        '.next/BUILD_ID': 'old-build'
+      });
+      const detBaseBuild = buildDeltaArtifacts({
+        rootDir: detRoot,
+        outDir: path.join(detachedDir, 'base-dist'),
+        writeRootManifest: true,
+        writePayloadZip: false
+      });
+      writeTree(detSource, {
+        'package.json': JSON.stringify({ ...basePkg, version: '0.1.99' }, null, 2),
+        'apps/desktop/main.js': '// v99',
+        '.next/BUILD_ID': 'new-build'
+      });
+      const detRel = buildDeltaArtifacts({
+        rootDir: detSource,
+        outDir: detDist,
+        writeRootManifest: true,
+        writePayloadZip: true
+      });
+      const detStaged = await downloadAndStageDelta({
+        feedUrl: feedUrl,
+        remoteManifest: detRel.manifest,
+        rootDir: detRoot,
+        stagingRootDir: detStage,
+        fetchOverride: async (u) => {
+          if (u.endsWith(PAYLOAD_FILENAME)) return new Response(fs.readFileSync(detRel.zipOutPath), { status: 200 });
+          return new Response('404', { status: 404 });
+        }
+      });
+
+      const workerModulePath = path.resolve(__dirname, '../../apps/desktop/main/delta-updater.js');
+      const launcherScript = [
+        `const { launchDetachedDeltaApplier } = require(${JSON.stringify(workerModulePath)});`,
+        `launchDetachedDeltaApplier({ psScriptPath: ${JSON.stringify(detStaged.psScriptPath)}, planPath: ${JSON.stringify(detStaged.planPath)}, waitPid: process.pid, relaunchExe: '', onLaunched: () => setTimeout(() => process.exit(0), 60) });`
+      ].join('\n');
+      const runChild = spawnSync(process.execPath, ['-e', launcherScript], { stdio: 'pipe', timeout: 10000 });
+      assert.equal(runChild.status, 0);
+
+      let appliedOk = false;
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+        if (fs.readFileSync(path.join(detRoot, '.next/BUILD_ID'), 'utf8') === 'new-build') {
+          appliedOk = true;
+          break;
+        }
+      }
+      assert.ok(appliedOk, 'launchDetachedDeltaApplier debe completar el parche tras cerrar el proceso padre en Windows');
+      assert.equal(fs.readFileSync(path.join(detRoot, 'apps/desktop/main.js'), 'utf8'), '// v99');
+    }
 
     console.log('ALL INCREMENTAL DELTA UPDATER TESTS PASSED');
   } finally {

@@ -126,7 +126,7 @@ function computeEngineHash(rootDir, options = {}) {
   const schemaHash = fs.existsSync(schemaPath)
     ? sha256Buffer(
         Buffer.from(fs.readFileSync(schemaPath, 'utf8').replace(/\r\n/g, '\n'), 'utf8')
-      ).sha256
+      )
     : '';
 
   const payload = JSON.stringify({
@@ -440,7 +440,7 @@ function generatePowerShellApplierScript() {
     ')',
     '$ErrorActionPreference = "Stop"',
     'if ($WaitPid -gt 0) {',
-    '  for ($i = 0; $i -lt 40; $i++) {',
+    '  for ($i = 0; $i -lt 60; $i++) {',
     '    $p = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue',
     '    if (-not $p) { break }',
     '    Start-Sleep -Milliseconds 250',
@@ -484,6 +484,11 @@ function generatePowerShellApplierScript() {
     '  }',
     '  Copy-WithRetry $plan.manifestStagingPath $plan.manifestDestPath',
     '} catch {',
+    '  try {',
+    '    $errParent = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetDirectoryName($PlanPath))',
+    '    $errLog = [System.IO.Path]::Combine($errParent, "last-delta-error.txt")',
+    '    "$((Get-Date).ToString(\"o\")) $($_.Exception.Message)" | Out-File -LiteralPath $errLog -Encoding UTF8',
+    '  } catch {}',
     '  foreach ($bRel in $backedUp) {',
     '    $normB = ($bRel -replace "/", "\\\\")',
     '    $bakFile = [System.IO.Path]::Combine($plan.backupDir, $normB)',
@@ -493,38 +498,129 @@ function generatePowerShellApplierScript() {
     '  throw',
     '}',
     'if ($RelaunchExe -and (Test-Path -LiteralPath $RelaunchExe)) {',
-    '  Start-Process -FilePath $RelaunchExe',
+    '  $workDir = [System.IO.Path]::GetDirectoryName($RelaunchExe)',
+    '  Start-Process -FilePath $RelaunchExe -WorkingDirectory $workDir',
     '}',
     '$stageRoot = [System.IO.Path]::GetDirectoryName($PlanPath)',
     'try { Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {}'
   ].join('\r\n');
 }
 
-function launchDetachedDeltaApplier({ psScriptPath, planPath, waitPid, relaunchExe }) {
+function escapeVbsDoubleQuoted(str) {
+  return String(str || '').replace(/"/g, '""');
+}
+
+function launchDetachedDeltaApplier({ psScriptPath, planPath, waitPid, relaunchExe, onLaunched }) {
   if (process.platform !== 'win32') {
     throw new Error('Aplicador PowerShell delta solo soportado en Windows.');
   }
-  const args = [
+
+  const cleanRelaunch = String(relaunchExe || '').trim();
+  const psArgs = [
+    'powershell.exe',
     '-NoProfile',
+    '-NonInteractive',
     '-ExecutionPolicy',
     'Bypass',
     '-WindowStyle',
     'Hidden',
     '-File',
-    psScriptPath,
+    `"${psScriptPath}"`,
     '-PlanPath',
-    planPath,
+    `"${planPath}"`,
     '-WaitPid',
-    String(waitPid || 0),
-    '-RelaunchExe',
-    String(relaunchExe || '')
+    String(waitPid || 0)
   ];
-  const child = spawn('powershell.exe', args, {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true
-  });
-  child.unref();
+  if (cleanRelaunch) {
+    psArgs.push('-RelaunchExe', `"${cleanRelaunch}"`);
+  }
+  const fullPsCmd = psArgs.join(' ');
+
+  const finishOnce = (() => {
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      if (typeof onLaunched === 'function') {
+        try {
+          onLaunched();
+        } catch {}
+      }
+    };
+  })();
+
+  const vbsPath = path.join(path.dirname(psScriptPath), 'launch-delta.vbs');
+  const vbsBody = [
+    'Set sh = CreateObject("WScript.Shell")',
+    `sh.Run "${escapeVbsDoubleQuoted(fullPsCmd)}", 0, False`
+  ].join('\r\n') + '\r\n';
+
+  const runPowershellFallback = () => {
+    try {
+      const argItems = [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-WindowStyle',
+        'Hidden',
+        '-File',
+        psScriptPath,
+        '-PlanPath',
+        planPath,
+        '-WaitPid',
+        String(waitPid || 0),
+        ...(cleanRelaunch ? ['-RelaunchExe', cleanRelaunch] : [])
+      ]
+        .map((a) => `'${String(a).replace(/'/g, "''")}'`)
+        .join(', ');
+      const fallback = spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-WindowStyle',
+          'Hidden',
+          '-Command',
+          `Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @(${argItems})`
+        ],
+        { detached: false, stdio: 'ignore', windowsHide: true }
+      );
+      fallback.once('exit', finishOnce);
+      fallback.once('error', finishOnce);
+    } catch {
+      finishOnce();
+    }
+  };
+
+  try {
+    fs.writeFileSync(vbsPath, vbsBody, 'utf8');
+    const launcher = spawn('wscript.exe', ['//B', '//Nologo', vbsPath], {
+      detached: false,
+      stdio: 'ignore',
+      windowsHide: true
+    });
+    const guardTimer = setTimeout(finishOnce, 800);
+    if (guardTimer.unref) guardTimer.unref();
+
+    launcher.once('error', () => {
+      clearTimeout(guardTimer);
+      runPowershellFallback();
+    });
+    launcher.once('exit', (code) => {
+      clearTimeout(guardTimer);
+      if (typeof code === 'number' && code !== 0) {
+        runPowershellFallback();
+        return;
+      }
+      finishOnce();
+    });
+  } catch {
+    runPowershellFallback();
+  }
+
   return true;
 }
 

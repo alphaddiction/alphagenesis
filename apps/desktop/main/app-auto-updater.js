@@ -377,15 +377,27 @@ class AppAutoUpdater {
       try {
         if (app) app.isQuitting = true;
         this.beforeQuitInstall();
+        let exitScheduled = false;
+        const triggerExit = () => {
+          if (exitScheduled) return;
+          exitScheduled = true;
+          setTimeout(() => {
+            app.exit(0);
+          }, 80);
+        };
+        const safetyTimer = setTimeout(triggerExit, 1000);
+        if (safetyTimer.unref) safetyTimer.unref();
+
         deltaUpdater.launchDetachedDeltaApplier({
           psScriptPath: this.stagedDelta.psScriptPath,
           planPath: this.stagedDelta.planPath,
           waitPid: process.pid,
-          relaunchExe: process.execPath
+          relaunchExe: process.execPath,
+          onLaunched: () => {
+            clearTimeout(safetyTimer);
+            triggerExit();
+          }
         });
-        setTimeout(() => {
-          app.exit(0);
-        }, 150);
         return true;
       } catch (err) {
         this.updateState({
