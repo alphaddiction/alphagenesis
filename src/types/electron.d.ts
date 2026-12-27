@@ -739,6 +739,53 @@ export interface AlphaAPI {
     targetPath: string;
     revealFolder?: boolean;
   }): Promise<{ ok: boolean; path?: string; error?: string }>;
+  officePreviewFile?(payload: {
+    targetPath: string;
+    sheetName?: string;
+  }): Promise<{ ok: boolean; preview?: any; error?: string }>;
+  officeUpdateExcelCell?(payload: {
+    targetPath: string;
+    sheetName?: string;
+    cell?: string;
+    value?: string | number | boolean | null;
+    updates?: Array<{ cell: string; value: string | number | boolean | null; numFmt?: string }>;
+  }): Promise<{ updated: boolean; path?: string; sheetName?: string; error?: string }>;
+  meetingList?(): Promise<{ ok: boolean; meetings: any[]; error?: string }>;
+  meetingStart?(payload?: { title?: string }): Promise<{ ok: boolean; session?: any; error?: string }>;
+  meetingAppendSegment?(payload: {
+    meetingId: string;
+    text: string;
+    speaker?: string;
+    isDecision?: boolean;
+  }): Promise<{ ok: boolean; session?: any; error?: string }>;
+  meetingFinalize?(payload: {
+    meetingId?: string;
+    title?: string;
+    rawTranscript?: string;
+  }): Promise<{ ok: boolean; session?: any; error?: string }>;
+  meetingExportDoc?(payload: {
+    meetingId: string;
+    format: 'word' | 'pdf';
+    outputPath?: string;
+  }): Promise<{ ok: boolean; path?: string; fileName?: string; format?: string; error?: string }>;
+  meetingExportNotion?(payload: {
+    meetingId: string;
+    parentId?: string;
+  }): Promise<{ ok: boolean; created?: boolean; title?: string; url?: string; error?: string }>;
+  meetingScheduleFollowUps?(payload: {
+    meetingId: string;
+    createCalendarEvents?: boolean;
+  }): Promise<{
+    ok: boolean;
+    remindersCreated?: number;
+    calendarEventsCreated?: number;
+    details?: string[];
+    error?: string;
+  }>;
+  meetingDelete?(meetingId: string): Promise<{ ok: boolean }>;
+  routineList?(): Promise<{ ok: boolean; routines: any[]; latestBriefing?: any; error?: string }>;
+  routineUpsert?(patch: Record<string, unknown>): Promise<{ ok: boolean; routine?: any; error?: string }>;
+  routineRunNow?(payload?: { routineId?: string }): Promise<{ ok: boolean; report?: any; error?: string }>;
   selectDirectory(options?: { defaultPath?: string; title?: string }): Promise<string | null>;
   windowControl(mode: 'minimize' | 'hide-to-tray' | 'show'): Promise<boolean>;
   quitApp(): Promise<boolean>;

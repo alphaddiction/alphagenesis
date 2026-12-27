@@ -472,6 +472,10 @@ function terminateAllProcesses() {
     agendaReminderService.stopWatcher();
   } catch {}
   try {
+    const { routineBriefingService } = require('../../core/action-os/timers/routine-briefing-service');
+    routineBriefingService.stopWatcher();
+  } catch {}
+  try {
     const { killTrackedShellProcesses } = require('../../core/action-os/executors/shell-executor');
     killTrackedShellProcesses();
   } catch {}
@@ -1455,6 +1459,22 @@ function ensureNativeDesktopProviders() {
     });
     agendaReminderService.startWatcher(30000);
 
+    const { routineBriefingService } = require('../../core/action-os/timers/routine-briefing-service');
+    routineBriefingService.setBriefingHandler((report) => {
+      if (Notification.isSupported()) {
+        new Notification({
+          title: report.routineTitle || 'Briefing Diario de Alpha',
+          body: (report.spokenScript || '').slice(0, 180),
+          icon: iconPath,
+          silent: false
+        }).show();
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('routine-briefing-triggered', report);
+      }
+    });
+    routineBriefingService.startWatcher(60000, () => configManager.getConfig()?.username || '');
+
     // Renderizador aislado Chromium -> RGBA/PNG para banners decorados y GIFs animados de Discord
     const { DiscordBannerEngine } = require('../../core/action-os/discord/discord-banner-engine');
     const activeBannerTempUrls = new Set();
@@ -1598,6 +1618,10 @@ function ensureEmergencyModeBindings() {
 
       try {
         agendaReminderService.stopWatcher();
+      } catch {}
+      try {
+        const { routineBriefingService } = require('../../core/action-os/timers/routine-briefing-service');
+        routineBriefingService.stopWatcher();
       } catch {}
       try {
         for (const t of desktopTimerService.listTimers()) {
@@ -3196,6 +3220,22 @@ ipcMain.handle('security-emergency-unfreeze', async () => {
   try {
     const { agendaReminderService } = require('../../core/action-os/timers/agenda-reminder-service');
     agendaReminderService.startWatcher(30000);
+
+    const { routineBriefingService } = require('../../core/action-os/timers/routine-briefing-service');
+    routineBriefingService.setBriefingHandler((report) => {
+      if (Notification.isSupported()) {
+        new Notification({
+          title: report.routineTitle || 'Briefing Diario de Alpha',
+          body: (report.spokenScript || '').slice(0, 180),
+          icon: iconPath,
+          silent: false
+        }).show();
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('routine-briefing-triggered', report);
+      }
+    });
+    routineBriefingService.startWatcher(60000, () => configManager.getConfig()?.username || '');
   } catch {}
   ensureRemoteBridgeStarted();
   broadcastEmergencyState(nextState);
@@ -3384,6 +3424,202 @@ ipcMain.handle('select-directory', async (event, options) => {
   } catch (err) {
     console.warn('[select-directory] Carpeta rechazada:', err?.message || err);
     return null;
+  }
+});
+
+function resolveMainOfficeScope() {
+  const cfg = configManager.getConfig();
+  syncUpdatedConfigToCore(cfg);
+  const workspacePath = resolveAuthorizedWorkspaceForIpc(
+    cfg.workspaceDir,
+    cfg,
+    configManager.getDefaultWorkspaceDir()
+  );
+  const authorizedRoots = Array.isArray(cfg.authorizedFolders) ? cfg.authorizedFolders : [];
+  const authorizedReadFiles = getMainAuthorizedReadFiles();
+  return { cfg, workspacePath, authorizedRoots, authorizedReadFiles };
+}
+
+ipcMain.handle('office-preview-file', async (_event, payload) => {
+  try {
+    const { workspacePath, authorizedRoots, authorizedReadFiles } = resolveMainOfficeScope();
+    const { renderOfficeLivePreview } = require('../../core/action-os/executors/office-preview-service');
+    const preview = await renderOfficeLivePreview({
+      targetPath: String(payload?.targetPath || ''),
+      workspacePath,
+      authorizedRoots,
+      authorizedReadFiles,
+      sheetName: payload?.sheetName ? String(payload.sheetName) : undefined
+    });
+    return { ok: true, preview };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo cargar la vista previa del documento.' };
+  }
+});
+
+ipcMain.handle('office-update-excel-cell', async (_event, payload) => {
+  try {
+    const { workspacePath, authorizedRoots, authorizedReadFiles } = resolveMainOfficeScope();
+    const { updateOfficeExcelCells } = require('../../core/action-os/executors/office-preview-service');
+    const updates = Array.isArray(payload?.updates)
+      ? payload.updates
+      : [{ cell: String(payload?.cell || ''), value: payload?.value ?? null }];
+    return await updateOfficeExcelCells({
+      targetPath: String(payload?.targetPath || ''),
+      workspacePath,
+      authorizedRoots,
+      authorizedReadFiles,
+      sheetName: payload?.sheetName ? String(payload.sheetName) : undefined,
+      updates
+    });
+  } catch (err) {
+    return { updated: false, error: err?.message || 'No se pudo actualizar la celda en Excel.' };
+  }
+});
+
+ipcMain.handle('meeting-list', async () => {
+  try {
+    const { meetingService } = require('../../core/action-os/meetings/meeting-service');
+    return { ok: true, meetings: meetingService.listMeetings() };
+  } catch (err) {
+    return { ok: false, meetings: [], error: err?.message || 'Error cargando reuniones' };
+  }
+});
+
+ipcMain.handle('meeting-start', async (_event, payload) => {
+  try {
+    const { meetingService } = require('../../core/action-os/meetings/meeting-service');
+    const session = meetingService.startMeeting({
+      title: payload?.title ? String(payload.title) : undefined,
+      source: 'desktop'
+    });
+    return { ok: true, session };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo iniciar la reunión' };
+  }
+});
+
+ipcMain.handle('meeting-append-segment', async (_event, payload) => {
+  try {
+    const { meetingService } = require('../../core/action-os/meetings/meeting-service');
+    const session = meetingService.appendTranscriptSegment({
+      meetingId: String(payload?.meetingId || ''),
+      text: String(payload?.text || ''),
+      speaker: payload?.speaker ? String(payload.speaker) : undefined,
+      isDecision: Boolean(payload?.isDecision)
+    });
+    return { ok: true, session };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo añadir el fragmento a la reunión' };
+  }
+});
+
+ipcMain.handle('meeting-finalize', async (_event, payload) => {
+  try {
+    resolveMainOfficeScope();
+    const { meetingService } = require('../../core/action-os/meetings/meeting-service');
+    const session = await meetingService.finalizeAndAnalyzeMeeting({
+      meetingId: payload?.meetingId ? String(payload.meetingId) : undefined,
+      title: payload?.title ? String(payload.title) : undefined,
+      rawTranscript: payload?.rawTranscript ? String(payload.rawTranscript) : undefined,
+      source: 'desktop'
+    });
+    return { ok: true, session };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo analizar el acta de la reunión' };
+  }
+});
+
+ipcMain.handle('meeting-export-doc', async (_event, payload) => {
+  try {
+    const { workspacePath, authorizedRoots } = resolveMainOfficeScope();
+    const { meetingService } = require('../../core/action-os/meetings/meeting-service');
+    const fmt = payload?.format === 'pdf' ? 'pdf' : 'word';
+    const exported = await meetingService.exportMeetingDocument({
+      meetingId: String(payload?.meetingId || ''),
+      format: fmt,
+      workspacePath,
+      authorizedRoots,
+      outputPath: payload?.outputPath ? String(payload.outputPath) : undefined
+    });
+    recordAuthorizedCreatedPath(exported.path, path.dirname(exported.path));
+    return { ok: true, ...exported };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo exportar el acta de reunión' };
+  }
+});
+
+ipcMain.handle('meeting-export-notion', async (_event, payload) => {
+  try {
+    resolveMainOfficeScope();
+    const { meetingService } = require('../../core/action-os/meetings/meeting-service');
+    const res = await meetingService.exportMeetingToNotion({
+      meetingId: String(payload?.meetingId || ''),
+      parentId: payload?.parentId ? String(payload.parentId) : undefined
+    });
+    return { ok: true, ...res };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo exportar el acta a Notion' };
+  }
+});
+
+ipcMain.handle('meeting-schedule-followups', async (_event, payload) => {
+  try {
+    resolveMainOfficeScope();
+    const { meetingService } = require('../../core/action-os/meetings/meeting-service');
+    const res = await meetingService.scheduleMeetingFollowUps({
+      meetingId: String(payload?.meetingId || ''),
+      createCalendarEvents: payload?.createCalendarEvents !== false
+    });
+    return { ok: true, ...res };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudieron programar los recordatorios de la reunión' };
+  }
+});
+
+ipcMain.handle('meeting-delete', async (_event, meetingId) => {
+  try {
+    const { meetingService } = require('../../core/action-os/meetings/meeting-service');
+    return { ok: meetingService.deleteMeeting(String(meetingId || '')) };
+  } catch {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('routine-list', async () => {
+  try {
+    const { routineBriefingService } = require('../../core/action-os/timers/routine-briefing-service');
+    return {
+      ok: true,
+      routines: routineBriefingService.listRoutines(),
+      latestBriefing: routineBriefingService.getLatestBriefing()
+    };
+  } catch (err) {
+    return { ok: false, routines: [], error: err?.message || 'Error cargando rutinas' };
+  }
+});
+
+ipcMain.handle('routine-upsert', async (_event, patch) => {
+  try {
+    const { routineBriefingService } = require('../../core/action-os/timers/routine-briefing-service');
+    const routine = routineBriefingService.upsertRoutine(patch || {});
+    return { ok: true, routine };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo guardar la rutina' };
+  }
+});
+
+ipcMain.handle('routine-run-now', async (_event, payload) => {
+  try {
+    const { cfg } = resolveMainOfficeScope();
+    const { routineBriefingService } = require('../../core/action-os/timers/routine-briefing-service');
+    const report = await routineBriefingService.runBriefingNow({
+      routineId: payload?.routineId ? String(payload.routineId) : undefined,
+      username: cfg.username || ''
+    });
+    return { ok: true, report };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo generar el briefing ahora' };
   }
 });
 

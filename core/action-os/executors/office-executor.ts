@@ -111,7 +111,7 @@ export function resolveOfficeFilePath(
   return resolved.canonicalPath;
 }
 
-function normalizeExcelFormula(rawFormula: string, targetRow?: number): string {
+export function normalizeExcelFormula(rawFormula: string, targetRow?: number): string {
   let expr = rawFormula.trim().replace(/^=/, '');
   if (typeof targetRow === 'number' && targetRow > 0) {
     expr = expr.replace(/\{ROW\}/gi, String(targetRow));
@@ -213,7 +213,7 @@ export function parseNumericCellString(
   return { value: num };
 }
 
-function normalizeExcelCellValue(
+export function normalizeExcelCellValue(
   val: string | number | boolean | null | { formula: string; numFmt?: string } | undefined,
   targetRow?: number
 ): { cellValue: ExcelJS.CellValue; detectedNumFmt?: string } {
@@ -300,7 +300,7 @@ function sanitizeSheetName(raw: string, index: number): string {
   return clean || `Hoja ${index + 1}`;
 }
 
-function parseCsvRows(csvText: string): string[][] {
+export function parseCsvRows(csvText: string): string[][] {
   const clean = csvText.replace(/^\uFEFF/, '');
   const firstLine = clean.split(/\r?\n/, 1)[0] || '';
   const semicolons = (firstLine.match(/;/g) || []).length;
@@ -408,6 +408,18 @@ export class OfficeExecutor implements IActionExecutor {
         return this.createWord(workspaceRoot, params);
       case 'create_pdf':
         return this.createPdf(workspaceRoot, params);
+      case 'edit_excel_cells': {
+        const { updateOfficeExcelCells } = require('./office-preview-service');
+        const rawUpdates = Array.isArray(params.updates) ? params.updates : [];
+        return updateOfficeExcelCells({
+          targetPath: String(params.path || params.outputPath || ''),
+          workspacePath: workspaceRoot,
+          authorizedRoots: this.extractAuthorizedRoots(params),
+          authorizedReadFiles: this.extractAuthorizedReadFiles(params),
+          sheetName: typeof params.sheetName === 'string' ? params.sheetName : undefined,
+          updates: rawUpdates
+        });
+      }
       default:
         throw new Error(`[OfficeExecutor] Operación ofimática no soportada: "${operation}"`);
     }

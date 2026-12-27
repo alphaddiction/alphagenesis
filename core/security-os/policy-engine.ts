@@ -61,7 +61,8 @@ const UNTRUSTED_DATA_READ_TOOLS = new Set<string>([
   'vscode_read_editor_buffer',
   'discord_inspect_server',
   'discord_read_messages',
-  'discord_find_members'
+  'discord_find_members',
+  'routine_briefing'
 ]);
 
 const IDE_ONLY_READ_TOOLS = new Set<string>([
@@ -70,7 +71,8 @@ const IDE_ONLY_READ_TOOLS = new Set<string>([
   'vscode_read_editor_buffer',
   'discord_inspect_server',
   'discord_read_messages',
-  'discord_find_members'
+  'discord_find_members',
+  'routine_briefing'
 ]);
 
 const SESSION_APPROVAL_ELIGIBLE_TOOLS = new Set<string>([
@@ -625,6 +627,102 @@ export class CapabilityPolicyEngine {
           decision: 'allow',
           allowSession: true,
           riskReason: 'Renderizado de vista previa en borrador dentro del almacén temporal del workspace.',
+          requiresConfirmation: false,
+          taintedTurn: tainted,
+          resolvedPaths
+        };
+      }
+
+      if (toolName === 'office_edit_excel_cells') {
+        const outChecked = resolveSafeWorkspacePath({
+          targetPath: String(args?.path || args?.outputPath || ''),
+          workspacePath,
+          authorizedRoots,
+          authorizedReadFiles,
+          operation: 'write'
+        });
+        const resolvedPaths: Record<string, ISafePathResult> = {
+          target: outChecked,
+          outputPath: outChecked
+        };
+        if (outChecked.exists) {
+          return {
+            decision: 'confirm',
+            allowSession: false,
+            riskReason: 'Edición quirúrgica de celdas en Excel existente requiere confirmación.',
+            requiresConfirmation: true,
+            taintedTurn: tainted,
+            resolvedPaths
+          };
+        }
+        return {
+          decision: 'allow',
+          allowSession: true,
+          riskReason: 'Edición de celdas dentro de carpeta autorizada.',
+          requiresConfirmation: false,
+          taintedTurn: tainted,
+          resolvedPaths
+        };
+      }
+
+      if (toolName === 'meeting_minutes') {
+        const op = String(args?.operation || 'analyze_and_export').toLowerCase();
+        if (op === 'list' || op === 'analyze') {
+          return {
+            decision: 'allow',
+            allowSession: true,
+            riskReason: 'Análisis o consulta segura de actas de reuniones.',
+            requiresConfirmation: false,
+            taintedTurn: tainted
+          };
+        }
+        const resolvedPaths: Record<string, ISafePathResult> = {};
+        if (typeof args?.outputPath === 'string' && args.outputPath.trim()) {
+          const ext = args?.format === 'pdf' ? '.pdf' : '.docx';
+          const resolvedOut = combineProjectFolderAndTargetPath(
+            args.outputPath.trim(),
+            'Reuniones',
+            ext
+          );
+          const checked = resolveSafeWorkspacePath({
+            targetPath: resolvedOut,
+            workspacePath,
+            authorizedRoots,
+            operation: 'write'
+          });
+          resolvedPaths.outputPath = checked;
+          if (checked.exists) {
+            return {
+              decision: 'confirm',
+              allowSession: false,
+              riskReason: 'Sobrescritura de acta de reunión existente requiere confirmación.',
+              requiresConfirmation: true,
+              taintedTurn: tainted,
+              resolvedPaths
+            };
+          }
+        }
+        if (
+          args?.exportToNotion ||
+          args?.scheduleCalendar ||
+          args?.operation === 'export_notion' ||
+          args?.operation === 'schedule_followups' ||
+          args?.action === 'export_notion' ||
+          args?.action === 'schedule_followups'
+        ) {
+          return {
+            decision: 'confirm',
+            allowSession: !tainted,
+            riskReason: 'Publicar el acta en Notion o crear eventos en Google Calendar requiere confirmación.',
+            requiresConfirmation: true,
+            taintedTurn: tainted,
+            resolvedPaths
+          };
+        }
+        return {
+          decision: 'allow',
+          allowSession: true,
+          riskReason: 'Extracción de acta y creación en carpeta Reuniones dentro del workspace.',
           requiresConfirmation: false,
           taintedTurn: tainted,
           resolvedPaths

@@ -573,6 +573,19 @@ class MainActivity : FragmentActivity() {
                   vm.executePcRemoteCommand(prompt = prompt, kind = kind, addUserBubble = true)
                 },
                 onRespondPcApproval = vm::respondPcRemoteApproval,
+                onOpenMeetingsBriefing = { tab -> vm.setMeetingsBriefingSheetVisible(true, tab) },
+                onDismissMeetingsBriefing = { vm.setMeetingsBriefingSheetVisible(false) },
+                onSelectMeetingsTab = vm::selectMeetingsSheetTab,
+                onUpdateMeetingTitle = vm::updateActiveMeetingTitle,
+                onUpdateMeetingDraftNote = vm::updateMeetingDraftNote,
+                onAddMeetingNote = { note -> vm.appendMeetingNote(note) },
+                onRemoveMeetingNote = vm::removeMeetingNoteAt,
+                onDictateMeetingNote = vm::requestMeetingNoteDictation,
+                onClearMeetingSession = vm::clearMeetingSession,
+                onFinalizeMeeting = vm::finalizeMobileMeeting,
+                onToggleBriefingSpeakAloud = vm::updateDailyBriefingSpeakAloud,
+                onUpdateBriefingTime = vm::updateDailyBriefingTime,
+                onRunDailyBriefing = { speak -> vm.runMobileDailyBriefing(speak) },
               )
           }
         }

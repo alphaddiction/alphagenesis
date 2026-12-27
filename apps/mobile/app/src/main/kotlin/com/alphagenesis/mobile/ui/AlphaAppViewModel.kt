@@ -110,6 +110,14 @@ data class AlphaUiState(
   val pendingPcApproval: PcRemoteApproval? = null,
   val showPcSheet: Boolean = false,
   val pcRemoteStatusNote: String? = null,
+  val showMeetingsBriefingSheet: Boolean = false,
+  val meetingsSheetTab: Int = 0,
+  val activeMeetingTitle: String = "",
+  val meetingNotes: List<String> = emptyList(),
+  val meetingDraftNote: String = "",
+  val meetingVoiceCapturing: Boolean = false,
+  val dailyBriefingSpeakAloud: Boolean = true,
+  val dailyBriefingTimeHHmm: String = "08:30",
 )
 
 class AlphaAppViewModel(
@@ -118,7 +126,7 @@ class AlphaAppViewModel(
   private val voice: VoiceController = NoopVoiceController(),
   private val updater: UpdateController = NoopUpdateController(),
   private val deviceModelLabel: String = "Android Mobile",
-  private val appVersion: String = "0.1.24",
+  private val appVersion: String = "0.2.0",
   private val splashDelayMs: Long = 1200L,
   private val startVoiceImmediately: Boolean = false,
 ) : ViewModel() {
@@ -151,6 +159,7 @@ class AlphaAppViewModel(
   private var hasMicPermission = false
   private var awaitingWakeFollowUp = false
   private var awaitingCallVoiceConfirm = false
+  private var capturingMeetingVoiceNote = false
   private val affectiveTracker = AffectiveSessionTracker()
   private var recentGatewayErrorsCount = 0
   private var foregroundSilenceRetries = 0
@@ -1376,6 +1385,17 @@ class AlphaAppViewModel(
           if (prefs.emotionalAdaptationEnabled && prefs.voiceProsodyAnalysisEnabled) rawTurnSignals
           else null
 
+        if (capturingMeetingVoiceNote) {
+          capturingMeetingVoiceNote = false
+          val cleanNote = spoken.trim()
+          _uiState.update { it.copy(meetingVoiceCapturing = false) }
+          if (cleanNote.isNotBlank()) {
+            appendMeetingNote(cleanNote)
+            _uiState.update { it.copy(liveSubtitleText = "Apuntado en reunión: $cleanNote") }
+          }
+          return@startListening
+        }
+
         // 1. Si hay una confirmación de llamada abierta (número no guardado), atender respuesta por voz al instante (0 cuota).
         val pendingCall = st.pendingCallConfirmation
         if (pendingCall != null) {
@@ -2057,7 +2077,146 @@ class AlphaAppViewModel(
     }
   }
 
+  fun setMeetingsBriefingSheetVisible(visible: Boolean, initialTab: Int = 0) {
+    if (!visible) {
+      capturingMeetingVoiceNote = false
+    }
+    _uiState.update {
+      it.copy(
+        showMeetingsBriefingSheet = visible,
+        meetingsSheetTab = initialTab.coerceIn(0, 1),
+        meetingVoiceCapturing = if (visible) it.meetingVoiceCapturing else false,
+      )
+    }
+  }
+
+  fun selectMeetingsSheetTab(tab: Int) {
+    _uiState.update { it.copy(meetingsSheetTab = tab.coerceIn(0, 1)) }
+  }
+
+  fun updateActiveMeetingTitle(title: String) {
+    _uiState.update { it.copy(activeMeetingTitle = title.take(120)) }
+  }
+
+  fun updateMeetingDraftNote(note: String) {
+    _uiState.update { it.copy(meetingDraftNote = note.take(2000)) }
+  }
+
+  fun appendMeetingNote(note: String = _uiState.value.meetingDraftNote) {
+    val clean = note.trim()
+    if (clean.isBlank()) return
+    val entry = "[${nowHourLabel()}] $clean"
+    _uiState.update {
+      it.copy(
+        meetingNotes = (it.meetingNotes + entry).take(80),
+        meetingDraftNote = if (note == it.meetingDraftNote) "" else it.meetingDraftNote,
+      )
+    }
+  }
+
+  fun removeMeetingNoteAt(index: Int) {
+    _uiState.update { st ->
+      if (index !in st.meetingNotes.indices) return@update st
+      val next = st.meetingNotes.toMutableList().also { it.removeAt(index) }
+      st.copy(meetingNotes = next)
+    }
+  }
+
+  fun clearMeetingSession() {
+    capturingMeetingVoiceNote = false
+    _uiState.update {
+      it.copy(
+        activeMeetingTitle = "",
+        meetingNotes = emptyList(),
+        meetingDraftNote = "",
+        meetingVoiceCapturing = false,
+      )
+    }
+  }
+
+  fun requestMeetingNoteDictation() {
+    capturingMeetingVoiceNote = true
+    _uiState.update { it.copy(meetingVoiceCapturing = true) }
+    _effects.tryEmit(MobileUiEffect.RequestMicAndStartVoice)
+  }
+
+  fun updateDailyBriefingSpeakAloud(enabled: Boolean) {
+    _uiState.update { it.copy(dailyBriefingSpeakAloud = enabled) }
+  }
+
+  fun updateDailyBriefingTime(timeHHmm: String) {
+    val clean = timeHHmm.trim().take(5)
+    _uiState.update { it.copy(dailyBriefingTimeHHmm = clean) }
+  }
+
+  fun finalizeMobileMeeting(saveOnPcIfOnline: Boolean) {
+    val st = _uiState.value
+    val combined = buildList {
+      addAll(st.meetingNotes)
+      val draft = st.meetingDraftNote.trim()
+      if (draft.isNotBlank()) add("[${nowHourLabel()}] $draft")
+    }
+    if (combined.isEmpty()) {
+      showHubError("Añade o dicta al menos un punto antes de generar el acta.")
+      return
+    }
+    val title = st.activeMeetingTitle.trim().ifBlank { "Reunión ${nowHourLabel()}" }
+    val rawTranscript = combined.joinToString("\n")
+    val pcReady = saveOnPcIfOnline && st.pcBridgeStatus.pcOnline && st.pcBridgeStatus.remoteEnabled
+    capturingMeetingVoiceNote = false
+
+    _uiState.update {
+      it.copy(
+        showMeetingsBriefingSheet = false,
+        meetingDraftNote = "",
+        meetingVoiceCapturing = false,
+      )
+    }
+
+    if (pcReady) {
+      val safeTranscript = rawTranscript.replace("\"", "'").take(4500)
+      executePcRemoteCommand(
+        prompt =
+          "Ejecuta la herramienta meeting_minutes con operation='analyze_and_export', format='word', title='$title' y transcript con estas notas literales para generar el acta en Word/PDF y extraer decisiones y tareas:\n$safeTranscript",
+        kind = "chat_task",
+        addUserBubble = true,
+      )
+    } else {
+      sendMessage(
+        overrideText =
+          "Modo Reunión ($title) · Analiza estas notas y devuélveme: 1) Resumen ejecutivo, 2) Decisiones clave, 3) Tareas asignadas y 4) Seguimiento. Para cada tarea o cita con fecha/hora clara añade al final [ACTION_REMINDER|...] o [ACTION_CALENDAR|...].\n\nNotas:\n$rawTranscript",
+      )
+    }
+  }
+
+  fun runMobileDailyBriefing(speakAloud: Boolean = _uiState.value.dailyBriefingSpeakAloud) {
+    val st = _uiState.value
+    _uiState.update {
+      it.copy(
+        dailyBriefingSpeakAloud = speakAloud,
+        showMeetingsBriefingSheet = false,
+      )
+    }
+    val pcReady = st.pcBridgeStatus.pcOnline && st.pcBridgeStatus.remoteEnabled
+    if (pcReady) {
+      executePcRemoteCommand(
+        prompt =
+          "Ejecuta la herramienta routine_briefing con operation='run_now' para recopilar mi agenda de Google Calendar, correos sin leer de Gmail, tareas de Notion y recordatorios locales, y devuélveme el briefing diario claro con guion corto para voz.",
+        kind = "chat_task",
+        addUserBubble = true,
+      )
+    } else {
+      val todayLabel = SimpleDateFormat("EEEE d 'de' MMMM, HH:mm", Locale.forLanguageTag("es-ES")).format(Date())
+      sendMessage(
+        overrideText =
+          "Briefing Diario de Pocket Mobile ($todayLabel): Organiza mi jornada en 3 puntos concretos usando mis recuerdos compartidos y prioridades pendientes, y termina con un guion hablado natural de menos de 30 segundos listo para escuchar.",
+        forceAutoSpeak = speakAloud,
+      )
+    }
+  }
+
   override fun onCleared() {
+    capturingMeetingVoiceNote = false
     affectiveTracker.clearAllSessions()
     voice.release()
     super.onCleared()

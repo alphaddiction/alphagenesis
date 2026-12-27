@@ -6,6 +6,9 @@ import { matchInstantVoiceCommand, InstantVoiceCommand } from '@/lib/voice-comma
 import { copyTextSafely } from '@/lib/clipboard';
 import { AlphaSelect } from '@/components/alpha/AlphaSelect';
 import { AuthGateScreen } from '@/components/alpha/AuthGateScreen';
+import { FileSpreadsheet, Sun } from 'lucide-react';
+import { OfficePreviewPane, IOfficeLivePreviewData } from '@/components/alpha/OfficePreviewPane';
+import { MeetingsRoutinesModal } from '@/components/alpha/MeetingsRoutinesModal';
 import {
   HelpConsentsModal,
   resolveUiPlanSummary,
@@ -157,6 +160,70 @@ export default function AlphaStandalonePage() {
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [isJarvisMode, setIsJarvisMode] = useState<boolean>(false);
   const [showWorkspacePanel, setShowWorkspacePanel] = useState<boolean>(true);
+  const [rightPaneMode, setRightPaneMode] = useState<'files' | 'preview'>('files');
+  const [officePreview, setOfficePreview] = useState<IOfficeLivePreviewData | null>(null);
+  const officePreviewRef = useRef<IOfficeLivePreviewData | null>(null);
+  const [officePreviewLoading, setOfficePreviewLoading] = useState<boolean>(false);
+  const [officePreviewError, setOfficePreviewError] = useState<string>('');
+  const [showMeetingsModal, setShowMeetingsModal] = useState<boolean>(false);
+  const [meetingsModalTab, setMeetingsModalTab] = useState<'meetings' | 'routines'>('meetings');
+  const meetingCaptureResolverRef = useRef<((transcript: string) => void) | null>(null);
+
+  useEffect(() => {
+    officePreviewRef.current = officePreview;
+  }, [officePreview]);
+
+  const isOfficePreviewSupportedPath = (filePath: string) =>
+    /\.(xlsx?|xlsm|csv|docx?|pdf)$/i.test(String(filePath || '').trim());
+
+  const loadOfficePreview = async (targetPath: string, sheetName?: string, switchPane = true) => {
+    if (!targetPath || typeof window === 'undefined' || !window.alphaAPI?.officePreviewFile) return;
+    setOfficePreviewLoading(true);
+    setOfficePreviewError('');
+    if (switchPane) {
+      setShowWorkspacePanel(true);
+      setRightPaneMode('preview');
+    }
+    try {
+      const res = await window.alphaAPI.officePreviewFile({ targetPath, sheetName });
+      if (res?.ok && res.preview) {
+        setOfficePreview(res.preview as IOfficeLivePreviewData);
+      } else {
+        setOfficePreviewError(res?.error || 'No se pudo cargar la vista previa del documento.');
+      }
+    } catch (e: any) {
+      setOfficePreviewError(e?.message || 'Error cargando vista previa Office.');
+    } finally {
+      setOfficePreviewLoading(false);
+    }
+  };
+
+  const captureMeetingVoiceSegment = (): Promise<string> => {
+    return new Promise((resolve) => {
+      if (meetingCaptureResolverRef.current) {
+        try {
+          meetingCaptureResolverRef.current('');
+        } catch {}
+      }
+      let settled = false;
+      const timeoutId = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        meetingCaptureResolverRef.current = null;
+        voiceManager.stopListening();
+        resolve('');
+      }, 12000);
+      meetingCaptureResolverRef.current = (transcript: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        meetingCaptureResolverRef.current = null;
+        voiceManager.stopListening();
+        resolve(transcript.trim());
+      };
+      void voiceManager.startListening();
+    });
+  };
   
   // Workspace States
   const [workspaces, setWorkspaces] = useState<any[]>([]);
@@ -856,6 +923,23 @@ export default function AlphaStandalonePage() {
           void voiceManager.speak(`Recordatorio: ${title}. ${body !== title ? body : ''}`);
         }
       });
+
+      window.alphaAPI.onEvent?.('routine-briefing-triggered', (payload: { routine?: any; report?: any }) => {
+        const report = payload?.report;
+        if (!report?.markdownSummary) return;
+        addLog(`Rutina diaria: "${report.routineTitle || 'Briefing'}" ejecutada.`);
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: report.markdownSummary,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          }
+        ]);
+        if (payload?.routine?.speakAloud !== false && report.spokenScript && soundEnabledRef.current) {
+          void voiceManager.speak(report.spokenScript);
+        }
+      });
       window.alphaAPI.voiceSttGetPreferences?.().then((prefs) => {
         if (prefs) setSttPrefs(prefs);
       }).catch(console.error);
@@ -924,6 +1008,14 @@ export default function AlphaStandalonePage() {
           };
           return updated;
         });
+        if (isOfficePreviewSupportedPath(data.createdFileItem.filePath)) {
+          const sameDoc = officePreviewRef.current?.path === data.createdFileItem.filePath;
+          void loadOfficePreview(
+            data.createdFileItem.filePath,
+            sameDoc ? officePreviewRef.current?.activeSheet : undefined,
+            true
+          );
+        }
       }
 
       if (data.mediaItem && data.mediaItem.base64) {
@@ -1091,6 +1183,12 @@ export default function AlphaStandalonePage() {
         setVoiceError('');
         setHasFailedRecording(false);
         if (isFinal) {
+          if (meetingCaptureResolverRef.current) {
+            const captureResolve = meetingCaptureResolverRef.current;
+            meetingCaptureResolverRef.current = null;
+            captureResolve(transcript);
+            return;
+          }
           addLog(`Sensory: Voz reconocida -> "${transcript}"`);
           if (matchStopWord(transcript, stopWordRef.current)) {
             shouldRearmMicRef.current = false;
@@ -2755,6 +2853,9 @@ export default function AlphaStandalonePage() {
 
   const handleFsFileSelect = async (filePath: string) => {
     if (window.alphaAPI) {
+      if (isOfficePreviewSupportedPath(filePath)) {
+        void loadOfficePreview(filePath, undefined, true);
+      }
       setDocLoading(true);
       setSelectedFsFile(filePath);
       try {
@@ -3800,6 +3901,30 @@ export default function AlphaStandalonePage() {
               <>
                 <button
                   type="button"
+                  onClick={() => {
+                    setMeetingsModalTab('meetings');
+                    setShowMeetingsModal(true);
+                  }}
+                  title="Modo Reuniones: grabar, transcribir, extraer acuerdos y exportar acta"
+                  className="px-2.5 py-2 rounded-xl border bg-white/[0.02] border-white/10 text-gray-300 hover:border-purple-500/35 hover:text-white text-[10px] font-mono font-bold uppercase tracking-wider transition-all flex items-center gap-1.5"
+                >
+                  <Mic className="w-3.5 h-3.5 text-rose-400" />
+                  <span>Reuniones</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMeetingsModalTab('routines');
+                    setShowMeetingsModal(true);
+                  }}
+                  title="Rutinas automáticas y Briefing diario (Calendar, Gmail, Notion)"
+                  className="px-2.5 py-2 rounded-xl border bg-white/[0.02] border-white/10 text-gray-300 hover:border-amber-400/35 hover:text-white text-[10px] font-mono font-bold uppercase tracking-wider transition-all flex items-center gap-1.5"
+                >
+                  <Sun className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Briefing</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setIsJarvisMode((v) => !v)}
                   title={isJarvisMode ? "Volver al modo Chat con texto" : "Activar Modo Voz (100% voz sin texto)"}
                   className={`px-3 py-2 rounded-xl border text-[10px] font-mono font-bold uppercase tracking-wider transition-all duration-300 flex items-center gap-1.5 ${
@@ -4253,6 +4378,15 @@ export default function AlphaStandalonePage() {
                                       </span>
                                     </div>
                                     <div className="flex items-center gap-1.5">
+                                      {!isFolder && isOfficePreviewSupportedPath(fileItem.filePath) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void loadOfficePreview(fileItem.filePath, undefined, true)}
+                                          className="px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/35 text-[10px] font-mono text-purple-200 transition-all"
+                                        >
+                                          Vista previa
+                                        </button>
+                                      )}
                                       {!isFolder && (
                                         <button
                                           type="button"
@@ -4609,9 +4743,89 @@ export default function AlphaStandalonePage() {
               </div>
               </div>
 
-              {/* Filesystem Explorer Column */}
+              {/* Filesystem Explorer & Office Live Preview Column */}
               {showWorkspacePanel && (
-                <div className="lg:col-span-4 flex flex-col gap-4 overflow-y-auto min-h-0 pr-1">
+                <div className="lg:col-span-4 flex flex-col gap-3 overflow-y-auto min-h-0 pr-1">
+                  {/* Conmutador Archivos vs Vista Previa Office */}
+                  <div className="flex items-center gap-1.5 p-1 bg-[#070811] border border-white/10 rounded-xl shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setRightPaneMode('files')}
+                      className={`flex-1 py-1.5 px-2.5 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                        rightPaneMode === 'files'
+                          ? 'bg-purple-600/25 border border-purple-500/40 text-white'
+                          : 'text-gray-400 hover:text-gray-200'
+                      }`}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-purple-300" />
+                      <span>Archivos</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRightPaneMode('preview')}
+                      className={`flex-1 py-1.5 px-2.5 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                        rightPaneMode === 'preview'
+                          ? 'bg-cyan-500/20 border border-cyan-500/40 text-cyan-100'
+                          : 'text-gray-400 hover:text-gray-200'
+                      }`}
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
+                      <span>Vista Office</span>
+                      {officePreview && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                      )}
+                    </button>
+                  </div>
+
+                  {rightPaneMode === 'preview' ? (
+                    <div className="flex-grow min-h-[440px]">
+                      <OfficePreviewPane
+                        preview={officePreview}
+                        loading={officePreviewLoading}
+                        error={officePreviewError}
+                        onRefresh={() => {
+                          if (officePreview?.path) {
+                            void loadOfficePreview(officePreview.path, officePreview.activeSheet, false);
+                          }
+                        }}
+                        onSelectSheet={(sheetName) => {
+                          if (officePreview?.path) {
+                            void loadOfficePreview(officePreview.path, sheetName, false);
+                          }
+                        }}
+                        onUpdateExcelCell={async (cellRef, value) => {
+                          if (!officePreview?.path || !window.alphaAPI?.officeUpdateExcelCell) return;
+                          const res = await window.alphaAPI.officeUpdateExcelCell({
+                            targetPath: officePreview.path,
+                            sheetName: officePreview.activeSheet,
+                            cell: cellRef,
+                            value
+                          });
+                          if (res?.updated) {
+                            addLog(`Office Live: Celda ${cellRef} actualizada en "${officePreview.fileName}".`);
+                            await loadOfficePreview(officePreview.path, officePreview.activeSheet, false);
+                          } else if (res?.error) {
+                            setOfficePreviewError(res.error);
+                          }
+                        }}
+                        onAskAiChange={(promptText) => {
+                          setActiveTab('chat');
+                          void handleSendMessage(promptText);
+                        }}
+                        onOpenExternal={async (revealFolder) => {
+                          if (!officePreview?.path) return;
+                          const res = await window.alphaAPI?.openAuthorizedPath?.({
+                            targetPath: officePreview.path,
+                            revealFolder
+                          });
+                          if (res && !res.ok && res.error) {
+                            setOfficePreviewError(res.error);
+                          }
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <>
                 {/* Panel de exploración de archivos */}
                 <div className="p-5 bg-gradient-to-b from-[#0b0c16] to-[#06060c] border border-white/5 rounded-2xl">
                   <div className="flex justify-between items-center mb-3">
@@ -4705,6 +4919,8 @@ export default function AlphaStandalonePage() {
                     </div>
                   )}
                 </div>
+                    </>
+                  )}
               </div>
               )}
             </div>
@@ -9001,6 +9217,42 @@ export default function AlphaStandalonePage() {
         }}
         activePlanSummary={uiPlan}
         initialTopic={helpInitialTopic}
+      />
+
+      {/* Modal de Modo Reuniones y Rutinas / Briefing Diario */}
+      <MeetingsRoutinesModal
+        isOpen={showMeetingsModal}
+        initialTab={meetingsModalTab}
+        onClose={() => setShowMeetingsModal(false)}
+        onOpenOfficePreview={(filePath) => {
+          setActiveTab('chat');
+          void loadOfficePreview(filePath, undefined, true);
+        }}
+        onPostAssistantCard={(markdownText, createdFile) => {
+          const normalizedAttachment: ICreatedFileAttachment | undefined = createdFile
+            ? {
+                kind: createdFile.kind === 'pdf' ? 'pdf' : 'word',
+                filePath: createdFile.filePath,
+                fileName: createdFile.fileName,
+                folderPath: createdFile.filePath.replace(/[\\/][^\\/]+$/, '')
+              }
+            : undefined;
+          setMessages((prev) => [
+            ...prev,
+            {
+              role: 'assistant',
+              content: markdownText,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              ...(normalizedAttachment ? { createdFiles: [normalizedAttachment] } : {})
+            }
+          ]);
+        }}
+        onSpeakText={(text) => {
+          if (soundEnabledRef.current) {
+            void voiceManager.speak(text);
+          }
+        }}
+        onCaptureVoiceSegment={captureMeetingVoiceSegment}
       />
 
       {/* Modal de Estado de Modo de Emergencia (Fase 2) */}

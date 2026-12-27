@@ -18,6 +18,8 @@ import { discordGuildStore } from '../discord/discord-guild-store';
 import { CreatorAuthority } from '../creator/creator-authority';
 import { desktopTimerService } from '../timers/desktop-timer-service';
 import { agendaReminderService } from '../timers/agenda-reminder-service';
+import { routineBriefingService } from '../timers/routine-briefing-service';
+import { meetingService } from '../meetings/meeting-service';
 import { diagnosticsCollector } from '../../diagnostics';
 import {
   capabilityPolicyEngine,
@@ -646,6 +648,32 @@ export class ActionToolBridge {
               }
             },
             required: ['outputPath', 'sheets']
+          }
+        },
+        {
+          name: 'office_edit_excel_cells',
+          description:
+            'Edita celdas o fórmulas concretas (=SUM, =AVERAGE, importes o textos) dentro de un archivo Excel (.xlsx) existente sin reconstruir ni perder el diseño del libro. Requiere confirmación del usuario.',
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              path: { type: 'STRING', description: 'Ruta del archivo .xlsx a modificar.' },
+              sheetName: { type: 'STRING', description: 'Opcional: nombre de la hoja (por defecto la primera).' },
+              updates: {
+                type: 'ARRAY',
+                description: 'Lista de cambios de celdas [{ cell: "D5", value: "450" }, { cell: "E12", value: "=SUM(E5:E11)" }].',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    cell: { type: 'STRING', description: 'Referencia de celda (ej: "C8").' },
+                    value: { type: 'STRING', description: 'Nuevo valor numérico, texto o fórmula (=...).' },
+                    numFmt: { type: 'STRING', description: 'Opcional: formato Excel (ej: "#,##0.00 €").' }
+                  },
+                  required: ['cell', 'value']
+                }
+              }
+            },
+            required: ['path', 'updates']
           }
         },
         {
@@ -1325,6 +1353,51 @@ export class ActionToolBridge {
         }
       );
     }
+
+    baseTools.push(
+      {
+        name: 'meeting_minutes',
+        description:
+          'Modo Reuniones: analiza notas o transcripción de una reunión para extraer resumen ejecutivo, acuerdos, responsables y plazos, y exporta un acta real en Word (.docx) o PDF (.pdf) en el workspace (y opcionalmente Notion o Calendar).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            operation: {
+              type: 'STRING',
+              description: '"analyze_and_export" (defecto), "analyze" o "list".'
+            },
+            title: { type: 'STRING', description: 'Título de la reunión.' },
+            transcript: { type: 'STRING', description: 'Notas o transcripción completa de la reunión.' },
+            format: { type: 'STRING', description: '"word" (defecto) o "pdf".' },
+            outputPath: { type: 'STRING', description: 'Nombre o ruta opcional del archivo de acta.' },
+            exportToNotion: { type: 'BOOLEAN', description: 'Publicar también en Notion si está conectado.' },
+            scheduleCalendar: { type: 'BOOLEAN', description: 'Agendar citas y tareas con fecha.' }
+          }
+        }
+      },
+      {
+        name: 'routine_briefing',
+        description:
+          'Rutinas y Briefing Diario: genera al instante el resumen matutino/del día (agenda Google Calendar, correos urgentes Gmail, Notion y recordatorios locales) o configura la hora automática del briefing diario.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            operation: {
+              type: 'STRING',
+              description: '"run_now" (generar briefing hoy), "list" (ver rutinas) o "configure" (activar/ajustar hora).'
+            },
+            enabled: { type: 'BOOLEAN', description: 'Activar o pausar rutina diaria automática.' },
+            timeHHmm: { type: 'STRING', description: 'Hora local diaria formato 24h (ej: "08:30").' },
+            speakAloud: { type: 'BOOLEAN', description: 'Leer el briefing en voz alta al generarlo.' },
+            includeCalendar: { type: 'BOOLEAN' },
+            includeGmail: { type: 'BOOLEAN' },
+            includeNotion: { type: 'BOOLEAN' },
+            includeReminders: { type: 'BOOLEAN' }
+          },
+          required: ['operation']
+        }
+      }
+    );
 
     const isVscodeEnabled =
       options?.vscodeBridgeEnabled !== undefined
@@ -2969,6 +3042,31 @@ export class ActionToolBridge {
           break;
         }
 
+        case 'office_edit_excel_cells': {
+          result = await this.runExecutorAction({
+            executorId: 'office',
+            name: 'office:edit_excel_cells',
+            description: `Editar celdas en Excel ${toolArgs?.path || ''}`,
+            workspacePath,
+            parameters: {
+              operation: 'edit_excel_cells',
+              path: policy.resolvedPaths?.target?.canonicalPath || toolArgs?.path,
+              authorizedRoots,
+              authorizedReadFiles: effectiveAuthorizedReadFiles,
+              sheetName: toolArgs?.sheetName,
+              updates: toolArgs?.updates
+            },
+            requestId,
+            toolName
+          });
+          this.publishCreatedFileEvent(
+            requestId,
+            'excel',
+            (result as any)?.path || policy.resolvedPaths?.target?.canonicalPath
+          );
+          break;
+        }
+
         case 'office_create_word': {
           result = await this.runExecutorAction({
             executorId: 'office',
@@ -3589,6 +3687,86 @@ export class ActionToolBridge {
             }
           });
           result = { updated: true, changelog: next.changelog };
+          break;
+        }
+
+        case 'meeting_minutes': {
+          const op = String(toolArgs?.operation || 'analyze_and_export').toLowerCase();
+          if (op === 'list') {
+            result = { meetings: meetingService.listMeetings().slice(0, 10) };
+            break;
+          }
+          const session = await meetingService.finalizeAndAnalyzeMeeting({
+            title: toolArgs?.title ? String(toolArgs.title) : undefined,
+            rawTranscript: toolArgs?.transcript ? String(toolArgs.transcript) : undefined,
+            source: 'desktop'
+          });
+          let exported: { path: string; fileName: string; format: 'word' | 'pdf' } | null = null;
+          if (op !== 'analyze') {
+            const fmt = String(toolArgs?.format || 'word').toLowerCase() === 'pdf' ? 'pdf' : 'word';
+            exported = await meetingService.exportMeetingDocument({
+              meetingId: session.meetingId,
+              format: fmt,
+              workspacePath,
+              authorizedRoots,
+              outputPath: policy.resolvedPaths?.outputPath?.canonicalPath || toolArgs?.outputPath
+            });
+            this.publishCreatedFileEvent(requestId, fmt === 'pdf' ? 'pdf' : 'word', exported.path);
+          }
+          let notionRes: unknown = null;
+          if (toolArgs?.exportToNotion) {
+            notionRes = await meetingService.exportMeetingToNotion({ meetingId: session.meetingId });
+          }
+          let followUpRes: unknown = null;
+          if (toolArgs?.scheduleCalendar) {
+            followUpRes = await meetingService.scheduleMeetingFollowUps({
+              meetingId: session.meetingId,
+              createCalendarEvents: true
+            });
+          }
+          result = {
+            meeting: session,
+            ...(exported ? { exported } : {}),
+            ...(notionRes ? { notion: notionRes } : {}),
+            ...(followUpRes ? { followUps: followUpRes } : {})
+          };
+          break;
+        }
+
+        case 'routine_briefing': {
+          const op = String(toolArgs?.operation || 'run_now').toLowerCase();
+          if (op === 'list') {
+            result = {
+              routines: routineBriefingService.listRoutines(),
+              latestBriefing: routineBriefingService.getLatestBriefing()
+            };
+            break;
+          }
+          if (op === 'configure') {
+            const updated = routineBriefingService.upsertRoutine({
+              routineId: 'morning_briefing',
+              ...(typeof toolArgs?.enabled === 'boolean' ? { enabled: toolArgs.enabled } : {}),
+              ...(typeof toolArgs?.timeHHmm === 'string' ? { timeHHmm: toolArgs.timeHHmm } : {}),
+              ...(typeof toolArgs?.speakAloud === 'boolean' ? { speakAloud: toolArgs.speakAloud } : {}),
+              ...(typeof toolArgs?.includeCalendar === 'boolean' ? { includeCalendar: toolArgs.includeCalendar } : {}),
+              ...(typeof toolArgs?.includeGmail === 'boolean' ? { includeGmail: toolArgs.includeGmail } : {}),
+              ...(typeof toolArgs?.includeNotion === 'boolean' ? { includeNotion: toolArgs.includeNotion } : {}),
+              ...(typeof toolArgs?.includeReminders === 'boolean' ? { includeReminders: toolArgs.includeReminders } : {})
+            });
+            result = { updated: true, routine: updated };
+            break;
+          }
+          const report = await routineBriefingService.runBriefingNow({
+            speakAloud: typeof toolArgs?.speakAloud === 'boolean' ? toolArgs.speakAloud : undefined
+          });
+          result = {
+            briefingId: report.briefingId,
+            generatedAt: report.generatedAt,
+            counts: report.counts,
+            sourcesUsed: report.sourcesUsed,
+            spokenScript: report.spokenScript,
+            markdownSummary: report.markdownSummary
+          };
           break;
         }
 

@@ -89,13 +89,20 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import android.util.Base64
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -234,6 +241,19 @@ fun AlphaMobileScreen(
   onRefreshPcStatus: () -> Unit = {},
   onSendPcCommand: (String, String) -> Unit = { _, _ -> },
   onRespondPcApproval: (String) -> Unit = {},
+  onOpenMeetingsBriefing: (Int) -> Unit = {},
+  onDismissMeetingsBriefing: () -> Unit = {},
+  onSelectMeetingsTab: (Int) -> Unit = {},
+  onUpdateMeetingTitle: (String) -> Unit = {},
+  onUpdateMeetingDraftNote: (String) -> Unit = {},
+  onAddMeetingNote: (String) -> Unit = {},
+  onRemoveMeetingNote: (Int) -> Unit = {},
+  onDictateMeetingNote: () -> Unit = {},
+  onClearMeetingSession: () -> Unit = {},
+  onFinalizeMeeting: (Boolean) -> Unit = {},
+  onToggleBriefingSpeakAloud: (Boolean) -> Unit = {},
+  onUpdateBriefingTime: (String) -> Unit = {},
+  onRunDailyBriefing: (Boolean) -> Unit = {},
 ) {
   val listState = rememberLazyListState()
   @Suppress("DEPRECATION")
@@ -271,6 +291,7 @@ fun AlphaMobileScreen(
         onToggleAutoSpeak = onToggleAutoSpeak,
         onOpenControls = onOpenControls,
         onOpenPcSheet = onOpenPcSheet,
+        onOpenMeetingsBriefing = { onOpenMeetingsBriefing(0) },
       )
 
       HorizontalDivider(color = ObsidianBorderSoft, thickness = 1.dp)
@@ -408,6 +429,7 @@ fun AlphaMobileScreen(
           onRemoveAttachment = onRemoveAttachment,
           onSwitchToChat = onToggleVoiceChatMode,
           onExecuteAction = onExecuteMobileAction,
+          onOpenMeetingsBriefing = onOpenMeetingsBriefing,
         )
       } else {
         Box(
@@ -422,6 +444,7 @@ fun AlphaMobileScreen(
               voiceStageState = voiceStageState,
               onQuickPrompt = { promptText -> onSendMessage(promptText) },
               onQuickPhotoPrompt = onTakePhoto,
+              onOpenMeetingsBriefing = onOpenMeetingsBriefing,
             )
           } else {
             LazyColumn(
@@ -507,6 +530,24 @@ fun AlphaMobileScreen(
         onRespondApproval = onRespondPcApproval,
       )
     }
+
+    if (uiState.showMeetingsBriefingSheet) {
+      MeetingsBriefingModalSheet(
+        uiState = uiState,
+        onDismiss = onDismissMeetingsBriefing,
+        onSelectTab = onSelectMeetingsTab,
+        onUpdateMeetingTitle = onUpdateMeetingTitle,
+        onUpdateMeetingDraftNote = onUpdateMeetingDraftNote,
+        onAddMeetingNote = onAddMeetingNote,
+        onRemoveMeetingNote = onRemoveMeetingNote,
+        onDictateMeetingNote = onDictateMeetingNote,
+        onClearMeetingSession = onClearMeetingSession,
+        onFinalizeMeeting = onFinalizeMeeting,
+        onToggleBriefingSpeakAloud = onToggleBriefingSpeakAloud,
+        onUpdateBriefingTime = onUpdateBriefingTime,
+        onRunDailyBriefing = onRunDailyBriefing,
+      )
+    }
   }
 }
 
@@ -519,6 +560,7 @@ private fun MobileTopBar(
   onToggleAutoSpeak: () -> Unit,
   onOpenControls: () -> Unit,
   onOpenPcSheet: () -> Unit,
+  onOpenMeetingsBriefing: () -> Unit,
 ) {
   val plan = uiState.session.planSnapshot
   val shortPlanName =
@@ -674,6 +716,18 @@ private fun MobileTopBar(
       }
 
       IconButton(
+        onClick = onOpenMeetingsBriefing,
+        modifier = Modifier.size(34.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Groups,
+          contentDescription = "Reuniones y Briefing Diario",
+          tint = AlphaGold,
+          modifier = Modifier.size(19.dp),
+        )
+      }
+
+      IconButton(
         onClick = onOpenControls,
         modifier =
           Modifier.size(36.dp)
@@ -712,6 +766,7 @@ private fun VoiceModeStage(
   onRemoveAttachment: () -> Unit,
   onSwitchToChat: () -> Unit,
   onExecuteAction: (MobileActionItem) -> Unit,
+  onOpenMeetingsBriefing: (Int) -> Unit,
 ) {
   var showMediaMenu by remember { mutableStateOf(false) }
   val firstName = uiState.session.username.trim().substringBefore(' ').ifBlank { "Alpha" }
@@ -913,6 +968,22 @@ private fun VoiceModeStage(
         activeColor = AlphaPurpleSoft,
         onClick = onToggleSubtitles,
       )
+
+      VoiceControlChip(
+        icon = Icons.Rounded.Groups,
+        label = "Reunión",
+        active = false,
+        activeColor = AlphaCoral,
+        onClick = { onOpenMeetingsBriefing(0) },
+      )
+
+      VoiceControlChip(
+        icon = Icons.Rounded.WbSunny,
+        label = "Briefing",
+        active = false,
+        activeColor = AlphaGold,
+        onClick = { onOpenMeetingsBriefing(1) },
+      )
     }
   }
 }
@@ -1103,6 +1174,7 @@ private fun ChatEmptyStage(
   voiceStageState: VoiceStageState,
   onQuickPrompt: (String) -> Unit,
   onQuickPhotoPrompt: () -> Unit,
+  onOpenMeetingsBriefing: (Int) -> Unit,
 ) {
   val firstName = username.trim().substringBefore(' ').ifBlank { "amigo" }
 
@@ -1146,6 +1218,12 @@ private fun ChatEmptyStage(
       modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
     ) {
       PocketActionChip("Resumir foto o recibo", onQuickPhotoPrompt)
+      PocketActionChip("Modo Reunión") {
+        onOpenMeetingsBriefing(0)
+      }
+      PocketActionChip("Briefing Diario") {
+        onOpenMeetingsBriefing(1)
+      }
       PocketActionChip("Redactar WhatsApp rápido") {
         onQuickPrompt("Ayúdame a redactar un WhatsApp breve para confirmar una cita.")
       }
@@ -2154,6 +2232,367 @@ private fun PcRemoteSheet(
                   )
                 }
               }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun MeetingsBriefingModalSheet(
+  uiState: AlphaUiState,
+  onDismiss: () -> Unit,
+  onSelectTab: (Int) -> Unit,
+  onUpdateMeetingTitle: (String) -> Unit,
+  onUpdateMeetingDraftNote: (String) -> Unit,
+  onAddMeetingNote: (String) -> Unit,
+  onRemoveMeetingNote: (Int) -> Unit,
+  onDictateMeetingNote: () -> Unit,
+  onClearMeetingSession: () -> Unit,
+  onFinalizeMeeting: (Boolean) -> Unit,
+  onToggleBriefingSpeakAloud: (Boolean) -> Unit,
+  onUpdateBriefingTime: (String) -> Unit,
+  onRunDailyBriefing: (Boolean) -> Unit,
+) {
+  val pcOnline = uiState.pcBridgeStatus.pcOnline && uiState.pcBridgeStatus.remoteEnabled
+  var exportToPcWord by remember(pcOnline) { mutableStateOf(pcOnline) }
+
+  Box(
+    modifier =
+      Modifier.fillMaxSize()
+        .background(Color(0xF507070E))
+        .clickable(enabled = false) {}
+        .padding(horizontal = 16.dp, vertical = 14.dp),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxSize().widthIn(max = 560.dp).align(Alignment.TopCenter),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = if (uiState.meetingsSheetTab == 0) Icons.Rounded.Groups else Icons.Rounded.WbSunny,
+            contentDescription = null,
+            tint = if (uiState.meetingsSheetTab == 0) AlphaCoral else AlphaGold,
+            modifier = Modifier.size(22.dp),
+          )
+          Text(
+            text = "Reuniones & Briefing Diario",
+            color = TextPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+        IconButton(onClick = onDismiss) {
+          Icon(Icons.Rounded.Close, contentDescription = "Cerrar", tint = TextMuted)
+        }
+      }
+
+      Row(
+        modifier =
+          Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(ObsidianSurface)
+            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        val selectReunion = uiState.meetingsSheetTab == 0
+        Box(
+          modifier =
+            Modifier.weight(1f)
+              .clip(RoundedCornerShape(10.dp))
+              .background(if (selectReunion) AlphaIndigo.copy(alpha = 0.28f) else Color.Transparent)
+              .border(
+                1.dp,
+                if (selectReunion) AlphaIndigo.copy(alpha = 0.65f) else Color.Transparent,
+                RoundedCornerShape(10.dp),
+              )
+              .clickable { onSelectTab(0) }
+              .padding(vertical = 9.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          Text(
+            text = "Modo Reunión",
+            color = if (selectReunion) TextPrimary else TextMuted,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+        val selectBriefing = uiState.meetingsSheetTab == 1
+        Box(
+          modifier =
+            Modifier.weight(1f)
+              .clip(RoundedCornerShape(10.dp))
+              .background(if (selectBriefing) AlphaGold.copy(alpha = 0.20f) else Color.Transparent)
+              .border(
+                1.dp,
+                if (selectBriefing) AlphaGold.copy(alpha = 0.55f) else Color.Transparent,
+                RoundedCornerShape(10.dp),
+              )
+              .clickable { onSelectTab(1) }
+              .padding(vertical = 9.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          Text(
+            text = "Briefing Diario",
+            color = if (selectBriefing) TextPrimary else TextMuted,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+      }
+
+      Column(
+        modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        if (uiState.meetingsSheetTab == 0) {
+          OutlinedTextField(
+            value = uiState.activeMeetingTitle,
+            onValueChange = onUpdateMeetingTitle,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Título de la reunión (opcional)", color = TextMuted, fontSize = 12.sp) },
+            singleLine = true,
+            colors =
+              OutlinedTextFieldDefaults.colors(
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary,
+                focusedBorderColor = AlphaPurpleSoft,
+                unfocusedBorderColor = ObsidianBorder,
+              ),
+          )
+
+          OutlinedTextField(
+            value = uiState.meetingDraftNote,
+            onValueChange = onUpdateMeetingDraftNote,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Anota o dicta un punto, acuerdo o tarea...", color = TextMuted, fontSize = 12.sp) },
+            minLines = 2,
+            maxLines = 4,
+            colors =
+              OutlinedTextFieldDefaults.colors(
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary,
+                focusedBorderColor = AlphaCyan,
+                unfocusedBorderColor = ObsidianBorder,
+              ),
+          )
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = onDictateMeetingNote,
+              modifier = Modifier.weight(1f),
+              shape = RoundedCornerShape(12.dp),
+              border =
+                androidx.compose.foundation.BorderStroke(
+                  1.dp,
+                  if (uiState.meetingVoiceCapturing) AlphaCoral else AlphaCyan.copy(alpha = 0.6f),
+                ),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Mic,
+                contentDescription = null,
+                tint = if (uiState.meetingVoiceCapturing) AlphaCoral else AlphaCyan,
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(modifier = Modifier.size(6.dp))
+              Text(
+                text = if (uiState.meetingVoiceCapturing) "Escuchando..." else "Dictar punto",
+                color = TextPrimary,
+                fontSize = 12.sp,
+              )
+            }
+
+            Button(
+              onClick = { onAddMeetingNote(uiState.meetingDraftNote) },
+              enabled = uiState.meetingDraftNote.isNotBlank(),
+              modifier = Modifier.weight(1f),
+              shape = RoundedCornerShape(12.dp),
+              colors = ButtonDefaults.buttonColors(containerColor = AlphaIndigo),
+            ) {
+              Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.size(6.dp))
+              Text("Apuntar", color = TextPrimary, fontSize = 12.sp)
+            }
+          }
+
+          if (uiState.meetingNotes.isNotEmpty()) {
+            Column(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .clip(RoundedCornerShape(14.dp))
+                  .background(ObsidianCard)
+                  .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                  .padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text(
+                  text = "Notas capturadas (${uiState.meetingNotes.size})",
+                  color = TextPrimary,
+                  fontSize = 13.sp,
+                  fontWeight = FontWeight.Bold,
+                )
+                Text(
+                  text = "Limpiar",
+                  color = AlphaCoral,
+                  fontSize = 11.5.sp,
+                  modifier = Modifier.clickable(onClick = onClearMeetingSession),
+                )
+              }
+              uiState.meetingNotes.forEachIndexed { idx, line ->
+                Row(
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(ObsidianElevated)
+                      .padding(horizontal = 10.dp, vertical = 7.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Text(
+                    text = line,
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
+                  )
+                  IconButton(onClick = { onRemoveMeetingNote(idx) }, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Quitar nota", tint = TextMuted, modifier = Modifier.size(15.dp))
+                  }
+                }
+              }
+            }
+          }
+
+          if (pcOnline) {
+            Row(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .clip(RoundedCornerShape(14.dp))
+                  .background(ObsidianCard)
+                  .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                  .padding(horizontal = 12.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("Guardar acta Word/PDF en mi PC", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                  "Exporta también a Reuniones/ vía PC Bridge",
+                  color = TextMuted,
+                  fontSize = 11.sp,
+                )
+              }
+              Switch(
+                checked = exportToPcWord,
+                onCheckedChange = { exportToPcWord = it },
+                colors = SwitchDefaults.colors(checkedThumbColor = TextPrimary, checkedTrackColor = AlphaCyan),
+              )
+            }
+          }
+
+          Button(
+            onClick = { onFinalizeMeeting(exportToPcWord) },
+            enabled = uiState.meetingNotes.isNotEmpty() || uiState.meetingDraftNote.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AlphaEmerald),
+          ) {
+            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = ObsidianVoid, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.size(8.dp))
+            Text(
+              text = "Finalizar y generar resumen + tareas",
+              color = ObsidianVoid,
+              fontWeight = FontWeight.Bold,
+              fontSize = 13.sp,
+            )
+          }
+        } else {
+          Column(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(ObsidianCard)
+                .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Text(
+              text = "Resumen Matinal Inteligente",
+              color = TextPrimary,
+              fontSize = 14.sp,
+              fontWeight = FontWeight.Bold,
+            )
+            Text(
+              text =
+                if (pcOnline)
+                  "Tu PC está conectado: Alpha recopilará Google Calendar, Gmail sin leer, Notion y recordatorios en tu briefing."
+                else
+                  "Modo bolsillo: Alpha usará tus recuerdos compartidos y prioridades del día, y lo leerá en voz alta (~30s).",
+              color = TextSecondary,
+              fontSize = 12.sp,
+              lineHeight = 17.sp,
+            )
+
+            OutlinedTextField(
+              value = uiState.dailyBriefingTimeHHmm,
+              onValueChange = onUpdateBriefingTime,
+              modifier = Modifier.fillMaxWidth(),
+              label = { Text("Hora preferida de rutina diaria (HH:mm)", color = TextMuted, fontSize = 12.sp) },
+              singleLine = true,
+              colors =
+                OutlinedTextFieldDefaults.colors(
+                  focusedTextColor = TextPrimary,
+                  unfocusedTextColor = TextPrimary,
+                  focusedBorderColor = AlphaGold,
+                  unfocusedBorderColor = ObsidianBorder,
+                ),
+            )
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text("Leer resumen en voz alta", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+              Switch(
+                checked = uiState.dailyBriefingSpeakAloud,
+                onCheckedChange = onToggleBriefingSpeakAloud,
+                colors = SwitchDefaults.colors(checkedThumbColor = TextPrimary, checkedTrackColor = AlphaGold),
+              )
+            }
+
+            Button(
+              onClick = { onRunDailyBriefing(uiState.dailyBriefingSpeakAloud) },
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(14.dp),
+              colors = ButtonDefaults.buttonColors(containerColor = AlphaGold),
+            ) {
+              Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = ObsidianVoid, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.size(6.dp))
+              Text(
+                text = "Ejecutar Briefing ahora",
+                color = ObsidianVoid,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+              )
             }
           }
         }

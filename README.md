@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/alphaddiction/alphagenesis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.1.24%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.24" />
+    <img src="https://img.shields.io/badge/Release-v0.2.0%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.2.0" />
   </a>
   <img src="https://img.shields.io/badge/Android-Modo%20Voz%20%2B%20Dual%20SIM-8b5cf6?style=for-the-badge" alt="Android Modo Voz y Dual SIM" />
   <img src="https://img.shields.io/badge/Voz-Streaming%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
@@ -36,12 +36,13 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 ---
 
-## 🚀 Lo que Alpha hace por ti hoy (`v0.1.24`)
+## 🚀 Lo que Alpha hace por ti hoy (`v0.2.0`)
 
-> **Novedad en `v0.1.24` — Puente Remoto PC ↔ Móvil en Tiempo Real y Streaming:**  
-> Nuevo enlace directo persistente por WebSocket con *streaming* en vivo entre tu ordenador Windows y tu móvil Android: envía órdenes sin esperas de *polling*, recibe y escucha la respuesta frase a frase al instante, consulta carpetas o ventanas abiertas en milisegundos y recibe capturas de pantalla comprimidas mientras Alpha termina su análisis *(junto al auto-actualizador incremental Windows fiable de `v0.1.22`)*.
+> **Novedad en `v0.2.0` — Productividad Visual en Vivo, Modo Reuniones y Briefing Diario (Windows + Android):**  
+> Visualiza Excel, Word y PDFs lado a lado junto al chat con edición quirúrgica de celdas en vivo, graba o dicta reuniones para extraer decisiones/tareas y exportarlas en 1 clic a Word, PDF, Notion y Google Calendar, y programa tu Briefing Diario matinal en PC y móvil *(junto al puente en vivo WebSocket `v0.1.24` y al auto-actualizador incremental Windows)*.
 
-### 📱 Alpha Móvil (Android · Voz Principal, Puente con tu PC y Manos Libres)
+### 📱 Alpha Móvil (Android · Voz Principal, Reuniones, Briefing y Manos Libres)
+- **Modo Reuniones y Briefing Diario en el bolsillo (`v0.2.0`):** apunta o dicta ideas de una reunión sobre la marcha, genera resumen con decisiones y tareas accionables (recordatorios/calendario en 1 toque o acta `.docx` directa en tu PC vía puente remoto) y lanza tu **Briefing Diario** para escucharlo al instante.
 - **Control y consulta en vivo de tu PC Windows (`v0.1.24`):** al compartir el mismo token entre PC y móvil, aparece el indicador **`PC`** arriba para ver archivos, ventanas y chats activos con respuesta en *streaming* WebSocket, consultas rápidas instantáneas y confirmación de 1 toque.
 - **Conversación adaptativa, pausas de pensamiento y blindaje vocal (`v0.1.12`):** tolera pausas naturales de ~3 segundos mientras piensas una frase sin interrumpirte, adapta el tono y longitud de respuesta si activas la adaptación emocional discreta y analiza el tono y energía vocal localmente (solo en RAM) para evitar responder a ruido o voces ajenas cercanas.
 - **Recordatorios hablados en voz alta (`v0.1.11`):** al saltar un aviso, Alpha baja suavemente la música/radio del coche si hace falta y te avisa por voz con tu nombre; si el móvil está en silencio respeta el altavoz pero sí te avisa si llevas auriculares o Bluetooth puestos.
@@ -63,14 +64,16 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 ### 📊 Suite Ofimática Real: Excel, Word y PDF (listos para enviar)
 - **Crea carpetas y proyectos sobre la marcha:** pídele *"crea una carpeta para el cliente X en mi Escritorio o workspace y guarda ahí sus informes"* y Alpha organiza la carpeta y guarda los documentos dentro sin fricciones.
-- **Excel (`.xlsx`) de verdad:** tablas con encabezados, formatos de moneda, filas de resumen y **fórmulas reales** (`=SUM`, `=AVERAGE`, `=IF`, con traducción automática desde fórmulas en español como `=SUMA`), además de datos corporativos, logotipo y rellenado de plantillas existentes sin destruir su diseño.
-- **Word (`.docx`) y PDF (`.pdf`) profesionales — con clonación visual fiel (`v0.1.4+`):** informes paginados, rellenado de plantillas `.docx` con variables `{{clave}}` y **clonación visual de presupuestos o facturas en PDF** respetando logotipos transparentes, colores, códigos de barras, márgenes exactos y pie legal reutilizable como plantilla.
-- **Apertura en 1 clic desde el chat:** cada documento o carpeta generado aparece directamente en la respuesta con los botones **«Abrir archivo»** y **«Abrir carpeta»**.
+- **Excel (`.xlsx`) de verdad y vista previa editable en vivo (`v0.2.0`):** tablas con encabezados, formatos de moneda, filas de resumen y **fórmulas reales** (`=SUM`, `=AVERAGE`, `=IF`, con traducción automática desde fórmulas en español como `=SUMA`), además de panel lateral junto al chat para cambiar pestañas, editar celdas al instante con confirmación segura y recargar cambios automáticamente cuando Alpha modifica el documento.
+- **Word (`.docx`) y PDF (`.pdf`) profesionales — con vista previa y clonación visual (`v0.2.0`):** informes paginados, rellenado de plantillas `.docx` con variables `{{clave}}`, visualización directa de Word y PDF en el panel lateral y **clonación visual de presupuestos o facturas en PDF** respetando logotipos transparentes, colores, códigos de barras, márgenes exactos y pie legal reutilizable.
+- **Apertura y vista previa en 1 clic desde el chat:** cada documento o carpeta generado aparece directamente en la respuesta con los botones **«Vista previa»**, **«Abrir archivo»** y **«Abrir carpeta»**.
 - **Lectura segura y búsqueda inteligente:** arrastra archivos al chat, adjúntalos desde el selector o pídele a Alpha que busque un documento en `Documentos`, `Escritorio` o `Descargas` — sin exponer archivos críticos ni rutas del sistema.
 
 ### 📅 Conectividad, Código en Vivo y Agenda Proactiva
 - **Conexión en vivo con VS Code (`v0.1.12` · Windows):** vincula Visual Studio Code en 1 clic desde Marketplace para que Alpha vea qué archivo y pestañas tienes abiertas, revise errores del panel *Problems* y aplique cambios quirúrgicos directamente en tu editor (incluso en carpetas o scripts sueltos fuera del workspace, siempre con tu confirmación).
 - **Google Calendar & Gmail (OAuth 2.0 en 1 clic):** consulta eventos, crea o actualiza citas con lenguaje natural (*"apúntame mañana a las 17 reunión"*), busca correos y prepara borradores bajo tu supervisión.
+- **Modo Reuniones inteligente (`v0.2.0` · Windows + Android):** captura fragmentos o dictados durante cualquier reunión, marca decisiones, extrae resumen ejecutivo + tareas + citas de seguimiento y exporta el acta en 1 clic a **Word / PDF**, **Notion** y **Google Calendar / Recordatorios**.
+- **Rutinas automáticas y Briefing Diario (`v0.2.0` · Windows + Android):** configura tu hora matinal o pulsa **Briefing / Ejecutar Ahora** para recibir en chat y en un guion hablado de ~30 s tus citas de Calendar, correos sin leer, pendientes de Notion y recordatorios.
 - **Avisos inteligentes por voz y notificación:** vigilante de agenda y temporizadores persistentes que te recuerdan compromisos antes de que empiece tu reunión.
 - **Notion Sync integrado:** busca páginas, consulta bases de datos, crea registros y actualiza propiedades directamente desde el chat.
 - **Asistencia en escritorio y web:** lectura de portapapeles, consulta segura de páginas web con protección anti-SSRF y análisis visual de pantalla bajo demanda explícita.
@@ -92,7 +95,9 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 | *Recibes un PDF por WhatsApp en la calle -> Compartir → Alpha* *(Android)* | Lee el documento de forma segura sin copiar nada y te resume por voz los importes o cláusulas importantes en el modo manos libres. |
 | *«Alpha, llama a Carlos por la SIM 2 y recuérdame en 20 minutos enviarle los datos»* *(Android)* | Localiza el contacto, selecciona la línea SIM correspondiente y te muestra la tarjeta de confirmación antes de marcar, programando además la alarma de aviso. |
 | *«Clona el diseño de este presupuesto en PDF con mi logo, pero cámbialo al cliente Norte S.L. con estas 4 líneas»* *(Windows)* | Analiza el PDF original, extrae tu logotipo y estructura real, rellena solo los datos nuevos, comprueba que cuadre visualmente y guarda el PDF listo para enviar (y su plantilla). |
-| *«Oye Alpha, créame una carpeta `Clientes_Q1` y dentro hazme un Excel de gastos con totales y logotipo»* *(Windows)* | Crea la carpeta autorizada, genera el `.xlsx` con formato, fórmulas `SUM` reales y cabecera, y te deja **Abrir archivo / Abrir carpeta** en el chat. |
+| *«Oye Alpha, créame una carpeta `Clientes_Q1` y dentro hazme un Excel de gastos con totales y logotipo»* *(Windows)* | Crea la carpeta autorizada, genera el `.xlsx` con formato, fórmulas `SUM` reales y cabecera, lo abre en la **Vista Office** junto al chat para editar celdas en vivo y te deja **Abrir archivo / Abrir carpeta**. |
+| *«Hemos acordado lanzar el viernes, Marta revisa el contrato mañana y agendamos revisión el lunes»* *(Windows + Android)* | En **Modo Reuniones**, estructura decisiones, tareas con responsables y seguimiento, y te permite exportar el acta a Word/PDF, publicarla en Notion y agendar las citas en Google Calendar. |
+| *Llegas a la oficina a las 08:30 o pulsas **«Briefing»** en el móvil* *(Windows + Android)* | Recopila tu agenda de hoy en Google Calendar, correos importantes sin leer en Gmail, actualizaciones de Notion y recordatorios locales, y te lee el resumen clave en ~30 segundos. |
 | *«Oye Alpha, mira el error que me sale ahora en VS Code y arréglamelo aquí mismo»* *(Windows)* | Lee tu archivo activo y los diagnósticos del editor en tiempo real, prepara el parche mínimo necesario y lo aplica directamente en vivo tras tu confirmación. |
 | *Hablas cansado o haces una pausa larga pensando en voz alta...* *(Windows + Android)* | Espera tu pausa sin cortarte, filtra voces ajenas si activaste el blindaje vocal y te responde de forma más directa y clara sin soltar discursos largos. |
 | *«Apúntame que el jueves a las 10:30 tengo revisión y avísame 15 minutos antes»* *(Windows)* | Agenda la cita en tu Google Calendar, activa el recordatorio persistente y te avisa por notificación y voz cuando se acerque la hora. |
@@ -133,8 +138,7 @@ Alpha está diseñado para acompañarte desde tus primeras pruebas hasta flujos 
 
 Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que llega:
 
-### ⏭️ Fase `v0.2.x` — Productividad Visual y Voz Sin Descargas
-- **Vista previa y edición en vivo de Office:** previsualizar documentos Excel, Word y PDF en tiempo real dentro de Alpha (con sincronización opcional en vivo sobre Microsoft Excel abierto en Windows).
+### ⏭️ Fase `v0.2.x` — Voz Sin Descargas y Conectores Ampliados
 - **Activación de Creación Visual de Imágenes y Clonación Vocal en la Nube:** generación gráfica integrada y perfiles vocales de alta naturalidad sin necesidad de GPUs ni instalaciones locales pesadas.
 - **Extensión del Marketplace dinámico para conectores externos de terceros:** ampliar el catálogo (hoy ya activo con Notion, Google Calendar/Gmail y el puente en vivo con VS Code) con nuevos servicios bajo permisos granulares aislados.
 - **Instalador Windows con firma comercial (Authenticode) y distribución Play Store en móvil.**
@@ -143,9 +147,9 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 - **Modo Privacidad Absoluta Offline:** inferencia 100 % local (Ollama + Whisper + síntesis local) pensada para despachos, datos fiscales o bancarios donde ningún byte sale del equipo.
 - **Perfiles corporativos y Audit Log inmutable:** control de políticas por equipo, historial auditable de acciones y bloqueo completo de consola en puestos no técnicos.
 
-### 📱 Fase `v1.x` — iOS, Reuniones y Cuidado Humano Real
-- **Alpha en iOS + `Modo Reuniones` multi-plataforma:** captura de reuniones con extracción automática de acuerdos, tareas y resúmenes directos a Notion o tu agenda.
-- **Módulo opcional de Bienestar y Rutinas *(«tecnología que cuida sin sustituir a las personas»)*:**
+### 📱 Fase `v1.x` — iOS y Cuidado Humano Real
+- **Alpha en iOS:** experiencia nativa en iPhone y iPad integrada con tu ecosistema PC y Android.
+- **Módulo opcional de Bienestar y Salud *(«tecnología que cuida sin sustituir a las personas»)*:**
   - Activación 100 % voluntaria y apagable al instante con una frase (*"Alpha, no me controles"*).
   - Pensado para aliviar carga mental, recordar pausas o mediciones cotidianas y conectar a futuro con wearables compatibles (**Health Connect**, **Apple HealthKit**).
   - **Siempre como puente humano:** nunca intenta sustituir a un familiar, amigo o médico, sino acompañar con empatía y acercar al usuario a sus **contactos de confianza** y recursos reales de apoyo cuando haga falta.
@@ -158,13 +162,13 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 > Las nuevas actualizaciones se publican de forma continua desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 
 ### En Windows (PC)
-1. Descarga **`Alpha-Setup-0.1.24.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Descarga **`Alpha-Setup-0.2.0.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Ejecuta el instalador inteligente **Alpha Genesis**.
 3. Introduce tu token de acceso, crea tu cuenta y **guarda a buen recaudo tu frase de recuperación de 12 palabras**.
 4. Ajusta tus **consentimientos de privacidad** (puedes activar o apagar cuando quieras el puente remoto PC ↔ Móvil), elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
 
 ### En Android (Móvil)
-1. Si ya tienes `v0.1.8` o superior instalada, abre **Control y Privacidad -> Buscar actualización -> Descargar e instalar `0.1.24`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.1.24.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Si ya tienes `v0.1.8` o superior instalada, abre **Control y Privacidad -> Buscar actualización -> Descargar e instalar `0.2.0`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.2.0.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Autoriza la instalación si Android te lo pide la primera vez.
 3. Escribe tu nombre y activa la aplicación con tu **token Alpha** *(al compartir el mismo token entre PC y móvil en planes multidispositivo se habilita automáticamente el puente en vivo PC ↔ Móvil)*.
 4. Empieza hablando directamente con el orbe en **Modo Voz**, activa si lo deseas la escucha en segundo plano diciendo **«Alpha…»**, y revisa la opción de **Batería sin restricciones** y **Memoria compartida** en *Control y Privacidad*.
@@ -173,5 +177,5 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 
 <p align="center">
   <strong>Alpha Genesis</strong> · Tecnología cercana, productividad real y control en tus manos.<br />
-  <sub>Alpha Genesis Lab · Versión actual v0.1.24</sub>
+  <sub>Alpha Genesis Lab · Versión actual v0.2.0</sub>
 </p>

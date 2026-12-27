@@ -724,6 +724,82 @@ class AlphaAppViewModelTest {
     )
   }
 
+  @Test
+  fun mobileMeetingCaptureAndPcExportDispatchesStructuredPrompt() = runTest {
+    val storage =
+      InMemorySessionStorage(
+        SessionConfig(
+          gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+          token = "ALPHA-MTG-PC",
+          username = "Alberto",
+          deviceId = "andr_mtg_1",
+          planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse"),
+        ),
+      )
+    val voice = FakeControllableVoiceController()
+    val gw =
+      FakeGatewayService(
+        pcStatus = PcBridgeStatus(pcOnline = true, remoteEnabled = true, pcHostname = "WS-MAIN"),
+        streamSnapshots =
+          listOf(
+            PcCommandSnapshot(
+              id = "rpc_mtg_1",
+              status = "completed",
+              responseText = "Acta guardada en Reuniones/comite_q1.docx",
+            ),
+          ),
+      )
+    val vm = AlphaAppViewModel(storage, gw, voice, splashDelayMs = 0L)
+    advanceUntilIdle()
+
+    vm.setMeetingsBriefingSheetVisible(true, initialTab = 0)
+    assertTrue(vm.uiState.value.showMeetingsBriefingSheet)
+    vm.updateActiveMeetingTitle("Comité Q1")
+    vm.requestMeetingNoteDictation()
+    vm.startDictation(autoSendFromVoiceMode = false)
+    voice.triggerResult("Aprobamos despliegue")
+    assertEquals(1, vm.uiState.value.meetingNotes.size)
+    assertTrue(vm.uiState.value.meetingNotes.first().contains("Aprobamos despliegue"))
+
+    vm.appendMeetingNote("Carlos revisa pruebas")
+    assertEquals(2, vm.uiState.value.meetingNotes.size)
+
+    vm.finalizeMobileMeeting(saveOnPcIfOnline = true)
+    advanceUntilIdle()
+
+    assertFalse(vm.uiState.value.showMeetingsBriefingSheet)
+    assertTrue(vm.uiState.value.messages.any { it.text.contains("comite_q1.docx") })
+  }
+
+  @Test
+  fun dailyBriefingRunsLocallyWithVoiceWhenPcOffline() = runTest {
+    val storage =
+      InMemorySessionStorage(
+        SessionConfig(
+          gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+          token = "ALPHA-BRF-LOCAL",
+          username = "Marta",
+          deviceId = "andr_brf_1",
+          voicePrefs = VoicePreferences(speakReplies = false),
+          planSnapshot = CloudPlanSnapshot(planName = "Alpha Seed", maxDevices = 1),
+        ),
+      )
+    val voice = FakeControllableVoiceController()
+    val gw =
+      FakeGatewayService(
+        pcStatus = PcBridgeStatus(pcOnline = false, remoteEnabled = false),
+        chatReply = "Buenos días Marta. Hoy tienes revisión a las diez y dos recordatorios pendientes.",
+      )
+    val vm = AlphaAppViewModel(storage, gw, voice, splashDelayMs = 0L)
+    advanceUntilIdle()
+
+    vm.runMobileDailyBriefing(speakAloud = true)
+    advanceUntilIdle()
+
+    assertTrue(vm.uiState.value.messages.last().text.contains("Buenos días Marta"))
+    assertTrue(voice.spokenTexts.any { it.contains("Buenos días Marta") })
+  }
+
   private class FakeControllableVoiceController : VoiceController {
     private val _speaking = MutableStateFlow<String?>(null)
     private val _listening = MutableStateFlow(false)
