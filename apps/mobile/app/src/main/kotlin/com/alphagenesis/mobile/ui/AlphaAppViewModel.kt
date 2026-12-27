@@ -96,7 +96,7 @@ data class AlphaUiState(
   val showControlSheet: Boolean = false,
   val emergencyBusy: Boolean = false,
   val biometricError: String? = null,
-  val currentAppVersion: String = "0.1.20",
+  val currentAppVersion: String = "0.1.21",
   val availableUpdate: ReleaseUpdateInfo? = null,
   val updateBusy: Boolean = false,
   val updateDownloadProgress: Int? = null,
@@ -118,7 +118,7 @@ class AlphaAppViewModel(
   private val voice: VoiceController = NoopVoiceController(),
   private val updater: UpdateController = NoopUpdateController(),
   private val deviceModelLabel: String = "Android Mobile",
-  private val appVersion: String = "0.1.20",
+  private val appVersion: String = "0.1.21",
   private val splashDelayMs: Long = 1200L,
   private val startVoiceImmediately: Boolean = false,
 ) : ViewModel() {

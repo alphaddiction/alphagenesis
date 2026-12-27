@@ -10,7 +10,7 @@ const APPROVAL_TIMEOUT_MS = 95000;
 
 function resolveDesktopDeviceId() {
   try {
-    const { voiceProfileManager } = require('../../core/voice/voice-profile-manager');
+    const { voiceProfileManager } = require('../../../core/voice/voice-profile-manager');
     const ctx = voiceProfileManager?.getRuntimeContext?.();
     if (ctx?.deviceId) return String(ctx.deviceId);
   } catch {}
@@ -148,6 +148,7 @@ class RemoteBridgeWorker {
       memoryManager: null,
       resolveWorkspaceDir: null,
       getActiveWindowTitles: null,
+      prepareRemoteExecution: null,
       executeRemotePrompt: null,
       fetchImpl: null,
       isFrozen: null
@@ -360,7 +361,7 @@ class RemoteBridgeWorker {
       return Boolean(this.deps.isFrozen());
     }
     try {
-      const { emergencyModeManager } = require('../../core/security-os');
+      const { emergencyModeManager } = require('../../../core/security-os');
       return emergencyModeManager.isFrozen();
     } catch {
       return false;
@@ -411,7 +412,7 @@ class RemoteBridgeWorker {
 
       let coreEventBus = null;
       try {
-        coreEventBus = require('../../core/genesis-core').eventBus;
+        coreEventBus = require('../../../core/genesis-core').eventBus;
       } catch {}
 
       if (coreEventBus?.subscribe) {
@@ -436,6 +437,12 @@ class RemoteBridgeWorker {
         unsubCreated = coreEventBus.subscribe('action:created-file', (ev) => {
           const payload = ev?.payload || {};
           if (payload.requestId !== cmdId || !payload.filePath) return;
+          try {
+            const securityMod = require('./ipc-security');
+            if (securityMod?.recordAuthorizedCreatedPath) {
+              securityMod.recordAuthorizedCreatedPath(payload.filePath, payload.folderPath);
+            }
+          } catch {}
           ctx.createdFiles.push({
             kind: payload.kind || 'file',
             fileName: payload.fileName || path.basename(payload.filePath),
@@ -464,8 +471,18 @@ class RemoteBridgeWorker {
         });
         responseText = typeof out === 'string' ? out : String(out?.response || '');
       } else {
-        const { brainOS } = require('../../core/brain-os');
-        const { ActionToolBridge } = require('../../core/action-os/bridge/action-tool-bridge');
+        if (typeof this.deps.prepareRemoteExecution === 'function') {
+          try {
+            await this.deps.prepareRemoteExecution();
+          } catch {}
+        }
+        try {
+          const { configManager: coreConfigManager } = require('../../../core/genesis-core');
+          coreConfigManager?.loadInitialConfigs?.({ user: cfg });
+        } catch {}
+
+        const { brainOS } = require('../../../core/brain-os');
+        const { ActionToolBridge } = require('../../../core/action-os/bridge/action-tool-bridge');
         try {
           const securityMod = require('./ipc-security');
           if (securityMod?.getMainAuthorizedReadFiles) {
@@ -474,26 +491,40 @@ class RemoteBridgeWorker {
         } catch {}
 
         let accumulated = '';
+        let execFailedError = '';
         await new Promise((resolve) => {
-          brainOS
-            .executeChatStream(
-              cmdId,
-              `${remotePromptPrefix}${String(cmd.prompt || '')}`,
-              [],
-              workspaceDir,
-              (chunk) => {
-                if (typeof chunk === 'string') accumulated += chunk;
-              },
-              (finalRes) => {
-                responseText = String(finalRes?.response || accumulated || '').trim();
-                resolve();
-              }
-            )
-            .catch((err) => {
-              responseText = `Error en PC: ${err?.message || 'Fallo ejecutando orden'}`;
+          try {
+            Promise.resolve(
+              brainOS.executeChatStream(
+                cmdId,
+                `${remotePromptPrefix}${String(cmd.prompt || '')}`,
+                [],
+                workspaceDir,
+                (chunk) => {
+                  if (typeof chunk === 'string') accumulated += chunk;
+                },
+                (finalRes) => {
+                  if (finalRes?.success === false && !accumulated.trim()) {
+                    execFailedError = String(finalRes?.response || 'Fallo ejecutando orden en PC').trim();
+                  } else {
+                    responseText = String(finalRes?.response || accumulated || '').trim();
+                  }
+                  resolve();
+                }
+              )
+            ).catch((err) => {
+              execFailedError = String(err?.message || 'Fallo ejecutando orden en PC').trim();
               resolve();
             });
+          } catch (syncErr) {
+            execFailedError = String(syncErr?.message || 'Fallo ejecutando orden en PC').trim();
+            resolve();
+          }
         });
+
+        if (execFailedError) {
+          throw new Error(execFailedError);
+        }
       }
 
       await this.bridgeFetch(`/v1/bridge/command/${encodeURIComponent(cmdId)}`, {

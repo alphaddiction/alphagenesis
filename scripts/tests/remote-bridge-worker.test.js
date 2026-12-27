@@ -164,6 +164,91 @@ async function runTests() {
     );
     assert.ok(offlineHb, 'stop() debe notificar pcOnline: false');
 
+    // 5. Verificar que TODOS los require(...) relativos en remote-bridge-worker.js resuelven a archivos reales
+    const workerFilePath = path.resolve(__dirname, '../../apps/desktop/main/remote-bridge-worker.js');
+    const workerDir = path.dirname(workerFilePath);
+    const workerSrc = fs.readFileSync(workerFilePath, 'utf8');
+    const relReqs = [...workerSrc.matchAll(/require\(['"](\.\.?\/[^'"]+)['"]\)/g)].map((m) => m[1]);
+    assert.ok(relReqs.length >= 6, 'Debe inspeccionar los require relativos del worker');
+    for (const relPath of relReqs) {
+      const targetBase = path.resolve(workerDir, relPath);
+      const candidates = [
+        targetBase,
+        `${targetBase}.js`,
+        `${targetBase}.ts`,
+        path.join(targetBase, 'index.js'),
+        path.join(targetBase, 'index.ts')
+      ];
+      assert.ok(
+        candidates.some((c) => fs.existsSync(c)),
+        `El require relativo "${relPath}" en remote-bridge-worker.js debe resolver a un módulo real (${targetBase})`
+      );
+    }
+
+    // 6. Verificar carga real de '../../../core/brain-os' vía ts-node y la rama real (sin executeRemotePrompt)
+    require('ts-node').register({
+      transpileOnly: true,
+      compilerOptions: { module: 'commonjs', target: 'es2020', moduleResolution: 'node', allowJs: true }
+    });
+    const resolvedBrainOs = require(path.resolve(workerDir, '../../../core/brain-os'));
+    assert.ok(typeof resolvedBrainOs?.brainOS?.executeChatStream === 'function', 'brainOS.executeChatStream debe existir');
+
+    const realWorker = new RemoteBridgeWorker();
+    realWorker.running = true;
+    const realPosted = [];
+    let realPollCount = 0;
+    let prepCalled = false;
+    const origExecuteStream = resolvedBrainOs.brainOS.executeChatStream;
+    resolvedBrainOs.brainOS.executeChatStream = async (reqId, msg, hist, wsDir, onChunk, onComplete) => {
+      assert.strictEqual(reqId, 'rpc_real_branch_1');
+      assert.ok(msg.includes('Revisa estado'));
+      assert.strictEqual(wsDir, tmpWs);
+      onChunk('Todo ');
+      onChunk('correcto.');
+      onComplete({ success: true, response: 'Todo correcto.' });
+    };
+    try {
+      realWorker.configure({
+        configManager: {
+          getConfig: () => ({
+            cloudGatewayUrl: 'https://gw.test',
+            cloudGatewayToken: 'ALPHA-PC-1',
+            remoteBridgeEnabled: true,
+            workspaceDir: tmpWs
+          })
+        },
+        memoryManager: { conversations: {} },
+        resolveWorkspaceDir: () => tmpWs,
+        prepareRemoteExecution: () => {
+          prepCalled = true;
+        },
+        isFrozen: () => false,
+        fetchImpl: async (url, init = {}) => {
+          const u = String(url);
+          const body = init.body ? JSON.parse(init.body) : null;
+          if (body) realPosted.push({ url: u, body });
+          if (u.endsWith('/v1/bridge/poll')) {
+            realPollCount += 1;
+            const commands =
+              realPollCount === 1
+                ? [{ id: 'rpc_real_branch_1', kind: 'chat_task', prompt: 'Revisa estado' }]
+                : [];
+            return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, commands }) };
+          }
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+        }
+      });
+      await realWorker.pollOnce();
+      assert.ok(prepCalled, 'Debe invocar prepareRemoteExecution en rama real');
+      const realDone = realPosted.find(
+        (p) => p.url.endsWith('/v1/bridge/command/rpc_real_branch_1') && p.body.status === 'completed'
+      );
+      assert.ok(realDone, 'La rama real con brainOS debe completar el comando remoto');
+      assert.strictEqual(realDone.body.responseText, 'Todo correcto.');
+    } finally {
+      resolvedBrainOs.brainOS.executeChatStream = origExecuteStream;
+    }
+
     console.log('ALL REMOTE BRIDGE WORKER TESTS PASSED');
   } finally {
     fs.rmSync(tmpWs, { recursive: true, force: true });

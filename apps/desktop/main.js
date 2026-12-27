@@ -438,6 +438,12 @@ function ensureRemoteBridgeStarted() {
           return [];
         }
       },
+      prepareRemoteExecution: () => {
+        ensureActionApprovalHandler();
+        ensureScreenCaptureProvider();
+        ensureNativeDesktopProviders();
+        syncUpdatedConfigToCore(configManager.getConfig());
+      },
       isFrozen: () => {
         try {
           const { emergencyModeManager } = require('../../core/security-os');
