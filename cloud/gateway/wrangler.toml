@@ -11,3 +11,12 @@ DAILY_LIMIT_PER_TOKEN = "250"
 [[kv_namespaces]]
 binding = "ALPHA_TOKENS_KV"
 id = "9f713bd56dbe425fafe39b2debd89165"
+
+# Durable Object con SQLite (compatible con Cloudflare Free) para relé WebSocket tiempo real PC <-> Móvil
+[[durable_objects.bindings]]
+name = "BRIDGE_DO"
+class_name = "BridgeRelayDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BridgeRelayDO"]

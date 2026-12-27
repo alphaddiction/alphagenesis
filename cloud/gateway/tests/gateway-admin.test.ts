@@ -1,8 +1,11 @@
 import assert from 'assert';
 import {
   handleGatewayRequest,
+  BridgeRelayDO,
   __resetGatewayMemoryCachesForTests,
   GatewayEnv,
+  DurableObjectNamespaceLike,
+  DurableObjectStateLike,
   KVNamespaceLike,
   KVNamespaceListResult
 } from '../src/index';
@@ -857,6 +860,179 @@ async function runTests() {
   } finally {
     globalThis.fetch = prevFetchForFallback;
   }
+
+  // BridgeRelayDO + WebSocket ticket + Push tiempo real PC <-> Móvil
+  class MockSocket {
+    sent: string[] = [];
+    attachment: unknown = null;
+    peer: MockSocket | null = null;
+    closed = false;
+    serializeAttachment(v: unknown) {
+      this.attachment = v;
+    }
+    deserializeAttachment() {
+      return this.attachment;
+    }
+    send(msg: string) {
+      this.sent.push(msg);
+      if (this.peer) this.peer.sent.push(msg);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+
+  class MockDoState implements DurableObjectStateLike {
+    private kvMap = new Map<string, unknown>();
+    private sockets = new Map<WebSocket, string[]>();
+    storage = {
+      get: async <T = unknown>(k: string) => this.kvMap.get(k) as T | undefined,
+      put: async <T = unknown>(k: string, v: T) => {
+        this.kvMap.set(k, v);
+      },
+      delete: async (k: string) => this.kvMap.delete(k),
+      list: async <T = unknown>(opts?: { prefix?: string; limit?: number }) => {
+        const res = new Map<string, T>();
+        for (const [k, v] of this.kvMap.entries()) {
+          if (!opts?.prefix || k.startsWith(opts.prefix)) {
+            res.set(k, v as T);
+            if (opts?.limit && res.size >= opts.limit) break;
+          }
+        }
+        return res;
+      }
+    };
+    acceptWebSocket(ws: WebSocket, tags: string[] = []) {
+      this.sockets.set(ws, tags);
+    }
+    getWebSockets(tag?: string): WebSocket[] {
+      const out: WebSocket[] = [];
+      for (const [ws, tags] of this.sockets.entries()) {
+        if ((ws as unknown as MockSocket).closed) continue;
+        if (!tag || tags.includes(tag)) out.push(ws);
+      }
+      return out;
+    }
+  }
+
+  const doInstances = new Map<string, { state: MockDoState; relay: BridgeRelayDO }>();
+  const mockDoNs: DurableObjectNamespaceLike = {
+    idFromName: (name: string) => name,
+    get: (id: unknown) => {
+      const key = String(id);
+      let entry = doInstances.get(key);
+      if (!entry) {
+        const state = new MockDoState();
+        entry = { state, relay: new BridgeRelayDO(state) };
+        doInstances.set(key, entry);
+      }
+      return {
+        fetch: (input: RequestInfo | URL, init?: RequestInit) =>
+          entry!.relay.fetch(input instanceof Request ? input : new Request(input, init))
+      };
+    }
+  };
+
+  const envWithDo: GatewayEnv = {
+    ...envWithGoogle,
+    BRIDGE_DO: mockDoNs
+  };
+
+  // Emitir ticket WebSocket para PC desde dispositivo vinculado (hmac)
+  const ticketRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/bridge/ws-ticket', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${hmacCreateJson.token}`,
+        'X-Alpha-Device-Id': 'pc_alpha_1',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ role: 'pc' })
+    }),
+    envWithDo
+  );
+  assert.strictEqual(ticketRes.status, 200);
+  const ticketJson = (await ticketRes.json()) as any;
+  assert.ok(String(ticketJson.ticket).startsWith('ALPHA-WS1.'));
+  assert.strictEqual(ticketJson.wsSupported, true);
+
+  // Ticket inválido rechazado en /v1/bridge/ws sin Authorization header
+  const badWs = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/bridge/ws?role=pc&ticket=ALPHA-WS1.bad.sig', {
+      method: 'GET',
+      headers: { Upgrade: 'websocket' }
+    }),
+    envWithDo
+  );
+  assert.strictEqual(badWs.status, 401);
+
+  // Simular DO push en vivo: PC WS + Mobile WS conectados
+  const doIdKey = doInstances.keys().next().value || (await handleGatewayRequest(
+    new Request('https://gateway.local/v1/bridge/status', {
+      headers: { Authorization: `Bearer ${hmacCreateJson.token}`, 'X-Alpha-Device-Id': 'andr_do_1' }
+    }),
+    envWithDo
+  ), doInstances.keys().next().value!);
+  const doEntry = doInstances.get(doIdKey)!;
+  const pcSock = new MockSocket();
+  const mobileSock = new MockSocket();
+  pcSock.serializeAttachment({ role: 'pc', deviceId: 'pc_alpha_1' });
+  mobileSock.serializeAttachment({ role: 'mobile', deviceId: 'andr_do_1' });
+  doEntry.state.acceptWebSocket(pcSock as unknown as WebSocket, ['pc']);
+  doEntry.state.acceptWebSocket(mobileSock as unknown as WebSocket, ['mobile']);
+
+  // Heartbeat via WS notifica al móvil y marca pcOnline
+  await doEntry.relay.webSocketMessage(
+    pcSock as unknown as WebSocket,
+    JSON.stringify({ type: 'heartbeat', payload: { pcOnline: true, pcHostname: 'DO-PC', remoteEnabled: true } })
+  );
+  assert.ok(mobileSock.sent.some((s) => s.includes('"bridge_status"') && s.includes('DO-PC')));
+
+  // Mobile crea comando HTTP -> DO empuja al instante por pcSock (sin esperar /poll)
+  const doCmdRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/bridge/command', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${hmacCreateJson.token}`,
+        'X-Alpha-Device-Id': 'andr_do_1',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ prompt: 'Lista mis archivos', kind: 'list_files' })
+    }),
+    envWithDo
+  );
+  assert.strictEqual(doCmdRes.status, 202);
+  const doCmdId = ((await doCmdRes.json()) as any).command.id;
+  assert.ok(pcSock.sent.some((s) => s.includes('"bridge_commands"') && s.includes(doCmdId)));
+
+  // PC emite chunk en streaming vía WS -> Mobile lo recibe al instante sin polling HTTP
+  await doEntry.relay.webSocketMessage(
+    pcSock as unknown as WebSocket,
+    JSON.stringify({
+      type: 'command_update',
+      commandId: doCmdId,
+      streaming: true,
+      status: 'running',
+      partialText: 'Archivos encontrados: notas.md'
+    })
+  );
+  assert.ok(mobileSock.sent.some((s) => s.includes('"command_update"') && s.includes('notas.md')));
+
+  // Aprobación móvil vía HTTP -> DO la empuja al instante por pcSock
+  const doAprRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/bridge/approval', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${hmacCreateJson.token}`,
+        'X-Alpha-Device-Id': 'andr_do_1',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ commandId: doCmdId, approvalId: 'apr_do_9', decision: 'allow_once' })
+    }),
+    envWithDo
+  );
+  assert.strictEqual(doAprRes.status, 200);
+  assert.ok(pcSock.sent.some((s) => s.includes('"bridge_approval"') && s.includes('apr_do_9')));
 
   console.log('ALL CLOUD GATEWAY ADMIN & TOKEN TESTS PASSED');
 }

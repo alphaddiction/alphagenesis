@@ -675,6 +675,55 @@ class AlphaAppViewModelTest {
     assertEquals("resumen.md", completedMsg?.pcCreatedFiles?.firstOrNull()?.fileName)
   }
 
+  @Test
+  fun pcBridgeStreamsPartialResponseAndSpeaksSentenceChunksLive() = runTest {
+    val storage =
+      InMemorySessionStorage(
+        SessionConfig(
+          gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+          token = "ALPHA-PC-STREAM",
+          username = "Alberto",
+          deviceId = "andr_pc_2",
+          voicePrefs = VoicePreferences(speakReplies = true),
+          planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse"),
+        ),
+      )
+    val voice = FakeControllableVoiceController()
+    val streamingGateway =
+      FakeGatewayService(
+        pcStatus = PcBridgeStatus(pcOnline = true, remoteEnabled = true, pcHostname = "WS-PC"),
+        streamSnapshots =
+          listOf(
+            PcCommandSnapshot(
+              id = "rpc_stream_1",
+              status = "running",
+              progressText = "Respondiendo...",
+              responseText = "Primera frase desde el ordenador. ",
+            ),
+            PcCommandSnapshot(
+              id = "rpc_stream_1",
+              status = "completed",
+              responseText = "Primera frase desde el ordenador. Segunda frase final.",
+            ),
+          ),
+      )
+
+    val vm = AlphaAppViewModel(storage, streamingGateway, voice, splashDelayMs = 0L)
+    advanceUntilIdle()
+    vm.executePcRemoteCommand("Comprueba el informe", kind = "chat_task")
+    advanceUntilIdle()
+
+    assertFalse(vm.uiState.value.pcBridgeBusy)
+    assertEquals(
+      "Primera frase desde el ordenador. Segunda frase final.",
+      vm.uiState.value.messages.last().text,
+    )
+    assertEquals(
+      listOf("Primera frase desde el ordenador.", "Segunda frase final."),
+      voice.spokenTexts,
+    )
+  }
+
   private class FakeControllableVoiceController : VoiceController {
     private val _speaking = MutableStateFlow<String?>(null)
     private val _listening = MutableStateFlow(false)
@@ -793,6 +842,7 @@ class AlphaAppViewModelTest {
     initialMemories: MutableList<SharedMemoryItem> = mutableListOf(),
     private val pcStatus: PcBridgeStatus = PcBridgeStatus(),
     private val pollSnapshots: ArrayDeque<PcCommandSnapshot> = ArrayDeque(),
+    private val streamSnapshots: List<PcCommandSnapshot>? = null,
   ) : GatewayService {
     var selfRevokeCalled = false
     var lastTelemetrySource: String? = null
@@ -812,6 +862,23 @@ class AlphaAppViewModelTest {
       path: String?,
     ): Result<PcCommandSnapshot> =
       Result.success(PcCommandSnapshot(id = "rpc_test_99", kind = kind, status = "queued", progressText = "Enviando..."))
+
+    override suspend fun awaitPcBridgeCommand(
+      gatewayUrl: String,
+      token: String,
+      deviceId: String,
+      commandId: String,
+      onSnapshot: suspend (PcCommandSnapshot) -> Unit,
+    ): Result<PcCommandSnapshot> {
+      val custom = streamSnapshots
+      if (custom != null && custom.isNotEmpty()) {
+        for (snap in custom) {
+          onSnapshot(snap.copy(id = commandId))
+        }
+        return Result.success(custom.last().copy(id = commandId))
+      }
+      return super.awaitPcBridgeCommand(gatewayUrl, token, deviceId, commandId, onSnapshot)
+    }
 
     override suspend fun pollPcBridgeCommand(
       gatewayUrl: String,

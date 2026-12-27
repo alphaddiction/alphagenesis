@@ -249,6 +249,163 @@ async function runTests() {
       resolvedBrainOs.brainOS.executeChatStream = origExecuteStream;
     }
 
+    // 7. Fast-path determinista (list_files / list_windows) sin invocar al LLM + bloqueo traversal
+    const fastPosted = [];
+    const fastWorker = new RemoteBridgeWorker();
+    fastWorker.running = true;
+    const prevExecuteForFast = resolvedBrainOs.brainOS.executeChatStream;
+    resolvedBrainOs.brainOS.executeChatStream = () => {
+      throw new Error('Fast-path NO debe invocar brainOS.executeChatStream');
+    };
+    try {
+      fastWorker.configure({
+        configManager: {
+          getConfig: () => ({
+            cloudGatewayUrl: 'https://gw.test',
+            cloudGatewayToken: 'ALPHA-PC-1',
+            remoteBridgeEnabled: true,
+            workspaceDir: tmpWs
+          })
+        },
+        memoryManager: { conversations: {} },
+        resolveWorkspaceDir: () => tmpWs,
+        getActiveWindowTitles: async () => ['Visual Studio Code', 'Chrome'],
+        isFrozen: () => false,
+        fetchImpl: async (url, init = {}) => {
+          const u = String(url);
+          const body = init.body ? JSON.parse(init.body) : null;
+          if (body) fastPosted.push({ url: u, body });
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+        }
+      });
+
+      await fastWorker.executeCommand({ id: 'rpc_fast_files', kind: 'list_files', prompt: 'Lista archivos' });
+      const filesDone = fastPosted.find(
+        (p) => p.url.endsWith('/v1/bridge/command/rpc_fast_files') && p.body.status === 'completed'
+      );
+      assert.ok(filesDone && filesDone.body.responseText.includes('notas.md'));
+
+      await fastWorker.executeCommand({ id: 'rpc_fast_wins', kind: 'list_windows', prompt: 'Ventanas' });
+      const winsDone = fastPosted.find(
+        (p) => p.url.endsWith('/v1/bridge/command/rpc_fast_wins') && p.body.status === 'completed'
+      );
+      assert.ok(winsDone && winsDone.body.responseText.includes('Visual Studio Code'));
+
+      await fastWorker.executeCommand({
+        id: 'rpc_fast_escape',
+        kind: 'list_files',
+        path: '..\\..\\Windows',
+        prompt: 'Lista'
+      });
+      const escapeFailed = fastPosted.find(
+        (p) => p.url.endsWith('/v1/bridge/command/rpc_fast_escape') && p.body.status === 'failed'
+      );
+      assert.ok(escapeFailed && /fuera del workspace/i.test(escapeFailed.body.error));
+    } finally {
+      resolvedBrainOs.brainOS.executeChatStream = prevExecuteForFast;
+    }
+
+    // 8. WebSocket tiempo real: recepción instantánea de comando, streaming parcial y aprobación 1-toque sin espera HTTP
+    let fakeWsInstance = null;
+    const wsSentFrames = [];
+    class FakeClientWebSocket {
+      constructor(url) {
+        this.url = url;
+        this.readyState = 1;
+        this.OPEN = 1;
+        fakeWsInstance = this;
+        setTimeout(() => {
+          this.onopen && this.onopen({});
+        }, 10);
+      }
+      send(data) {
+        wsSentFrames.push(JSON.parse(data));
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const wsWorker = new RemoteBridgeWorker();
+    wsWorker.running = true;
+    const prevExecuteForWs = resolvedBrainOs.brainOS.executeChatStream;
+    resolvedBrainOs.brainOS.executeChatStream = async (reqId, _msg, _hist, _wsDir, onChunk, onComplete) => {
+      onChunk('Primera frase del informe en curso. ');
+      onChunk('Segunda parte lista para responder.');
+      const decision = await wsWorker.handleApprovalIfRemote({
+        requestId: reqId,
+        approvalId: 'apr_ws_fast_1',
+        toolName: 'filesystem_write',
+        arguments: { path: 'out.md' }
+      });
+      assert.strictEqual(decision, 'allow_once');
+      onComplete({ success: true, response: 'Primera frase del informe en curso. Segunda parte lista para responder.' });
+    };
+
+    try {
+      wsWorker.configure({
+        configManager: {
+          getConfig: () => ({
+            cloudGatewayUrl: 'https://gw.test',
+            cloudGatewayToken: 'ALPHA-PC-1',
+            remoteBridgeEnabled: true,
+            workspaceDir: tmpWs
+          })
+        },
+        memoryManager: { conversations: {} },
+        resolveWorkspaceDir: () => tmpWs,
+        webSocketFactory: (url) => new FakeClientWebSocket(url),
+        isFrozen: () => false,
+        fetchImpl: async (url) => {
+          const u = String(url);
+          if (u.endsWith('/v1/bridge/ws-ticket')) {
+            return {
+              ok: true,
+              status: 200,
+              text: async () => JSON.stringify({ ok: true, wsSupported: true, ticket: 'ALPHA-WS1.t.s' })
+            };
+          }
+          if (u.includes('/v1/bridge/approval/')) {
+            return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, resolved: false }) };
+          }
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+        }
+      });
+
+      const okWs = await wsWorker.connectWebSocket();
+      assert.strictEqual(okWs, true);
+      await new Promise((r) => setTimeout(r, 30));
+      assert.ok(wsWorker.getStatus().realtimeWs, 'Debe marcar realtimeWs: true tras abrir WebSocket');
+      assert.ok(fakeWsInstance.url.startsWith('wss://gw.test/v1/bridge/ws?role=pc&ticket='));
+
+      // Empujar orden por WS y aprobar al vuelo por WS al aparecer needs_approval
+      fakeWsInstance.onmessage({
+        data: JSON.stringify({
+          type: 'bridge_commands',
+          commands: [{ id: 'rpc_ws_cmd_1', kind: 'chat_task', prompt: 'Genera out.md' }]
+        })
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(wsSentFrames.some((f) => f.type === 'command_update' && f.partialText && f.streaming === true));
+      assert.ok(wsSentFrames.some((f) => f.type === 'command_update' && f.status === 'needs_approval'));
+
+      fakeWsInstance.onmessage({
+        data: JSON.stringify({
+          type: 'bridge_approval',
+          commandId: 'rpc_ws_cmd_1',
+          approvalId: 'apr_ws_fast_1',
+          decision: 'allow_once'
+        })
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.ok(
+        wsSentFrames.some((f) => f.type === 'command_update' && f.commandId === 'rpc_ws_cmd_1' && f.status === 'completed')
+      );
+      await wsWorker.stop({ offlineHeartbeat: true });
+    } finally {
+      resolvedBrainOs.brainOS.executeChatStream = prevExecuteForWs;
+    }
+
     console.log('ALL REMOTE BRIDGE WORKER TESTS PASSED');
   } finally {
     fs.rmSync(tmpWs, { recursive: true, force: true });

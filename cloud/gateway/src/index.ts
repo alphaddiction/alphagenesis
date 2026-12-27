@@ -27,6 +27,28 @@ export interface KVNamespaceLike {
   list(options?: { prefix?: string; limit?: number; cursor?: string }): Promise<KVNamespaceListResult>;
 }
 
+export interface DurableObjectStorageLike {
+  get<T = unknown>(key: string): Promise<T | undefined>;
+  put<T = unknown>(key: string, value: T): Promise<void>;
+  delete(key: string): Promise<boolean | void>;
+  list<T = unknown>(options?: { prefix?: string; limit?: number }): Promise<Map<string, T>>;
+}
+
+export interface DurableObjectStateLike {
+  storage: DurableObjectStorageLike;
+  acceptWebSocket(ws: WebSocket, tags?: string[]): void;
+  getWebSockets(tag?: string): WebSocket[];
+}
+
+export interface DurableObjectStubLike {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export interface DurableObjectNamespaceLike {
+  idFromName(name: string): unknown;
+  get(id: unknown): DurableObjectStubLike;
+}
+
 export interface GatewayEnv {
   GEMINI_API_KEY: string;
   GROQ_API_KEY?: string;
@@ -41,6 +63,7 @@ export interface GatewayEnv {
   ALLOWED_MODELS?: string;
   DAILY_LIMIT_PER_TOKEN?: string;
   ALPHA_TOKENS_KV?: KVNamespaceLike;
+  BRIDGE_DO?: DurableObjectNamespaceLike;
 }
 
 export type TokenPlan = 'free' | 'pro' | 'enterprise';
@@ -728,6 +751,62 @@ async function verifySignedHmacToken(
   }
 }
 
+interface BridgeWsTicketPayload {
+  typ: 'bridge_ws';
+  u: string;
+  d: string;
+  r: 'pc' | 'mobile';
+  p: TokenPlan;
+  exp: number;
+}
+
+function resolveBridgeWsTicketSecret(env: GatewayEnv): string {
+  return (env.ALPHA_ADMIN_SECRET || env.GEMINI_API_KEY || '').trim();
+}
+
+async function createBridgeWsTicket(
+  payload: Omit<BridgeWsTicketPayload, 'typ'>,
+  env: GatewayEnv
+): Promise<string> {
+  const secret = resolveBridgeWsTicketSecret(env);
+  if (!secret) throw new Error('Secreto del servidor no disponible para tickets WebSocket.');
+  const full: BridgeWsTicketPayload = { typ: 'bridge_ws', ...payload };
+  const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify(full)));
+  const sig = await signHmac(payloadB64, secret);
+  return `ALPHA-WS1.${payloadB64}.${sig}`;
+}
+
+async function verifyBridgeWsTicket(
+  ticket: string,
+  env: GatewayEnv
+): Promise<BridgeWsTicketPayload | null> {
+  const secret = resolveBridgeWsTicketSecret(env);
+  if (!secret || !ticket || !ticket.startsWith('ALPHA-WS1.')) return null;
+  const parts = ticket.split('.');
+  if (parts.length !== 3) return null;
+  const [, payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+  const expectedSig = await signHmac(payloadB64, secret);
+  if (!constantTimeEquals(sigB64, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(fromBase64Url(payloadB64))) as BridgeWsTicketPayload;
+    if (
+      !parsed ||
+      parsed.typ !== 'bridge_ws' ||
+      typeof parsed.u !== 'string' ||
+      !parsed.u ||
+      (parsed.r !== 'pc' && parsed.r !== 'mobile') ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 function generateRandomReadableToken(): string {
   const segment = (len: number) => {
     const buf = new Uint8Array(len);
@@ -864,7 +943,7 @@ interface BridgeApprovalPrompt {
 interface BridgeCommandRecord {
   id: string;
   sourceDeviceId: string;
-  kind: 'chat_task' | 'screen_capture' | 'list_files' | 'open_app';
+  kind: 'chat_task' | 'screen_capture' | 'list_files' | 'list_windows' | 'open_app';
   prompt: string;
   path?: string;
   status: 'queued' | 'running' | 'needs_approval' | 'completed' | 'failed' | 'denied';
@@ -879,8 +958,25 @@ interface BridgeCommandRecord {
   updatedAt: string;
 }
 
+interface BridgeQueuedCommandItem {
+  id: string;
+  kind: BridgeCommandRecord['kind'];
+  prompt: string;
+  path?: string;
+  sourceDeviceId: string;
+  createdAt: string;
+}
+
 const BRIDGE_ONLINE_WINDOW_MS = 12 * 60 * 1000;
 const BRIDGE_SAFE_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+const BRIDGE_ALLOWED_STATUSES = new Set([
+  'queued',
+  'running',
+  'needs_approval',
+  'completed',
+  'failed',
+  'denied'
+]);
 
 function bridgeStateKey(usageKey: string): string {
   return `bridge:${usageKey}:state`;
@@ -977,6 +1073,129 @@ function sanitizeBridgeCreatedFiles(
     if (out.length >= 15) break;
   }
   return out;
+}
+
+function sanitizeBridgeCommandKind(rawKind: unknown): BridgeCommandRecord['kind'] {
+  const s = typeof rawKind === 'string' ? rawKind.trim() : '';
+  if (
+    s === 'screen_capture' ||
+    s === 'list_files' ||
+    s === 'list_windows' ||
+    s === 'open_app'
+  ) {
+    return s;
+  }
+  return 'chat_task';
+}
+
+function buildBridgeStateFromBody(
+  body: Record<string, unknown>,
+  fallbackDeviceId: string
+): BridgePcStateRecord {
+  const nowIso = new Date().toISOString();
+  return {
+    pcOnline: body.pcOnline !== false,
+    remoteEnabled: body.remoteEnabled !== false,
+    pcDeviceId:
+      fallbackDeviceId ||
+      (typeof body.pcDeviceId === 'string' ? body.pcDeviceId.trim().slice(0, 64) : 'pc_desktop'),
+    pcHostname: typeof body.pcHostname === 'string' ? body.pcHostname.trim().slice(0, 80) : 'Windows PC',
+    workspacePath: typeof body.workspacePath === 'string' ? body.workspacePath.trim().slice(0, 240) : '',
+    workspaceFilesCount:
+      typeof body.workspaceFilesCount === 'number' && Number.isFinite(body.workspaceFilesCount)
+        ? Math.max(0, Math.floor(body.workspaceFilesCount))
+        : 0,
+    recentFiles: sanitizeBridgeRecentFiles(body.recentFiles),
+    recentChats: sanitizeBridgeRecentChats(body.recentChats),
+    activeWindows: Array.isArray(body.activeWindows)
+      ? body.activeWindows
+          .filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+          .map((w) => w.trim().slice(0, 90))
+          .slice(0, 12)
+      : [],
+    lastHeartbeatAt: nowIso,
+    updatedAt: nowIso
+  };
+}
+
+function buildBridgeStatusPayload(
+  state: BridgePcStateRecord | null,
+  activePcSockets = 0
+): Record<string, unknown> {
+  const pcOnline = activePcSockets > 0 ? state?.pcOnline !== false : isBridgePcOnline(state);
+  return {
+    ok: true,
+    kvConfigured: true,
+    realtimeConnected: activePcSockets > 0,
+    pcOnline,
+    remoteEnabled: state ? state.remoteEnabled !== false : false,
+    pcDeviceId: state?.pcDeviceId || '',
+    pcHostname: state?.pcHostname || '',
+    workspacePath: state?.workspacePath || '',
+    workspaceFilesCount: state?.workspaceFilesCount || 0,
+    recentFiles: state?.recentFiles || [],
+    recentChats: state?.recentChats || [],
+    activeWindows: state?.activeWindows || [],
+    lastHeartbeatAt: state?.lastHeartbeatAt || '',
+    updatedAt: state?.updatedAt || ''
+  };
+}
+
+function applyBridgeCommandPatch(
+  cmdRecord: BridgeCommandRecord,
+  body: Record<string, unknown>
+): { updated: BridgeCommandRecord; statusChanged: boolean } {
+  const nowIso = new Date().toISOString();
+  const nextStatus =
+    typeof body.status === 'string' && BRIDGE_ALLOWED_STATUSES.has(body.status)
+      ? (body.status as BridgeCommandRecord['status'])
+      : cmdRecord.status;
+
+  let nextApproval: BridgeApprovalPrompt | null | undefined = cmdRecord.pendingApproval;
+  if (body.pendingApproval === null) {
+    nextApproval = null;
+  } else if (body.pendingApproval && typeof body.pendingApproval === 'object') {
+    const apr = body.pendingApproval as Record<string, unknown>;
+    const approvalId = typeof apr.approvalId === 'string' ? apr.approvalId.trim().slice(0, 64) : '';
+    if (BRIDGE_SAFE_ID_RE.test(approvalId)) {
+      nextApproval = {
+        approvalId,
+        toolName: typeof apr.toolName === 'string' ? apr.toolName.slice(0, 64) : 'action',
+        summary: typeof apr.summary === 'string' ? apr.summary.slice(0, 320) : 'Confirmar acción en tu PC',
+        ...(typeof apr.riskReason === 'string' ? { riskReason: apr.riskReason.slice(0, 260) } : {}),
+        allowSession: apr.allowSession !== false
+      };
+    }
+  }
+
+  const streamText =
+    typeof body.partialText === 'string'
+      ? body.partialText.slice(0, 12000)
+      : typeof body.responseText === 'string'
+        ? body.responseText.slice(0, 12000)
+        : undefined;
+
+  const updated: BridgeCommandRecord = {
+    ...cmdRecord,
+    status: nextStatus,
+    ...(typeof body.progressText === 'string'
+      ? { progressText: body.progressText.trim().slice(0, 240) }
+      : {}),
+    ...(nextApproval !== undefined ? { pendingApproval: nextApproval } : {}),
+    ...(streamText !== undefined ? { responseText: streamText } : {}),
+    ...(Array.isArray(body.attachments)
+      ? { attachments: sanitizeBridgeAttachments(body.attachments) }
+      : {}),
+    ...(Array.isArray(body.createdFiles)
+      ? { createdFiles: sanitizeBridgeCreatedFiles(body.createdFiles) }
+      : {}),
+    ...(typeof body.error === 'string' ? { error: body.error.slice(0, 600) } : {}),
+    updatedAt: nowIso
+  };
+  return {
+    updated,
+    statusChanged: nextStatus !== cmdRecord.status || nextApproval !== cmdRecord.pendingApproval
+  };
 }
 
 function isBridgePcOnline(state: BridgePcStateRecord | null): boolean {
@@ -1811,6 +2030,31 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
     );
   }
 
+  // 2.6 Ticket WebSocket de puente tiempo real (/v1/bridge/ws?ticket=ALPHA-WS1...)
+  if (
+    request.method === 'GET' &&
+    pathname === '/v1/bridge/ws' &&
+    url.searchParams.get('ticket')
+  ) {
+    const ticketPayload = await verifyBridgeWsTicket(url.searchParams.get('ticket') || '', env);
+    if (!ticketPayload) {
+      return jsonResponse({ error: 'Ticket WebSocket inválido o expirado.' }, 401);
+    }
+    if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') {
+      return jsonResponse({ error: 'Se esperaba Upgrade: websocket.' }, 426);
+    }
+    if (!env.BRIDGE_DO) {
+      return jsonResponse({ error: 'WebSocket tiempo real requiere BRIDGE_DO.' }, 501);
+    }
+    const doId = env.BRIDGE_DO.idFromName(ticketPayload.u);
+    const stub = env.BRIDGE_DO.get(doId);
+    const fwdHeaders = new Headers(request.headers);
+    fwdHeaders.set('X-Bridge-Usage-Key', ticketPayload.u);
+    fwdHeaders.set('X-Bridge-Device-Id', ticketPayload.d);
+    fwdHeaders.set('X-Bridge-Role', ticketPayload.r);
+    return stub.fetch(new Request(request, { headers: fwdHeaders }));
+  }
+
   // 3. Autenticación obligatoria por token de usuario
   if (request.method === 'POST' && pathname === '/v1/activation/redeem') {
     const redeemBlocked = await checkAuthRateLimit('redeem', request, env);
@@ -2308,6 +2552,43 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       return deviceCheck.response;
     }
 
+    const usageKey = tokenCtx.usageKey;
+
+    if (pathname === '/v1/bridge/ws-ticket' && request.method === 'POST') {
+      const body = await safeParseJsonBody(request);
+      const roleRaw = typeof body.role === 'string' ? body.role.trim().toLowerCase() : 'pc';
+      const role: 'pc' | 'mobile' = roleRaw === 'mobile' ? 'mobile' : 'pc';
+      const ticket = await createBridgeWsTicket(
+        {
+          u: usageKey,
+          d: deviceCheck.deviceId || (role === 'pc' ? 'pc_desktop' : 'mobile'),
+          r: role,
+          p: tokenCtx.plan || 'pro',
+          exp: Date.now() + 45_000
+        },
+        env
+      );
+      return jsonResponse({
+        ok: true,
+        ticket,
+        wsSupported: Boolean(env.BRIDGE_DO),
+        expiresInMs: 45_000
+      });
+    }
+
+    if (env.BRIDGE_DO) {
+      const doId = env.BRIDGE_DO.idFromName(usageKey);
+      const stub = env.BRIDGE_DO.get(doId);
+      const fwdHeaders = new Headers(request.headers);
+      fwdHeaders.set('X-Bridge-Usage-Key', usageKey);
+      fwdHeaders.set('X-Bridge-Device-Id', deviceCheck.deviceId || 'unknown');
+      return stub.fetch(new Request(request, { headers: fwdHeaders }));
+    }
+
+    if (pathname === '/v1/bridge/ws') {
+      return jsonResponse({ error: 'WebSocket tiempo real requiere BRIDGE_DO.' }, 501);
+    }
+
     if (!env.ALPHA_TOKENS_KV) {
       return jsonResponse({
         ok: false,
@@ -2318,7 +2599,6 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
     }
 
     const kv = env.ALPHA_TOKENS_KV;
-    const usageKey = tokenCtx.usageKey;
 
     if (pathname === '/v1/bridge/status' && request.method === 'GET') {
       let state: BridgePcStateRecord | null = null;
@@ -2326,53 +2606,14 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
         const raw = await kv.get(bridgeStateKey(usageKey));
         if (raw) state = JSON.parse(raw) as BridgePcStateRecord;
       } catch {}
-
-      const pcOnline = isBridgePcOnline(state);
-      return jsonResponse({
-        ok: true,
-        kvConfigured: true,
-        pcOnline,
-        remoteEnabled: state ? state.remoteEnabled !== false : false,
-        pcDeviceId: state?.pcDeviceId || '',
-        pcHostname: state?.pcHostname || '',
-        workspacePath: state?.workspacePath || '',
-        workspaceFilesCount: state?.workspaceFilesCount || 0,
-        recentFiles: state?.recentFiles || [],
-        recentChats: state?.recentChats || [],
-        activeWindows: state?.activeWindows || [],
-        lastHeartbeatAt: state?.lastHeartbeatAt || '',
-        updatedAt: state?.updatedAt || ''
-      });
+      return jsonResponse(buildBridgeStatusPayload(state, 0));
     }
 
     if (pathname === '/v1/bridge/heartbeat' && request.method === 'POST') {
       const body = await safeParseJsonBody(request);
-      const nowIso = new Date().toISOString();
-      const nextState: BridgePcStateRecord = {
-        pcOnline: body.pcOnline !== false,
-        remoteEnabled: body.remoteEnabled !== false,
-        pcDeviceId:
-          deviceCheck.deviceId ||
-          (typeof body.pcDeviceId === 'string' ? body.pcDeviceId.trim().slice(0, 64) : 'pc_desktop'),
-        pcHostname: typeof body.pcHostname === 'string' ? body.pcHostname.trim().slice(0, 80) : 'Windows PC',
-        workspacePath: typeof body.workspacePath === 'string' ? body.workspacePath.trim().slice(0, 240) : '',
-        workspaceFilesCount:
-          typeof body.workspaceFilesCount === 'number' && Number.isFinite(body.workspaceFilesCount)
-            ? Math.max(0, Math.floor(body.workspaceFilesCount))
-            : 0,
-        recentFiles: sanitizeBridgeRecentFiles(body.recentFiles),
-        recentChats: sanitizeBridgeRecentChats(body.recentChats),
-        activeWindows: Array.isArray(body.activeWindows)
-          ? body.activeWindows
-              .filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
-              .map((w) => w.trim().slice(0, 90))
-              .slice(0, 12)
-          : [],
-        lastHeartbeatAt: nowIso,
-        updatedAt: nowIso
-      };
+      const nextState = buildBridgeStateFromBody(body, deviceCheck.deviceId);
       await kv.put(bridgeStateKey(usageKey), JSON.stringify(nextState), { expirationTtl: 1800 });
-      return jsonResponse({ ok: true, pcOnline: nextState.pcOnline, updatedAt: nowIso });
+      return jsonResponse({ ok: true, pcOnline: nextState.pcOnline, updatedAt: nextState.updatedAt });
     }
 
     if (pathname === '/v1/bridge/poll' && request.method === 'GET') {
@@ -2380,14 +2621,7 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       if (!rawQueue) {
         return jsonResponse({ ok: true, commands: [] });
       }
-      let queue: Array<{
-        id: string;
-        kind: BridgeCommandRecord['kind'];
-        prompt: string;
-        path?: string;
-        sourceDeviceId: string;
-        createdAt: string;
-      }> = [];
+      let queue: BridgeQueuedCommandItem[] = [];
       try {
         const parsed = JSON.parse(rawQueue);
         if (Array.isArray(parsed)) queue = parsed;
@@ -2399,13 +2633,9 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
     if (pathname === '/v1/bridge/command' && request.method === 'POST') {
       const body = await safeParseJsonBody(request);
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 2000) : '';
-      const rawKind = typeof body.kind === 'string' ? body.kind.trim() : 'chat_task';
-      const kind: BridgeCommandRecord['kind'] =
-        rawKind === 'screen_capture' || rawKind === 'list_files' || rawKind === 'open_app'
-          ? rawKind
-          : 'chat_task';
+      const kind = sanitizeBridgeCommandKind(body.kind);
 
-      if (!prompt && kind !== 'screen_capture' && kind !== 'list_files') {
+      if (!prompt && kind !== 'screen_capture' && kind !== 'list_files' && kind !== 'list_windows') {
         return jsonResponse({ error: 'Indica qué quieres consultar o hacer en tu PC.' }, 400);
       }
 
@@ -2443,7 +2673,9 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
         prompt ||
         (kind === 'screen_capture'
           ? 'Captura mi pantalla actual del PC y dime qué hay abierto.'
-          : 'Lista los archivos y carpetas principales del workspace de mi PC.');
+          : kind === 'list_windows'
+            ? 'Lista qué ventanas y programas están abiertos ahora mismo en mi PC.'
+            : 'Lista los archivos y carpetas principales del workspace de mi PC.');
 
       const cmdRecord: BridgeCommandRecord = {
         id: cmdId,
@@ -2508,56 +2740,7 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
 
       if (request.method === 'POST') {
         const body = await safeParseJsonBody(request);
-        const nowIso = new Date().toISOString();
-        const allowedStatuses = new Set([
-          'queued',
-          'running',
-          'needs_approval',
-          'completed',
-          'failed',
-          'denied'
-        ]);
-        const nextStatus =
-          typeof body.status === 'string' && allowedStatuses.has(body.status)
-            ? (body.status as BridgeCommandRecord['status'])
-            : cmdRecord.status;
-
-        let nextApproval: BridgeApprovalPrompt | null | undefined = cmdRecord.pendingApproval;
-        if (body.pendingApproval === null) {
-          nextApproval = null;
-        } else if (body.pendingApproval && typeof body.pendingApproval === 'object') {
-          const apr = body.pendingApproval as Record<string, unknown>;
-          const approvalId = typeof apr.approvalId === 'string' ? apr.approvalId.trim().slice(0, 64) : '';
-          if (BRIDGE_SAFE_ID_RE.test(approvalId)) {
-            nextApproval = {
-              approvalId,
-              toolName: typeof apr.toolName === 'string' ? apr.toolName.slice(0, 64) : 'action',
-              summary: typeof apr.summary === 'string' ? apr.summary.slice(0, 320) : 'Confirmar acción en tu PC',
-              ...(typeof apr.riskReason === 'string' ? { riskReason: apr.riskReason.slice(0, 260) } : {}),
-              allowSession: apr.allowSession !== false
-            };
-          }
-        }
-
-        const updated: BridgeCommandRecord = {
-          ...cmdRecord,
-          status: nextStatus,
-          ...(typeof body.progressText === 'string'
-            ? { progressText: body.progressText.trim().slice(0, 240) }
-            : {}),
-          ...(nextApproval !== undefined ? { pendingApproval: nextApproval } : {}),
-          ...(typeof body.responseText === 'string'
-            ? { responseText: body.responseText.slice(0, 12000) }
-            : {}),
-          ...(Array.isArray(body.attachments)
-            ? { attachments: sanitizeBridgeAttachments(body.attachments) }
-            : {}),
-          ...(Array.isArray(body.createdFiles)
-            ? { createdFiles: sanitizeBridgeCreatedFiles(body.createdFiles) }
-            : {}),
-          ...(typeof body.error === 'string' ? { error: body.error.slice(0, 600) } : {}),
-          updatedAt: nowIso
-        };
+        const { updated } = applyBridgeCommandPatch(cmdRecord, body);
         await kv.put(bridgeCmdKey(usageKey, cmdId), JSON.stringify(updated), { expirationTtl: 900 });
         return jsonResponse({ ok: true, command: updated });
       }
@@ -2762,6 +2945,452 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
   }
 
   return jsonResponse({ error: 'Endpoint no encontrado en Alpha Cloud Gateway.' }, 404);
+}
+
+export class BridgeRelayDO {
+  private state: DurableObjectStateLike;
+  private loaded = false;
+  private cachedState: BridgePcStateRecord | null = null;
+  private queue: BridgeQueuedCommandItem[] = [];
+  private commands = new Map<string, BridgeCommandRecord>();
+  private approvals = new Map<string, { approvalId: string; commandId: string; decision: string; decidedAt: string }>();
+
+  constructor(state: DurableObjectStateLike) {
+    this.state = state;
+  }
+
+  private async ensureLoaded(): Promise<void> {
+    if (this.loaded) return;
+    try {
+      const savedState = await this.state.storage.get<BridgePcStateRecord>('state');
+      if (savedState) this.cachedState = savedState;
+    } catch {}
+    try {
+      const savedQ = await this.state.storage.get<BridgeQueuedCommandItem[]>('queue');
+      if (Array.isArray(savedQ)) this.queue = savedQ;
+    } catch {}
+    try {
+      const cmdEntries = await this.state.storage.list<BridgeCommandRecord>({ prefix: 'cmd:', limit: 40 });
+      for (const [k, v] of cmdEntries.entries()) {
+        const id = k.slice('cmd:'.length);
+        if (id && v) this.commands.set(id, v);
+      }
+    } catch {}
+    try {
+      const aprEntries = await this.state.storage.list<{
+        approvalId: string;
+        commandId: string;
+        decision: string;
+        decidedAt: string;
+      }>({ prefix: 'apr:', limit: 40 });
+      for (const [k, v] of aprEntries.entries()) {
+        const id = k.slice('apr:'.length);
+        if (id && v) this.approvals.set(id, v);
+      }
+    } catch {}
+    this.loaded = true;
+  }
+
+  private broadcastRole(role: 'pc' | 'mobile', payload: unknown, skipWs?: WebSocket): number {
+    const serialized = JSON.stringify(payload);
+    let sent = 0;
+    for (const sock of this.state.getWebSockets(role)) {
+      if (sock === skipWs) continue;
+      try {
+        sock.send(serialized);
+        sent += 1;
+      } catch {}
+    }
+    return sent;
+  }
+
+  private buildStatus(): Record<string, unknown> {
+    return buildBridgeStatusPayload(this.cachedState, this.state.getWebSockets('pc').length);
+  }
+
+  private async saveState(nextState: BridgePcStateRecord): Promise<void> {
+    this.cachedState = nextState;
+    await this.state.storage.put('state', nextState);
+    this.broadcastRole('mobile', { type: 'bridge_status', status: this.buildStatus() });
+  }
+
+  private async pruneCommands(): Promise<void> {
+    if (this.commands.size <= 30) return;
+    const sorted = Array.from(this.commands.entries()).sort((a, b) =>
+      String(a[1].updatedAt || '').localeCompare(String(b[1].updatedAt || ''))
+    );
+    while (sorted.length > 30) {
+      const oldest = sorted.shift();
+      if (!oldest) break;
+      this.commands.delete(oldest[0]);
+      await this.state.storage.delete(`cmd:${oldest[0]}`);
+    }
+  }
+
+  private async enqueueCommand(
+    body: Record<string, unknown>,
+    sourceDeviceId: string
+  ): Promise<{ ok: true; command: BridgeCommandRecord } | { ok: false; status: number; body: Record<string, unknown> }> {
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 2000) : '';
+    const kind = sanitizeBridgeCommandKind(body.kind);
+    if (!prompt && kind !== 'screen_capture' && kind !== 'list_files' && kind !== 'list_windows') {
+      return { ok: false, status: 400, body: { error: 'Indica qué quieres consultar o hacer en tu PC.' } };
+    }
+
+    const pcConnectedCount = this.state.getWebSockets('pc').length;
+    const pcOnline = pcConnectedCount > 0 ? this.cachedState?.pcOnline !== false : isBridgePcOnline(this.cachedState);
+    if (!pcOnline) {
+      return {
+        ok: false,
+        status: 409,
+        body: {
+          ok: false,
+          pcOnline: false,
+          error: 'Tu PC aparece desconectado ahora mismo. Abre Alpha en Windows para usar el control remoto.'
+        }
+      };
+    }
+    if (this.cachedState && this.cachedState.remoteEnabled === false) {
+      return {
+        ok: false,
+        status: 403,
+        body: {
+          ok: false,
+          pcOnline: true,
+          remoteEnabled: false,
+          error: 'El acceso remoto desde el móvil está apagado en los Ajustes de Alpha en tu PC.'
+        }
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const cmdId = `rpc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const effectivePrompt =
+      prompt ||
+      (kind === 'screen_capture'
+        ? 'Captura mi pantalla actual del PC y dime qué hay abierto.'
+        : kind === 'list_windows'
+          ? 'Lista qué ventanas y programas están abiertos ahora mismo en mi PC.'
+          : 'Lista los archivos y carpetas principales del workspace de mi PC.');
+
+    const cmdRecord: BridgeCommandRecord = {
+      id: cmdId,
+      sourceDeviceId: sourceDeviceId || 'mobile',
+      kind,
+      prompt: effectivePrompt,
+      ...(typeof body.path === 'string' && body.path.trim() ? { path: body.path.trim().slice(0, 240) } : {}),
+      status: 'queued',
+      progressText: 'Enviando orden a tu PC...',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    this.commands.set(cmdId, cmdRecord);
+    await this.state.storage.put(`cmd:${cmdId}`, cmdRecord);
+    await this.pruneCommands();
+
+    const queueItem: BridgeQueuedCommandItem = {
+      id: cmdId,
+      kind,
+      prompt: effectivePrompt,
+      ...(cmdRecord.path ? { path: cmdRecord.path } : {}),
+      sourceDeviceId: cmdRecord.sourceDeviceId,
+      createdAt: nowIso
+    };
+
+    let deliveredViaWs = false;
+    const pcSockets = this.state.getWebSockets('pc');
+    if (pcSockets.length > 0) {
+      const targetSock = pcSockets[pcSockets.length - 1];
+      try {
+        targetSock.send(JSON.stringify({ type: 'bridge_commands', commands: [queueItem] }));
+        deliveredViaWs = true;
+      } catch {}
+    }
+
+    if (!deliveredViaWs) {
+      this.queue = [...this.queue.slice(-9), queueItem];
+      await this.state.storage.put('queue', this.queue);
+    }
+
+    this.broadcastRole('mobile', { type: 'command_update', command: cmdRecord });
+    return { ok: true, command: cmdRecord };
+  }
+
+  private async updateCommand(
+    cmdId: string,
+    body: Record<string, unknown>,
+    streamingOnly = false
+  ): Promise<BridgeCommandRecord | null> {
+    const existing = this.commands.get(cmdId);
+    if (!existing) return null;
+    const { updated, statusChanged } = applyBridgeCommandPatch(existing, body);
+    this.commands.set(cmdId, updated);
+    if (!streamingOnly || statusChanged) {
+      await this.state.storage.put(`cmd:${cmdId}`, updated);
+    }
+    this.broadcastRole('mobile', { type: 'command_update', command: updated });
+    return updated;
+  }
+
+  private async resolveApproval(
+    body: Record<string, unknown>,
+    sourceDeviceId: string
+  ): Promise<{ ok: true; approvalId: string; decision: 'allow_once' | 'allow_session' | 'deny' } | { ok: false; status: number; body: Record<string, unknown> }> {
+    const commandId = typeof body.commandId === 'string' ? body.commandId.trim() : '';
+    const approvalId = typeof body.approvalId === 'string' ? body.approvalId.trim() : '';
+    const decisionRaw = typeof body.decision === 'string' ? body.decision.trim() : '';
+    const decision: 'allow_once' | 'allow_session' | 'deny' =
+      decisionRaw === 'allow_once' || decisionRaw === 'allow_session' ? decisionRaw : 'deny';
+
+    if (!BRIDGE_SAFE_ID_RE.test(commandId) || !BRIDGE_SAFE_ID_RE.test(approvalId)) {
+      return { ok: false, status: 400, body: { error: 'Identificadores de aprobación inválidos.' } };
+    }
+
+    const nowIso = new Date().toISOString();
+    const resolution = { approvalId, commandId, decision, decidedAt: nowIso };
+    this.approvals.set(approvalId, resolution);
+    await this.state.storage.put(`apr:${approvalId}`, resolution);
+
+    const existingCmd = this.commands.get(commandId);
+    if (existingCmd) {
+      const nextCmd: BridgeCommandRecord = {
+        ...existingCmd,
+        status: 'running',
+        pendingApproval: null,
+        approvalDecision: decision,
+        progressText:
+          decision === 'deny' ? 'Acción rechazada desde tu móvil...' : 'Autorizado desde tu móvil, ejecutando...',
+        updatedAt: nowIso
+      };
+      this.commands.set(commandId, nextCmd);
+      await this.state.storage.put(`cmd:${commandId}`, nextCmd);
+      this.broadcastRole('mobile', { type: 'command_update', command: nextCmd });
+    }
+
+    this.broadcastRole('pc', { type: 'bridge_approval', commandId, approvalId, decision, sourceDeviceId });
+    return { ok: true, approvalId, decision };
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    await this.ensureLoaded();
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+    const deviceId = (request.headers.get('X-Bridge-Device-Id') || '').trim().slice(0, 64);
+
+    if (pathname === '/v1/bridge/ws') {
+      if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') {
+        return jsonResponse({ error: 'Se esperaba Upgrade: websocket.' }, 426);
+      }
+      const roleHeader = (request.headers.get('X-Bridge-Role') || '').trim().toLowerCase();
+      const roleParam = (url.searchParams.get('role') || roleHeader || 'pc').trim().toLowerCase();
+      const role: 'pc' | 'mobile' = roleParam === 'mobile' ? 'mobile' : 'pc';
+      const commandIdFilter = (url.searchParams.get('commandId') || '').trim();
+
+      const PairCtor = (globalThis as unknown as {
+        WebSocketPair: new () => { 0: WebSocket; 1: WebSocket };
+      }).WebSocketPair;
+      const pair = new PairCtor();
+      const client = pair[0];
+      const server = pair[1];
+      this.state.acceptWebSocket(server, [role]);
+      try {
+        (server as unknown as { serializeAttachment?: (v: unknown) => void }).serializeAttachment?.({
+          role,
+          deviceId,
+          commandId: commandIdFilter
+        });
+      } catch {}
+
+      if (role === 'pc') {
+        if (this.cachedState && !this.cachedState.pcOnline) {
+          await this.saveState({
+            ...this.cachedState,
+            pcOnline: true,
+            lastHeartbeatAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          });
+        } else {
+          this.broadcastRole('mobile', { type: 'bridge_status', status: this.buildStatus() });
+        }
+        if (this.queue.length > 0) {
+          const pending = [...this.queue];
+          this.queue = [];
+          await this.state.storage.put('queue', []);
+          try {
+            server.send(JSON.stringify({ type: 'bridge_commands', commands: pending }));
+          } catch {}
+        }
+      } else {
+        try {
+          server.send(JSON.stringify({ type: 'bridge_status', status: this.buildStatus() }));
+          if (commandIdFilter && this.commands.has(commandIdFilter)) {
+            server.send(
+              JSON.stringify({ type: 'command_update', command: this.commands.get(commandIdFilter) })
+            );
+          }
+        } catch {}
+      }
+
+      return new Response(null, { status: 101, webSocket: client } as ResponseInit);
+    }
+
+    if (pathname === '/v1/bridge/status' && request.method === 'GET') {
+      return jsonResponse(this.buildStatus());
+    }
+
+    if (pathname === '/v1/bridge/heartbeat' && request.method === 'POST') {
+      const body = await safeParseJsonBody(request);
+      const nextState = buildBridgeStateFromBody(body, deviceId);
+      await this.saveState(nextState);
+      return jsonResponse({ ok: true, pcOnline: nextState.pcOnline, updatedAt: nextState.updatedAt });
+    }
+
+    if (pathname === '/v1/bridge/poll' && request.method === 'GET') {
+      if (this.queue.length === 0) {
+        return jsonResponse({ ok: true, commands: [] });
+      }
+      const pending = [...this.queue];
+      this.queue = [];
+      await this.state.storage.put('queue', []);
+      return jsonResponse({ ok: true, commands: pending });
+    }
+
+    if (pathname === '/v1/bridge/command' && request.method === 'POST') {
+      const body = await safeParseJsonBody(request);
+      const res = await this.enqueueCommand(body, deviceId);
+      if (!res.ok) return jsonResponse(res.body, res.status);
+      return jsonResponse({ ok: true, command: res.command }, 202);
+    }
+
+    if (pathname.startsWith('/v1/bridge/command/')) {
+      const cmdId = pathname.slice('/v1/bridge/command/'.length).trim();
+      if (!BRIDGE_SAFE_ID_RE.test(cmdId)) {
+        return jsonResponse({ error: 'ID de comando remoto inválido.' }, 400);
+      }
+      if (!this.commands.has(cmdId)) {
+        return jsonResponse({ error: 'Comando remoto no encontrado o expirado.' }, 404);
+      }
+      if (request.method === 'GET') {
+        return jsonResponse({ ok: true, command: this.commands.get(cmdId) });
+      }
+      if (request.method === 'POST') {
+        const body = await safeParseJsonBody(request);
+        const streamingOnly = Boolean(body.partialText) && (!body.status || body.status === 'running');
+        const updated = await this.updateCommand(cmdId, body, streamingOnly);
+        return jsonResponse({ ok: true, command: updated });
+      }
+    }
+
+    if (pathname === '/v1/bridge/approval' && request.method === 'POST') {
+      const body = await safeParseJsonBody(request);
+      const res = await this.resolveApproval(body, deviceId);
+      if (!res.ok) return jsonResponse(res.body, res.status);
+      return jsonResponse({ ok: true, decision: res.decision, approvalId: res.approvalId });
+    }
+
+    if (pathname.startsWith('/v1/bridge/approval/') && request.method === 'GET') {
+      const approvalId = pathname.slice('/v1/bridge/approval/'.length).trim();
+      if (!BRIDGE_SAFE_ID_RE.test(approvalId)) {
+        return jsonResponse({ error: 'ID de aprobación inválido.' }, 400);
+      }
+      const res = this.approvals.get(approvalId);
+      if (!res) {
+        return jsonResponse({ ok: true, resolved: false, decision: null });
+      }
+      return jsonResponse({ ok: true, resolved: true, decision: res.decision || 'deny' });
+    }
+
+    return jsonResponse({ error: 'Ruta /v1/bridge no válida.' }, 404);
+  }
+
+  async webSocketMessage(ws: WebSocket, rawMessage: string | ArrayBuffer): Promise<void> {
+    await this.ensureLoaded();
+    const text = typeof rawMessage === 'string' ? rawMessage : new TextDecoder().decode(rawMessage);
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    let att: { role?: string; deviceId?: string } = {};
+    try {
+      att = ((ws as unknown as { deserializeAttachment?: () => unknown }).deserializeAttachment?.() || {}) as {
+        role?: string;
+        deviceId?: string;
+      };
+    } catch {}
+    const role = att.role === 'mobile' ? 'mobile' : 'pc';
+    const deviceId = String(att.deviceId || role);
+    const type = String(msg.type || '');
+
+    if (type === 'ping') {
+      try {
+        ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+      } catch {}
+      return;
+    }
+
+    if (type === 'heartbeat' && role === 'pc') {
+      const payload = (msg.payload && typeof msg.payload === 'object' ? msg.payload : msg) as Record<string, unknown>;
+      await this.saveState(buildBridgeStateFromBody(payload, deviceId));
+      return;
+    }
+
+    if (type === 'command_update' && role === 'pc') {
+      const cmdId = typeof msg.commandId === 'string' ? msg.commandId.trim() : '';
+      if (!BRIDGE_SAFE_ID_RE.test(cmdId)) return;
+      const streamingOnly = Boolean(msg.streaming) || (Boolean(msg.partialText) && (!msg.status || msg.status === 'running'));
+      await this.updateCommand(cmdId, msg, streamingOnly);
+      return;
+    }
+
+    if (type === 'create_command' && role === 'mobile') {
+      const res = await this.enqueueCommand(msg, deviceId);
+      try {
+        ws.send(
+          res.ok
+            ? JSON.stringify({ type: 'command_update', command: res.command })
+            : JSON.stringify({ type: 'bridge_error', status: res.status, ...res.body })
+        );
+      } catch {}
+      return;
+    }
+
+    if (type === 'approval' && role === 'mobile') {
+      const res = await this.resolveApproval(msg, deviceId);
+      if (!res.ok) {
+        try {
+          ws.send(JSON.stringify({ type: 'bridge_error', status: res.status, ...res.body }));
+        } catch {}
+      }
+    }
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    await this.ensureLoaded();
+    let att: { role?: string } = {};
+    try {
+      att = ((ws as unknown as { deserializeAttachment?: () => unknown }).deserializeAttachment?.() || {}) as {
+        role?: string;
+      };
+    } catch {}
+    if (att.role === 'pc') {
+      const remaining = this.state.getWebSockets('pc').filter((s) => s !== ws);
+      if (remaining.length === 0 && (code === 1000 || reason === 'client_stop') && this.cachedState) {
+        await this.saveState({
+          ...this.cachedState,
+          pcOnline: false,
+          updatedAt: new Date().toISOString()
+        });
+      }
+    }
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.webSocketClose(ws, 1006, 'error');
+  }
 }
 
 const worker = {

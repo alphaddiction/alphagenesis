@@ -3,10 +3,33 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const POLL_INTERVAL_MS = 2500;
+const POLL_INTERVAL_MS = 1800;
+const POLL_WS_SAFETY_INTERVAL_MS = 25000;
 const HEARTBEAT_INTERVAL_MS = 6 * 60 * 1000;
-const APPROVAL_POLL_INTERVAL_MS = 1500;
+const WS_PING_INTERVAL_MS = 45 * 1000;
+const WS_RECONNECT_BASE_MS = 1000;
+const WS_RECONNECT_MAX_MS = 30000;
+const STREAM_PUSH_MIN_INTERVAL_MS = 240;
+const APPROVAL_POLL_INTERVAL_MS = 1200;
 const APPROVAL_TIMEOUT_MS = 95000;
+
+function resolveSafeWorkspaceSubpath(baseDir, relPath) {
+  if (!baseDir) return '';
+  const cleanRel = String(relPath || '').trim();
+  if (!cleanRel) return baseDir;
+  const resolvedBase = path.resolve(baseDir);
+  const candidate = path.resolve(resolvedBase, cleanRel);
+  const normBase = process.platform === 'win32' ? resolvedBase.toLowerCase() : resolvedBase;
+  const normCand = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+  const sep = path.sep;
+  if (normCand !== normBase && !normCand.startsWith(normBase + sep)) {
+    throw new Error('Ruta fuera del workspace autorizado.');
+  }
+  if (/(?:^|[\\/])\.env(?:\.|$)/i.test(candidate)) {
+    throw new Error('Acceso denegado a archivos sensibles.');
+  }
+  return candidate;
+}
 
 function resolveDesktopDeviceId() {
   try {
@@ -139,10 +162,17 @@ class RemoteBridgeWorker {
   constructor() {
     this.pollTimer = null;
     this.heartbeatTimer = null;
+    this.wsReconnectTimer = null;
+    this.wsPingTimer = null;
+    this.ws = null;
+    this.wsOpen = false;
+    this.wsConnecting = false;
+    this.wsBackoffMs = WS_RECONNECT_BASE_MS;
     this.running = false;
     this.busyProcessing = false;
     this.lastHeartbeatMs = 0;
     this.activeCommands = new Map();
+    this.pendingApprovals = new Map();
     this.deps = {
       configManager: null,
       memoryManager: null,
@@ -151,11 +181,13 @@ class RemoteBridgeWorker {
       prepareRemoteExecution: null,
       executeRemotePrompt: null,
       fetchImpl: null,
+      webSocketFactory: null,
       isFrozen: null
     };
     this.status = {
       enabled: true,
       connected: false,
+      realtimeWs: false,
       pcHostname: os.hostname(),
       lastHeartbeatAt: null,
       lastPollAt: null,
@@ -208,7 +240,7 @@ class RemoteBridgeWorker {
 
   recordScreenshotForActiveCommand(captureObj) {
     if (!captureObj || !captureObj.base64) return;
-    for (const ctx of this.activeCommands.values()) {
+    for (const [cmdId, ctx] of this.activeCommands.entries()) {
       if (ctx.expectingScreenCapture) {
         ctx.attachments = [
           {
@@ -217,7 +249,217 @@ class RemoteBridgeWorker {
             base64: String(captureObj.base64)
           }
         ];
+        if (this.wsOpen) {
+          void this.sendCommandUpdate(
+            cmdId,
+            {
+              status: 'running',
+              streaming: true,
+              progressText: '📸 Pantalla capturada, analizando en tu PC...',
+              attachments: ctx.attachments
+            },
+            { allowHttpFallback: false }
+          ).catch(() => {});
+        }
       }
+    }
+  }
+
+  buildWsUrl(gatewayUrl, ticket) {
+    const clean = String(gatewayUrl || '').trim().replace(/\/+$/, '');
+    const wsBase = clean.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+    return `${wsBase}/v1/bridge/ws?role=pc&ticket=${encodeURIComponent(ticket)}`;
+  }
+
+  sendWsJson(payload) {
+    if (!this.wsOpen || !this.ws) return false;
+    try {
+      const OPEN = typeof this.ws.OPEN === 'number' ? this.ws.OPEN : 1;
+      if (typeof this.ws.readyState === 'number' && this.ws.readyState !== OPEN) {
+        return false;
+      }
+      this.ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async sendCommandUpdate(cmdId, body, { allowHttpFallback = true } = {}) {
+    if (this.sendWsJson({ type: 'command_update', commandId: cmdId, ...body })) {
+      return { ok: true, viaWs: true };
+    }
+    if (!allowHttpFallback) return { ok: false };
+    return this.bridgeFetch(`/v1/bridge/command/${encodeURIComponent(cmdId)}`, {
+      method: 'POST',
+      body
+    });
+  }
+
+  schedulePollTimer() {
+    if (!this.running) return;
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    const intervalMs = this.wsOpen ? POLL_WS_SAFETY_INTERVAL_MS : POLL_INTERVAL_MS;
+    this.pollTimer = setInterval(() => {
+      this.pollOnce().catch(() => {});
+    }, intervalMs);
+    if (this.pollTimer.unref) this.pollTimer.unref();
+  }
+
+  scheduleWsReconnect() {
+    if (!this.running || this.wsReconnectTimer) return;
+    const waitMs = Math.min(WS_RECONNECT_MAX_MS, this.wsBackoffMs);
+    this.wsBackoffMs = Math.min(WS_RECONNECT_MAX_MS, Math.round(this.wsBackoffMs * 1.8));
+    this.wsReconnectTimer = setTimeout(() => {
+      this.wsReconnectTimer = null;
+      this.connectWebSocket().catch(() => {});
+    }, waitMs);
+    if (this.wsReconnectTimer.unref) this.wsReconnectTimer.unref();
+  }
+
+  async connectWebSocket() {
+    if (!this.running || this.wsOpen || this.wsConnecting) return false;
+    const auth = this.getAuthContext();
+    if (!auth.configured || !auth.enabled || this.isSystemFrozen()) return false;
+    const wsFactory =
+      typeof this.deps.webSocketFactory === 'function'
+        ? this.deps.webSocketFactory
+        : typeof globalThis.WebSocket === 'function'
+          ? (url) => new globalThis.WebSocket(url)
+          : null;
+    if (!wsFactory) return false;
+
+    this.wsConnecting = true;
+    try {
+      const ticketRes = await this.bridgeFetch('/v1/bridge/ws-ticket', {
+        method: 'POST',
+        body: { role: 'pc' },
+        timeoutMs: 7000
+      });
+      if (!ticketRes?.wsSupported || !ticketRes?.ticket || !this.running) {
+        this.wsConnecting = false;
+        return false;
+      }
+
+      const wsUrl = this.buildWsUrl(auth.gatewayUrl, String(ticketRes.ticket));
+      const sock = wsFactory(wsUrl);
+      this.ws = sock;
+
+      const onOpen = async () => {
+        if (this.ws !== sock) return;
+        this.wsConnecting = false;
+        this.wsOpen = true;
+        this.wsBackoffMs = WS_RECONNECT_BASE_MS;
+        this.status.connected = true;
+        this.status.realtimeWs = true;
+        this.status.lastError = '';
+        this.schedulePollTimer();
+        if (this.wsPingTimer) clearInterval(this.wsPingTimer);
+        this.wsPingTimer = setInterval(() => {
+          this.sendWsJson({ type: 'ping' });
+        }, WS_PING_INTERVAL_MS);
+        if (this.wsPingTimer.unref) this.wsPingTimer.unref();
+        try {
+          const snap = await this.collectSnapshot(true);
+          this.sendWsJson({ type: 'heartbeat', payload: snap });
+          this.lastHeartbeatMs = Date.now();
+          this.status.lastHeartbeatAt = new Date().toISOString();
+        } catch {}
+      };
+
+      const onMessage = (ev) => {
+        const raw = typeof ev?.data === 'string' ? ev.data : String(ev?.data || '');
+        if (!raw) return;
+        let msg = null;
+        try {
+          msg = JSON.parse(raw);
+        } catch {
+          return;
+        }
+        if (!msg || typeof msg !== 'object') return;
+
+        if (msg.type === 'bridge_commands' || msg.type === 'bridge_command') {
+          const list = Array.isArray(msg.commands)
+            ? msg.commands
+            : msg.command
+              ? [msg.command]
+              : [];
+          for (const cmd of list) {
+            const id = String(cmd?.id || '').trim();
+            if (!id || this.activeCommands.has(id)) continue;
+            void this.executeCommand(cmd).catch(() => {});
+          }
+          return;
+        }
+
+        if (msg.type === 'bridge_approval' && msg.approvalId) {
+          const resolver = this.pendingApprovals.get(String(msg.approvalId));
+          if (typeof resolver === 'function') {
+            resolver(msg.decision || 'deny');
+          }
+        }
+      };
+
+      const onClose = () => {
+        if (this.ws === sock) {
+          this.ws = null;
+        }
+        this.wsConnecting = false;
+        const wasOpen = this.wsOpen;
+        this.wsOpen = false;
+        this.status.realtimeWs = false;
+        if (this.wsPingTimer) {
+          clearInterval(this.wsPingTimer);
+          this.wsPingTimer = null;
+        }
+        if (this.running) {
+          if (wasOpen) this.schedulePollTimer();
+          this.scheduleWsReconnect();
+        }
+      };
+
+      if (typeof sock.addEventListener === 'function') {
+        sock.addEventListener('open', () => void onOpen());
+        sock.addEventListener('message', onMessage);
+        sock.addEventListener('close', onClose);
+        sock.addEventListener('error', onClose);
+      } else {
+        sock.onopen = () => void onOpen();
+        sock.onmessage = onMessage;
+        sock.onclose = onClose;
+        sock.onerror = onClose;
+      }
+      return true;
+    } catch {
+      this.wsConnecting = false;
+      this.wsOpen = false;
+      this.status.realtimeWs = false;
+      this.scheduleWsReconnect();
+      return false;
+    }
+  }
+
+  disconnectWebSocket(reason = 'client_stop') {
+    if (this.wsReconnectTimer) {
+      clearTimeout(this.wsReconnectTimer);
+      this.wsReconnectTimer = null;
+    }
+    if (this.wsPingTimer) {
+      clearInterval(this.wsPingTimer);
+      this.wsPingTimer = null;
+    }
+    const cur = this.ws;
+    this.ws = null;
+    this.wsOpen = false;
+    this.wsConnecting = false;
+    this.status.realtimeWs = false;
+    if (cur && typeof cur.close === 'function') {
+      try {
+        cur.close(1000, reason);
+      } catch {}
     }
   }
 
@@ -291,10 +533,12 @@ class RemoteBridgeWorker {
     if (!auth.configured) return false;
     try {
       const payload = await this.collectSnapshot(online);
-      await this.bridgeFetch('/v1/bridge/heartbeat', {
-        method: 'POST',
-        body: payload
-      });
+      if (!online || !this.sendWsJson({ type: 'heartbeat', payload })) {
+        await this.bridgeFetch('/v1/bridge/heartbeat', {
+          method: 'POST',
+          body: payload
+        });
+      }
       this.lastHeartbeatMs = Date.now();
       this.status.connected = Boolean(online && auth.enabled);
       this.status.lastHeartbeatAt = new Date().toISOString();
@@ -318,42 +562,69 @@ class RemoteBridgeWorker {
       return 'deny';
     }
 
+    const approvalId = String(req.approvalId || '');
     try {
-      await this.bridgeFetch(`/v1/bridge/command/${encodeURIComponent(cmdId)}`, {
-        method: 'POST',
-        body: {
-          status: 'needs_approval',
-          progressText: 'Esperando tu confirmación en el móvil...',
-          pendingApproval: {
-            approvalId: String(req.approvalId || ''),
-            toolName: String(req.toolName || 'action'),
-            summary: summarizeApprovalRequest(req),
-            riskReason: req.riskReason ? String(req.riskReason) : undefined,
-            allowSession: req.allowSession !== false
-          }
+      await this.sendCommandUpdate(cmdId, {
+        status: 'needs_approval',
+        progressText: 'Esperando tu confirmación en el móvil...',
+        pendingApproval: {
+          approvalId,
+          toolName: String(req.toolName || 'action'),
+          summary: summarizeApprovalRequest(req),
+          riskReason: req.riskReason ? String(req.riskReason) : undefined,
+          allowSession: req.allowSession !== false
         }
       });
     } catch {
       return 'deny';
     }
 
-    const deadline = Date.now() + APPROVAL_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      if (!this.running || this.isSystemFrozen() || !this.getAuthContext().enabled) {
-        return 'deny';
-      }
-      await new Promise((r) => setTimeout(r, APPROVAL_POLL_INTERVAL_MS));
-      try {
-        const res = await this.bridgeFetch(
-          `/v1/bridge/approval/${encodeURIComponent(String(req.approvalId || ''))}`
-        );
-        if (res?.resolved && res.decision) {
-          return res.decision;
-        }
-      } catch {}
-    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let fallbackTimer = null;
+      let timeoutTimer = null;
 
-    return 'deny';
+      const finish = (decision) => {
+        if (settled) return;
+        settled = true;
+        this.pendingApprovals.delete(approvalId);
+        if (fallbackTimer) clearInterval(fallbackTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        resolve(decision || 'deny');
+      };
+
+      if (approvalId) {
+        this.pendingApprovals.set(approvalId, finish);
+      }
+
+      timeoutTimer = setTimeout(() => finish('deny'), APPROVAL_TIMEOUT_MS);
+
+      const checkHttp = async () => {
+        if (settled) return;
+        if (!this.running || this.isSystemFrozen() || !this.getAuthContext().enabled) {
+          finish('deny');
+          return;
+        }
+        try {
+          const res = await this.bridgeFetch(
+            `/v1/bridge/approval/${encodeURIComponent(approvalId)}`
+          );
+          if (res?.resolved && res.decision) {
+            finish(res.decision);
+          }
+        } catch {}
+      };
+
+      // Si WS no está activo, revisa rápido por HTTP; si WS está activo, deja HTTP como red de seguridad lenta
+      if (!this.wsOpen) {
+        void checkHttp();
+      }
+      fallbackTimer = setInterval(
+        () => void checkHttp(),
+        this.wsOpen ? 3500 : APPROVAL_POLL_INTERVAL_MS
+      );
+      if (fallbackTimer.unref) fallbackTimer.unref();
+    });
   }
 
   isSystemFrozen() {
@@ -366,6 +637,35 @@ class RemoteBridgeWorker {
     } catch {
       return false;
     }
+  }
+
+  async tryExecuteFastPath(cmd, workspaceDir) {
+    if (cmd.kind === 'list_files') {
+      const targetDir = resolveSafeWorkspaceSubpath(workspaceDir, cmd.path);
+      const snap = collectSafeWorkspaceSnapshot(targetDir, 50);
+      if (snap.recentFiles.length === 0) {
+        return `No hay archivos visibles dentro de \`${targetDir}\`.`;
+      }
+      const lines = snap.recentFiles.slice(0, 30).map((f) => {
+        if (f.isDir) return `📁 **${f.name}/**`;
+        const sizeKb = typeof f.sizeBytes === 'number' ? ` (${Math.max(1, Math.round(f.sizeBytes / 1024))} KB)` : '';
+        return `📄 ${f.name}${sizeKb}`;
+      });
+      return `**Workspace en tu PC** (\`${targetDir}\`, ${snap.workspaceFilesCount} elementos):\n\n${lines.join('\n')}`;
+    }
+
+    if (cmd.kind === 'list_windows') {
+      const wins =
+        typeof this.deps.getActiveWindowTitles === 'function'
+          ? (await this.deps.getActiveWindowTitles()) || []
+          : [];
+      if (wins.length === 0) {
+        return 'No detecté ventanas activas visibles en primer plano ahora mismo en tu PC.';
+      }
+      return `**Ventanas abiertas en tu PC (${wins.length}):**\n\n${wins.map((w) => `• ${w}`).join('\n')}`;
+    }
+
+    return null;
   }
 
   async executeCommand(cmd) {
@@ -392,45 +692,47 @@ class RemoteBridgeWorker {
 
     try {
       if (this.isSystemFrozen() || !this.getAuthContext().enabled) {
-        await this.bridgeFetch(`/v1/bridge/command/${encodeURIComponent(cmdId)}`, {
-          method: 'POST',
-          body: {
-            status: 'denied',
-            error: 'Puente remoto pausado o Modo Emergencia activo en el PC.'
-          }
+        await this.sendCommandUpdate(cmdId, {
+          status: 'denied',
+          error: 'Puente remoto pausado o Modo Emergencia activo en el PC.'
         });
         return;
       }
 
-      await this.bridgeFetch(`/v1/bridge/command/${encodeURIComponent(cmdId)}`, {
-        method: 'POST',
-        body: {
+      const fastCandidate =
+        typeof this.deps.executeRemotePrompt !== 'function' &&
+        (cmd.kind === 'list_files' || cmd.kind === 'list_windows');
+
+      if (!fastCandidate) {
+        await this.sendCommandUpdate(cmdId, {
           status: 'running',
           progressText: 'Alpha en tu PC está procesando la orden...'
-        }
-      });
+        });
+      }
 
       let coreEventBus = null;
       try {
         coreEventBus = require('../../../core/genesis-core').eventBus;
       } catch {}
 
-      if (coreEventBus?.subscribe) {
+      if (!fastCandidate && coreEventBus?.subscribe) {
         unsubStatus = coreEventBus.subscribe('action:tool-status', (ev) => {
           const payload = ev?.payload || {};
           if (payload.requestId !== cmdId) return;
           if (payload.toolName === 'screen_capture_analyze') {
             ctx.expectingScreenCapture = payload.phase === 'running' || true;
           }
-          if (payload.phase === 'running' && Date.now() - lastStatusPushMs >= 2000) {
+          if (payload.phase === 'running' && Date.now() - lastStatusPushMs >= 1500) {
             lastStatusPushMs = Date.now();
-            void this.bridgeFetch(`/v1/bridge/command/${encodeURIComponent(cmdId)}`, {
-              method: 'POST',
-              body: {
+            void this.sendCommandUpdate(
+              cmdId,
+              {
                 status: 'running',
+                streaming: true,
                 progressText: `Ejecutando ${payload.toolName} en tu PC...`
-              }
-            }).catch(() => {});
+              },
+              { allowHttpFallback: !this.wsOpen }
+            ).catch(() => {});
           }
         });
 
@@ -470,6 +772,8 @@ class RemoteBridgeWorker {
           ctx
         });
         responseText = typeof out === 'string' ? out : String(out?.response || '');
+      } else if (fastCandidate) {
+        responseText = (await this.tryExecuteFastPath(cmd, workspaceDir)) || '';
       } else {
         if (typeof this.deps.prepareRemoteExecution === 'function') {
           try {
@@ -492,6 +796,8 @@ class RemoteBridgeWorker {
 
         let accumulated = '';
         let execFailedError = '';
+        let lastStreamPushMs = 0;
+        let lastStreamLen = 0;
         await new Promise((resolve) => {
           try {
             Promise.resolve(
@@ -501,7 +807,28 @@ class RemoteBridgeWorker {
                 [],
                 workspaceDir,
                 (chunk) => {
-                  if (typeof chunk === 'string') accumulated += chunk;
+                  if (typeof chunk === 'string') {
+                    accumulated += chunk;
+                    if (
+                      this.wsOpen &&
+                      accumulated.length > 0 &&
+                      (Date.now() - lastStreamPushMs >= STREAM_PUSH_MIN_INTERVAL_MS ||
+                        accumulated.length - lastStreamLen >= 64)
+                    ) {
+                      lastStreamPushMs = Date.now();
+                      lastStreamLen = accumulated.length;
+                      void this.sendCommandUpdate(
+                        cmdId,
+                        {
+                          status: 'running',
+                          streaming: true,
+                          progressText: 'Respondiendo desde tu PC...',
+                          partialText: accumulated
+                        },
+                        { allowHttpFallback: false }
+                      ).catch(() => {});
+                    }
+                  }
                 },
                 (finalRes) => {
                   if (finalRes?.success === false && !accumulated.trim()) {
@@ -527,30 +854,24 @@ class RemoteBridgeWorker {
         }
       }
 
-      await this.bridgeFetch(`/v1/bridge/command/${encodeURIComponent(cmdId)}`, {
-        method: 'POST',
-        body: {
-          status: 'completed',
-          pendingApproval: null,
-          progressText: 'Completado en tu PC.',
-          responseText: responseText || 'Orden completada en tu PC.',
-          ...(ctx.attachments.length > 0 ? { attachments: ctx.attachments } : {}),
-          ...(ctx.createdFiles.length > 0 ? { createdFiles: ctx.createdFiles } : {})
-        }
+      await this.sendCommandUpdate(cmdId, {
+        status: 'completed',
+        pendingApproval: null,
+        progressText: 'Completado en tu PC.',
+        responseText: responseText || 'Orden completada en tu PC.',
+        ...(ctx.attachments.length > 0 ? { attachments: ctx.attachments } : {}),
+        ...(ctx.createdFiles.length > 0 ? { createdFiles: ctx.createdFiles } : {})
       });
 
       this.status.commandsHandled += 1;
       this.status.lastCommandAt = new Date().toISOString();
-      // Refrescar snapshot de archivos/chats tras ejecutar orden remota
-      await this.sendHeartbeat(true);
+      // Refrescar snapshot en segundo plano sin bloquear el envío de la respuesta al móvil
+      void this.sendHeartbeat(true).catch(() => {});
     } catch (err) {
-      await this.bridgeFetch(`/v1/bridge/command/${encodeURIComponent(cmdId)}`, {
-        method: 'POST',
-        body: {
-          status: 'failed',
-          pendingApproval: null,
-          error: err?.message || 'Error ejecutando orden en PC'
-        }
+      await this.sendCommandUpdate(cmdId, {
+        status: 'failed',
+        pendingApproval: null,
+        error: err?.message || 'Error ejecutando orden en PC'
       }).catch(() => {});
     } finally {
       if (typeof unsubStatus === 'function') unsubStatus();
@@ -595,15 +916,14 @@ class RemoteBridgeWorker {
     if (this.running) return true;
     this.running = true;
     this.sendHeartbeat(true).catch(() => {});
-    this.pollTimer = setInterval(() => {
-      this.pollOnce().catch(() => {});
-    }, POLL_INTERVAL_MS);
-    if (this.pollTimer.unref) this.pollTimer.unref();
+    this.schedulePollTimer();
+    this.connectWebSocket().catch(() => {});
     return true;
   }
 
   async stop({ offlineHeartbeat = true } = {}) {
     this.running = false;
+    this.disconnectWebSocket('client_stop');
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -612,6 +932,12 @@ class RemoteBridgeWorker {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    for (const resolver of this.pendingApprovals.values()) {
+      try {
+        resolver('deny');
+      } catch {}
+    }
+    this.pendingApprovals.clear();
     if (offlineHeartbeat && this.getAuthContext().configured) {
       await this.sendHeartbeat(false).catch(() => {});
     } else {

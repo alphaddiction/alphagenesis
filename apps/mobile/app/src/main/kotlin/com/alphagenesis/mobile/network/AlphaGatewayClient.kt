@@ -17,8 +17,16 @@ import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -37,6 +45,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 
 class GatewayException(
   val statusCode: Int,
@@ -169,6 +179,35 @@ interface GatewayService {
     commandId: String,
   ): Result<PcCommandSnapshot> =
     Result.failure(UnsupportedOperationException("Puente remoto no disponible"))
+
+  suspend fun awaitPcBridgeCommand(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    commandId: String,
+    onSnapshot: suspend (PcCommandSnapshot) -> Unit = {},
+  ): Result<PcCommandSnapshot> {
+    val delaysMs = longArrayOf(350L, 450L, 650L, 850L)
+    var lastPollError: Throwable? = null
+    for (tick in 0 until 110) {
+      val pollRes = pollPcBridgeCommand(gatewayUrl, token, deviceId, commandId)
+      val snap = pollRes.getOrNull()
+      if (snap != null) {
+        onSnapshot(snap)
+        if (snap.status == "completed" || snap.status == "failed" || snap.status == "denied") {
+          return Result.success(snap)
+        }
+      } else {
+        lastPollError = pollRes.exceptionOrNull()
+      }
+      val waitMs = if (tick < delaysMs.size) delaysMs[tick] else 1000L
+      delay(waitMs)
+    }
+    return Result.failure(
+      lastPollError
+        ?: GatewayException(408, "BRIDGE_TIMEOUT", "Tu PC tardó demasiado en responder. Comprueba si Alpha sigue abierta en Windows."),
+    )
+  }
 
   suspend fun submitPcBridgeApproval(
     gatewayUrl: String,
@@ -793,6 +832,140 @@ class AlphaGatewayClient(
             .addHeader("X-Alpha-Platform", "android")
             .build()
         executeJson(request) { obj, _ -> parsePcCommandSnapshot(obj["command"]?.jsonObject ?: obj) }
+      }
+    }
+
+  override suspend fun awaitPcBridgeCommand(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    commandId: String,
+    onSnapshot: suspend (PcCommandSnapshot) -> Unit,
+  ): Result<PcCommandSnapshot> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        require(token.isNotBlank()) { "Sesión incompleta." }
+        val wsBase =
+          baseUrl
+            .replaceFirst(Regex("^https://", RegexOption.IGNORE_CASE), "wss://")
+            .replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "ws://")
+        val events = Channel<PcCommandSnapshot>(Channel.UNLIMITED)
+
+        val wsOpened = AtomicBoolean(false)
+        val wsClosedOrFailed = AtomicBoolean(false)
+        val wsPushCount = AtomicInteger(0)
+
+        val wsReq =
+          Request.Builder()
+            .url("$wsBase/v1/bridge/ws?role=mobile&commandId=${URLEncoder.encode(commandId, "UTF-8")}")
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+
+        val webSocket =
+          httpClient.newWebSocket(
+            wsReq,
+            object : WebSocketListener() {
+              override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                wsOpened.set(true)
+              }
+
+              override fun onMessage(webSocket: WebSocket, text: String) {
+                try {
+                  val obj = json.parseToJsonElement(text).jsonObject
+                  val msgType = obj["type"]?.jsonPrimitive?.contentOrNull ?: return
+                  if (msgType == "command_update") {
+                    val cmdObj = obj["command"]?.jsonObject ?: return
+                    val snap = parsePcCommandSnapshot(cmdObj)
+                    if (snap.id == commandId || snap.id.isBlank()) {
+                      wsPushCount.incrementAndGet()
+                      events.trySend(snap)
+                    }
+                  }
+                } catch (_: Exception) {
+                }
+              }
+
+              override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
+                wsClosedOrFailed.set(true)
+              }
+
+              override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                wsClosedOrFailed.set(true)
+              }
+            },
+          )
+
+        var terminalSnapshot: PcCommandSnapshot? = null
+        var lastSignature = ""
+
+        try {
+          coroutineScope {
+            val fallbackPoller =
+              launch {
+                val backoffMs = longArrayOf(350L, 450L, 650L, 850L)
+                var fallbackTick = 0
+                delay(420L)
+                while (isActive) {
+                  if (!wsOpened.get() || wsClosedOrFailed.get() || wsPushCount.get() == 0 || fallbackTick % 5 == 0) {
+                    val pollRes = pollPcBridgeCommand(gatewayUrl, token, deviceId, commandId)
+                    val snap = pollRes.getOrNull()
+                    if (snap != null) {
+                      events.trySend(snap)
+                    } else {
+                      val err = pollRes.exceptionOrNull()
+                      if (err is GatewayException && err.locksSession) {
+                        throw err
+                      }
+                    }
+                  }
+                  val waitMs =
+                    if (wsOpened.get() && !wsClosedOrFailed.get()) {
+                      4500L
+                    } else {
+                      val w = if (fallbackTick < backoffMs.size) backoffMs[fallbackTick] else 1000L
+                      fallbackTick += 1
+                      w
+                    }
+                  delay(waitMs)
+                }
+              }
+
+            try {
+              val deadlineMs = System.currentTimeMillis() + 115_000L
+              while (System.currentTimeMillis() < deadlineMs) {
+                val remainingMs = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(100L)
+                val next = withTimeoutOrNull(remainingMs) { events.receiveCatching().getOrNull() } ?: break
+                val sig =
+                  "${next.status}|${next.progressText}|${next.pendingApproval?.approvalId.orEmpty()}|${next.responseText.length}|${next.attachments.size}|${next.error.orEmpty()}"
+                val isTerminal =
+                  next.status == "completed" || next.status == "failed" || next.status == "denied"
+                if (isTerminal || sig != lastSignature) {
+                  lastSignature = sig
+                  onSnapshot(next)
+                }
+                if (isTerminal) {
+                  terminalSnapshot = next
+                  break
+                }
+              }
+            } finally {
+              fallbackPoller.cancel()
+            }
+          }
+        } finally {
+          runCatching { webSocket.close(1000, "done") }
+          events.close()
+        }
+
+        terminalSnapshot
+          ?: throw GatewayException(
+            408,
+            "BRIDGE_TIMEOUT",
+            "Tu PC tardó demasiado en responder. Comprueba si Alpha sigue abierta en Windows.",
+          )
       }
     }
 

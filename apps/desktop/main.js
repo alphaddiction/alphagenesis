@@ -1234,8 +1234,14 @@ function ensureScreenCaptureProvider() {
         try {
           const remoteBridgeWorker = require('./main/remote-bridge-worker');
           let bridgeBase64 = resultShot.base64;
-          if (bridgeBase64.length > 680000) {
-            bridgeBase64 = selected.thumbnail.toJPEG(62).toString('base64');
+          if (bridgeBase64.length > 260000 && typeof selected.thumbnail.resize === 'function') {
+            try {
+              const resized = selected.thumbnail.resize({ width: Math.min(1280, imgSize.width || thumbWidth) });
+              bridgeBase64 = resized.toJPEG(72).toString('base64');
+            } catch {}
+          }
+          if (bridgeBase64.length > 480000) {
+            bridgeBase64 = selected.thumbnail.toJPEG(58).toString('base64');
           }
           remoteBridgeWorker.recordScreenshotForActiveCommand({
             ...resultShot,

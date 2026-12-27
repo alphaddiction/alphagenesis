@@ -96,7 +96,7 @@ data class AlphaUiState(
   val showControlSheet: Boolean = false,
   val emergencyBusy: Boolean = false,
   val biometricError: String? = null,
-  val currentAppVersion: String = "0.1.23",
+  val currentAppVersion: String = "0.1.24",
   val availableUpdate: ReleaseUpdateInfo? = null,
   val updateBusy: Boolean = false,
   val updateDownloadProgress: Int? = null,
@@ -118,7 +118,7 @@ class AlphaAppViewModel(
   private val voice: VoiceController = NoopVoiceController(),
   private val updater: UpdateController = NoopUpdateController(),
   private val deviceModelLabel: String = "Android Mobile",
-  private val appVersion: String = "0.1.23",
+  private val appVersion: String = "0.1.24",
   private val splashDelayMs: Long = 1200L,
   private val startVoiceImmediately: Boolean = false,
 ) : ViewModel() {
@@ -1658,6 +1658,7 @@ class AlphaAppViewModel(
     val cleanPrompt = prompt.trim()
     if (!active.hasToken || cleanPrompt.isBlank() || _uiState.value.pcBridgeBusy) return
 
+    voice.stopSpeaking()
     val statusMsgId = UUID.randomUUID().toString()
     val optionalUserMsg =
       if (addUserBubble) {
@@ -1723,63 +1724,106 @@ class AlphaAppViewModel(
         },
         onSuccess = { initialCmd ->
           val cmdId = initialCmd.id
-          var finalText = ""
-          var finalImageBase64: String? = null
-          var finalFiles = emptyList<com.alphagenesis.mobile.core.PcRemoteCreatedFile>()
-          var failed = false
+          val shouldAutoSpeak = _uiState.value.isVoiceMode || active.voicePrefs.speakReplies
+          val useCloudHd =
+            shouldAutoSpeak &&
+              active.voicePrefs.useCloudHdVoice &&
+              (active.planSnapshot?.supportsCloudHdTts() == true)
+          val chunker = SentenceStreamChunker()
+          var latestImageBase64: String? = null
 
-          for (tick in 0 until 85) {
-            val pollRes = gateway.pollPcBridgeCommand(active.gatewayUrl, active.token, active.deviceId, cmdId)
-            val snap = pollRes.getOrNull()
-            if (snap != null) {
-              when (snap.status) {
-                "needs_approval" -> {
-                  _uiState.update { curr ->
+          val awaitRes =
+            gateway.awaitPcBridgeCommand(
+              gatewayUrl = active.gatewayUrl,
+              token = active.token,
+              deviceId = active.deviceId,
+              commandId = cmdId,
+              onSnapshot = { snap ->
+                val img = snap.attachments.firstOrNull()?.base64
+                if (!img.isNullOrBlank()) {
+                  latestImageBase64 = img
+                }
+                when (snap.status) {
+                  "needs_approval" -> {
                     val note = snap.pendingApproval?.summary ?: "Confirma la acción en tu PC"
-                    val updated =
-                      curr.messages.map { m -> if (m.id == statusMsgId) m.copy(text = "🔐 $note") else m }
-                    curr.copy(
-                      pendingPcApproval = snap.pendingApproval,
-                      pcRemoteStatusNote = note,
-                      messages = updated,
-                      liveSubtitleText = note,
-                    )
-                  }
-                }
-                "completed" -> {
-                  finalText = snap.responseText.ifBlank { "Completado en tu PC." }
-                  finalImageBase64 = snap.attachments.firstOrNull()?.base64
-                  finalFiles = snap.createdFiles
-                  break
-                }
-                "failed", "denied" -> {
-                  failed = true
-                  finalText = snap.error ?: "No se pudo completar la orden en el PC."
-                  break
-                }
-                else -> {
-                  if (snap.progressText.isNotBlank()) {
                     _uiState.update { curr ->
                       val updated =
-                        curr.messages.map { m -> if (m.id == statusMsgId) m.copy(text = snap.progressText) else m }
+                        curr.messages.map { m ->
+                          if (m.id == statusMsgId) {
+                            m.copy(
+                              text = "🔐 $note",
+                              attachedImageBase64 = latestImageBase64 ?: m.attachedImageBase64,
+                            )
+                          } else m
+                        }
                       curr.copy(
-                        pendingPcApproval = null,
-                        pcRemoteStatusNote = snap.progressText,
+                        pendingPcApproval = snap.pendingApproval,
+                        pcRemoteStatusNote = note,
                         messages = updated,
-                        liveSubtitleText = snap.progressText,
+                        liveSubtitleText = note,
                       )
                     }
                   }
+                  "completed", "failed", "denied" -> Unit
+                  else -> {
+                    val streamedText = snap.responseText
+                    val previewText =
+                      when {
+                        streamedText.isNotBlank() -> streamedText
+                        snap.progressText.isNotBlank() -> snap.progressText
+                        else -> ""
+                      }
+                    if (previewText.isNotBlank() || latestImageBase64 != null) {
+                      _uiState.update { curr ->
+                        val updated =
+                          curr.messages.map { m ->
+                            if (m.id == statusMsgId) {
+                              m.copy(
+                                text = previewText.ifBlank { m.text },
+                                attachedImageBase64 = latestImageBase64 ?: m.attachedImageBase64,
+                              )
+                            } else m
+                          }
+                        curr.copy(
+                          pendingPcApproval = null,
+                          pcRemoteStatusNote = snap.progressText.ifBlank { curr.pcRemoteStatusNote },
+                          messages = updated,
+                          liveSubtitleText = previewText.ifBlank { curr.liveSubtitleText },
+                        )
+                      }
+                    }
+                    if (streamedText.isNotBlank() && shouldAutoSpeak && !useCloudHd) {
+                      val ready = chunker.drainCompletedSentences(streamedText)
+                      for (sentence in ready) {
+                        voice.enqueueStreamChunk(statusMsgId, sentence, active.voicePrefs)
+                      }
+                    }
+                  }
                 }
-              }
-            }
-            delay(1400L)
-          }
+              },
+            )
 
-          if (finalText.isBlank()) {
-            failed = true
-            finalText = "Tu PC tardó demasiado en responder. Comprueba si Alpha sigue abierta en Windows."
-          }
+          var finalText = ""
+          var finalImageBase64: String? = latestImageBase64
+          var finalFiles = emptyList<com.alphagenesis.mobile.core.PcRemoteCreatedFile>()
+          var failed = false
+
+          awaitRes.fold(
+            onSuccess = { finalSnap ->
+              if (finalSnap.status == "completed") {
+                finalText = finalSnap.responseText.ifBlank { "Completado en tu PC." }
+                finalImageBase64 = finalSnap.attachments.firstOrNull()?.base64 ?: latestImageBase64
+                finalFiles = finalSnap.createdFiles
+              } else {
+                failed = true
+                finalText = finalSnap.error ?: "No se pudo completar la orden en el PC."
+              }
+            },
+            onFailure = { err ->
+              failed = true
+              finalText = err.message ?: "Tu PC tardó demasiado en responder. Comprueba si Alpha sigue abierta en Windows."
+            },
+          )
 
           val currentSession = _uiState.value.session
           _uiState.update { curr ->
@@ -1807,8 +1851,17 @@ class AlphaAppViewModel(
           }
 
           refreshPcBridgeStatus(silent = true)
-          if (_uiState.value.isVoiceMode || currentSession.voicePrefs.speakReplies) {
-            voice.speak("pc-res-${System.nanoTime()}", finalText, currentSession.voicePrefs, flush = true)
+          if (shouldAutoSpeak) {
+            if (failed) {
+              voice.speak("pc-err-${System.nanoTime()}", finalText, currentSession.voicePrefs, flush = true)
+            } else if (useCloudHd) {
+              speakWithCloudHdOrFallback(statusMsgId, finalText, currentSession.voicePrefs)
+            } else {
+              val tail = chunker.drainRemaining(finalText)
+              if (tail.isNotBlank()) {
+                voice.enqueueStreamChunk(statusMsgId, tail, currentSession.voicePrefs)
+              }
+            }
           }
         },
       )

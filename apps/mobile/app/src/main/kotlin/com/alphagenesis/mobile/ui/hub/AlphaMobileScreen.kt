@@ -1932,7 +1932,7 @@ private fun PcRemoteSheet(
               onClick = {
                 dispatchQuick(
                   "Resume qué ventanas y programas están abiertos ahora mismo en mi PC.",
-                  "chat_task",
+                  "list_windows",
                 )
               },
               shape = RoundedCornerShape(10.dp),
