@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/alphaddiction/alphagenesis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.1.19%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.19" />
+    <img src="https://img.shields.io/badge/Release-v0.1.20%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.1.20" />
   </a>
   <img src="https://img.shields.io/badge/Android-Modo%20Voz%20%2B%20Dual%20SIM-8b5cf6?style=for-the-badge" alt="Android Modo Voz y Dual SIM" />
   <img src="https://img.shields.io/badge/Voz-Streaming%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
@@ -36,12 +36,13 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 ---
 
-## 🚀 Lo que Alpha hace por ti hoy (`v0.1.19`)
+## 🚀 Lo que Alpha hace por ti hoy (`v0.1.20`)
 
-> **Novedad en `v0.1.19` — Mayor Fiabilidad en Órdenes Rápidas y Continuidad Multi-Proveedor:**  
-> Esta actualización pule la interpretación de órdenes directas, la precisión al resolver usuarios o parámetros y la estabilidad general en **Windows y Android** sobre el motor multi-proveedor (`v0.1.17`, con salto automático entre modelos y respaldos configurados como Groq u OpenRouter) y las actualizaciones incrementales con verificación SHA-256 (`v0.1.16`).
+> **Novedad en `v0.1.20` — Puente Remoto en Vivo PC ↔ Móvil (con el mismo token) y Delta Updater Afinado:**  
+> Al vincular tu ordenador Windows y tu móvil Android con el mismo token, Alpha en tu teléfono ve en tiempo real tu carpeta de trabajo, tus archivos recientes, ventanas abiertas y últimas conversaciones del PC; te muestra capturas de pantalla al instante, genera documentos reales en el ordenador a distancia y te pide **confirmación de 1 toque desde el propio móvil** antes de cualquier acción sensible (con interruptor independiente en Windows para activarlo o apagarlo cuando quieras). Además, se ha afinado la verificación incremental en Windows para aplicar parches delta más rápido sin reinstalar la app completa.
 
-### 📱 Alpha Móvil (Android · Voz Principal y Manos Libres)
+### 📱 Alpha Móvil (Android · Voz Principal, Puente con tu PC y Manos Libres)
+- **Control y consulta en vivo de tu PC Windows (`v0.1.20`):** al compartir el mismo token entre PC y móvil, aparece el indicador **`PC`** arriba para ver archivos, ventanas y chats activos de tu ordenador o ejecutar órdenes por voz/chat con confirmación de seguridad de 1 toque.
 - **Conversación adaptativa, pausas de pensamiento y blindaje vocal (`v0.1.12`):** tolera pausas naturales de ~3 segundos mientras piensas una frase sin interrumpirte, adapta el tono y longitud de respuesta si activas la adaptación emocional discreta y analiza el tono y energía vocal localmente (solo en RAM) para evitar responder a ruido o voces ajenas cercanas.
 - **Recordatorios hablados en voz alta (`v0.1.11`):** al saltar un aviso, Alpha baja suavemente la música/radio del coche si hace falta y te avisa por voz con tu nombre; si el móvil está en silencio respeta el altavoz pero sí te avisa si llevas auriculares o Bluetooth puestos.
 - **Identidad propia en el móvil y entrada directa a `Modo Voz`:** logotipo exclusivo para Android, orbe reactivo (Escuchando / Pensando / Respondiendo), subtítulo discreto opcional y cambio instantáneo arriba a `Modo Chat` para leer o copiar cualquier respuesta sin perder el hilo.
@@ -87,6 +88,7 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 | Le dices o le compartes a Alpha... | Qué hace Alpha por ti automáticamente |
 | :--- | :--- |
+| *«Oye Alpha, mira qué tengo ahora en el PC o hazme en el escritorio un resumen del último proyecto»* *(Android → Windows)* | Comprueba si tu ordenador está encendido, consulta tu espacio de trabajo en vivo, te envía una captura de pantalla si la pides o crea el documento en el PC tras tu confirmación de 1 toque. |
 | *Recibes un PDF por WhatsApp en la calle -> Compartir → Alpha* *(Android)* | Lee el documento de forma segura sin copiar nada y te resume por voz los importes o cláusulas importantes en el modo manos libres. |
 | *«Alpha, llama a Carlos por la SIM 2 y recuérdame en 20 minutos enviarle los datos»* *(Android)* | Localiza el contacto, selecciona la línea SIM correspondiente y te muestra la tarjeta de confirmación antes de marcar, programando además la alarma de aviso. |
 | *«Clona el diseño de este presupuesto en PDF con mi logo, pero cámbialo al cliente Norte S.L. con estas 4 líneas»* *(Windows)* | Analiza el PDF original, extrae tu logotipo y estructura real, rellena solo los datos nuevos, comprueba que cuadre visualmente y guarda el PDF listo para enviar (y su plantilla). |
@@ -120,8 +122,8 @@ Alpha está diseñado para acompañarte desde tus primeras pruebas hasta flujos 
 | Plan | Orientación | Dispositivos y qué te ofrece |
 | :--- | :--- | :--- |
 | **Alpha Seed** *(0 €)* | Primer contacto y tareas diarias | **1 dispositivo activo** (PC o Android). Acceso inicial gratuito para conversar por voz/texto, probar las herramientas esenciales y validar Alpha en tu día a día. |
-| **Alpha Pulse** | Profesionales, autónomos y uso diario continuo | **Hasta 2 dispositivos vinculados (PC + Móvil Android)** compartiendo cuota, con mayor capacidad diaria para documentos largos, automatizaciones de calendario, Gmail y Notion y movilidad completa. |
-| **Alpha Enterprise** | Empresas, despachos y equipos | **Hasta 5 dispositivos** y máxima capacidad operativa para flujos continuos de facturación, informes, soporte interno y seguridad corporativa reforzada. |
+| **Alpha Pulse** | Profesionales, autónomos y uso diario continuo | **Hasta 2 dispositivos vinculados (PC + Móvil Android)** compartiendo cuota y **puente remoto en vivo PC ↔ Móvil**, con mayor capacidad diaria para documentos largos, calendario, Gmail, Notion y movilidad completa. |
+| **Alpha Enterprise** | Empresas, despachos y equipos | **Hasta 5 dispositivos** (con puente remoto PC ↔ Móvil) y máxima capacidad operativa para flujos continuos de facturación, informes, soporte interno y seguridad corporativa reforzada. |
 
 > *Nota sobre capacidades visuales:* la arquitectura para **generación de imágenes** ya forma parte del ecosistema Alpha, pero permanece temporalmente deshabilitada hasta su lanzamiento general.
 
@@ -156,20 +158,20 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 > Las nuevas actualizaciones se publican de forma continua desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 
 ### En Windows (PC)
-1. Descarga **`Alpha-Setup-0.1.19.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Descarga **`Alpha-Setup-0.1.20.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Ejecuta el instalador inteligente **Alpha Genesis**.
 3. Introduce tu token de acceso, crea tu cuenta y **guarda a buen recaudo tu frase de recuperación de 12 palabras**.
-4. Ajusta tus **consentimientos de privacidad**, elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
+4. Ajusta tus **consentimientos de privacidad** (puedes activar o apagar cuando quieras el puente remoto PC ↔ Móvil), elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
 
 ### En Android (Móvil)
-1. Si ya tienes `v0.1.8` o superior instalada, abre **Control y Privacidad -> Buscar actualización -> Descargar e instalar `0.1.19`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.1.19.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Si ya tienes `v0.1.8` o superior instalada, abre **Control y Privacidad -> Buscar actualización -> Descargar e instalar `0.1.20`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.1.20.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Autoriza la instalación si Android te lo pide la primera vez.
-3. Escribe tu nombre y activa la aplicación con tu **token Alpha** *(el acceso móvil requiere token válido; según tu plan puedes compartirlo entre PC y móvil)*.
+3. Escribe tu nombre y activa la aplicación con tu **token Alpha** *(al compartir el mismo token entre PC y móvil en planes multidispositivo se habilita automáticamente el puente en vivo PC ↔ Móvil)*.
 4. Empieza hablando directamente con el orbe en **Modo Voz**, activa si lo deseas la escucha en segundo plano diciendo **«Alpha…»**, y revisa la opción de **Batería sin restricciones** y **Memoria compartida** en *Control y Privacidad*.
 
 ---
 
 <p align="center">
   <strong>Alpha Genesis</strong> · Tecnología cercana, productividad real y control en tus manos.<br />
-  <sub>Alpha Genesis Lab · Versión actual v0.1.19</sub>
+  <sub>Alpha Genesis Lab · Versión actual v0.1.20</sub>
 </p>

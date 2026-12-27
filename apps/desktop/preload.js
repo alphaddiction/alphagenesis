@@ -125,6 +125,7 @@ contextBridge.exposeInMainWorld('alphaAPI', {
   agendaRemindersList: () => ipcRenderer.invoke('agenda-reminders-list'),
   userModelGet: () => ipcRenderer.invoke('user-model-get'),
   userModelReset: () => ipcRenderer.invoke('user-model-reset'),
+  remoteBridgeGetStatus: () => ipcRenderer.invoke('remote-bridge-get-status'),
   securityEmergencyFreeze: (payload) => ipcRenderer.invoke('security-emergency-freeze', payload),
   securityEmergencyUnfreeze: () => ipcRenderer.invoke('security-emergency-unfreeze'),
   securityEmergencyStatus: () => ipcRenderer.invoke('security-emergency-status'),

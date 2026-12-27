@@ -38,6 +38,7 @@ export interface AlphaConfig {
   cloudGatewayToken?: string;
   cloudGatewayTokenConfigured?: boolean;
   cloudGatewayTokenPreview?: string;
+  remoteBridgeEnabled?: boolean;
   cloudAdminConfigured?: boolean;
   vaultStatus?: {
     available: boolean;
@@ -711,6 +712,19 @@ export interface AlphaAPI {
     error?: string;
   }>;
   cloudAdminTelemetryClear(id?: string): Promise<{ ok: boolean; deletedCount?: number; error?: string }>;
+  userModelGet?: () => Promise<any>;
+  userModelReset?: () => Promise<any>;
+  remoteBridgeGetStatus?: () => Promise<{
+    enabled: boolean;
+    connected: boolean;
+    configured?: boolean;
+    pcHostname?: string;
+    deviceId?: string;
+    lastHeartbeatAt?: string | null;
+    lastCommandAt?: string | null;
+    commandsHandled?: number;
+    lastError?: string;
+  }>;
   diagnosticsGetRecent(limit?: number, severity?: 'warn' | 'error' | 'fatal'): Promise<any[]>;
   diagnosticsReportError(payload: {
     severity?: 'warn' | 'error' | 'fatal';

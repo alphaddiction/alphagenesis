@@ -233,6 +233,42 @@ async function runTests() {
       /Verificación SHA-256/i
     );
 
+    // 7. Simular entorno real electron-builder (sin devDependencies, sin node_modules/electron, schema CRLF vs LF)
+    const ciRepoDir = path.join(tmpDir, 'ci-repo');
+    const packagedInstallDir = path.join(tmpDir, 'packaged-installed');
+    writeTree(ciRepoDir, {
+      'package.json': JSON.stringify(basePkg, null, 2),
+      'node_modules/electron/package.json': JSON.stringify({ name: 'electron', version: '41.7.1' }),
+      'prisma/schema.prisma': 'datasource db {\n  provider = "sqlite"\n}\n',
+      'apps/desktop/main.js': '// v17'
+    });
+    const ciBuild = buildDeltaArtifacts({
+      rootDir: ciRepoDir,
+      outDir: path.join(tmpDir, 'ci-dist'),
+      writeRootManifest: false,
+      writePayloadZip: false
+    });
+
+    const strippedPkg = {
+      name: 'alpha-genesis',
+      version: '0.1.15',
+      dependencies: basePkg.dependencies
+    };
+    writeTree(packagedInstallDir, {
+      'package.json': JSON.stringify(strippedPkg, null, 2),
+      'prisma/schema.prisma': 'datasource db {\r\n  provider = "sqlite"\r\n}\r\n',
+      'apps/desktop/main.js': '// v15'
+    });
+
+    const parityCheck = await checkDeltaEligibility({
+      feedUrl: 'https://updates.test.local/parity',
+      currentVersion: '0.1.15',
+      rootDir: packagedInstallDir,
+      electronVersion: '41.7.1',
+      fetchOverride: async () => new Response(JSON.stringify(ciBuild.manifest), { status: 200 })
+    });
+    assert.equal(parityCheck.eligible, true, 'App empaquetada sin devDependencies y con schema CRLF debe usar delta');
+
     console.log('ALL INCREMENTAL DELTA UPDATER TESTS PASSED');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

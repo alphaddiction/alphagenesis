@@ -7,7 +7,7 @@ import { GoogleAIProvider } from '../services/google-provider';
 import { GoogleRequestMapper } from '../mapping/google-request-mapper';
 import { GoogleErrorHandler } from '../errors/google-error-handler';
 import { GoogleSTTProvider } from '../../../../voice/stt/providers/google-stt-provider';
-import { handleGatewayRequest, GatewayEnv } from '../../../../../cloud/gateway/src/index';
+import { handleGatewayRequest, GatewayEnv, KVNamespaceLike } from '../../../../../cloud/gateway/src/index';
 
 async function runTests() {
   // 1. Pruebas unitarias directas del Worker (health, auth, whitelist, rate-limit)
@@ -294,6 +294,243 @@ async function runTests() {
     } finally {
       (globalThis as any).fetch = origFetch;
     }
+
+    // 3. Pruebas del Puente Remoto PC <-> Móvil (/v1/bridge/*) y cero escrituras KV cuando está inactivo
+    const kvMap = new Map<string, string>();
+    let kvPutCount = 0;
+    const mockKv: KVNamespaceLike = {
+      async get(key: string) {
+        return kvMap.has(key) ? kvMap.get(key)! : null;
+      },
+      async put(key: string, value: string) {
+        kvPutCount += 1;
+        kvMap.set(key, value);
+      },
+      async delete(key: string) {
+        kvMap.delete(key);
+      },
+      async list(opts?: { prefix?: string; limit?: number }) {
+        const prefix = opts?.prefix || '';
+        const names = Array.from(kvMap.keys())
+          .filter((k) => k.startsWith(prefix))
+          .slice(0, opts?.limit || 100)
+          .map((name) => ({ name }));
+        return { keys: names, list_complete: true };
+      }
+    };
+
+    const bridgeEnv: GatewayEnv = {
+      ...testEnv,
+      ALPHA_TOKENS_KV: mockKv
+    };
+
+    // Sin heartbeat previo, el PC aparece offline y /v1/bridge/command devuelve 409
+    const initialStatusRes = await handleGatewayRequest(
+      new Request('https://gw.test/v1/bridge/status', {
+        headers: { Authorization: 'Bearer ALPHA-TEST-1', 'X-Alpha-Device-Id': 'andr_m1' }
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(initialStatusRes.status, 200);
+    const initialStatusJson: any = await initialStatusRes.json();
+    assert.strictEqual(initialStatusJson.pcOnline, false);
+
+    const offlineCmdRes = await handleGatewayRequest(
+      new Request('https://gw.test/v1/bridge/command', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ALPHA-TEST-1',
+          'X-Alpha-Device-Id': 'andr_m1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ prompt: 'Lista mi workspace', kind: 'list_files' })
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(offlineCmdRes.status, 409);
+
+    // Con heartbeat disabled (remoteEnabled: false), /v1/bridge/command devuelve 403
+    const disabledHbRes = await handleGatewayRequest(
+      new Request('https://gw.test/v1/bridge/heartbeat', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ALPHA-TEST-1',
+          'X-Alpha-Device-Id': 'win_pc1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ pcOnline: true, remoteEnabled: false, pcHostname: 'DESKTOP-ALFA' })
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(disabledHbRes.status, 200);
+
+    const disabledCmdRes = await handleGatewayRequest(
+      new Request('https://gw.test/v1/bridge/command', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ALPHA-TEST-1',
+          'X-Alpha-Device-Id': 'andr_m1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ prompt: 'Mira mi pantalla', kind: 'screen_capture' })
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(disabledCmdRes.status, 403);
+
+    // Activar PC online + remoteEnabled: true
+    const onlineHbRes = await handleGatewayRequest(
+      new Request('https://gw.test/v1/bridge/heartbeat', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ALPHA-TEST-1',
+          'X-Alpha-Device-Id': 'win_pc1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          pcOnline: true,
+          remoteEnabled: true,
+          pcHostname: 'DESKTOP-ALFA',
+          workspacePath: 'C:\\workspace',
+          workspaceFilesCount: 2,
+          recentFiles: [{ name: 'informe.docx', relPath: 'informe.docx', isDir: false, sizeBytes: 2048 }],
+          recentChats: [{ title: 'Plan Q1', updatedAt: '2026-12-27T01:00:00.000Z', summary: 'Ok' }],
+          activeWindows: ['Visual Studio Code']
+        })
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(onlineHbRes.status, 200);
+
+    // Poll vacío debe generar 0 escrituras KV
+    const putsBeforeIdlePoll = kvPutCount;
+    const emptyPollRes = await handleGatewayRequest(
+      new Request('https://gw.test/v1/bridge/poll', {
+        headers: { Authorization: 'Bearer ALPHA-TEST-1', 'X-Alpha-Device-Id': 'win_pc1' }
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(emptyPollRes.status, 200);
+    const emptyPollJson: any = await emptyPollRes.json();
+    assert.deepStrictEqual(emptyPollJson.commands, []);
+    assert.strictEqual(kvPutCount, putsBeforeIdlePoll);
+
+    // Móvil envía comando remoto -> PC lo recoge -> pide aprobación 1 toque -> Móvil aprueba -> PC completa con captura
+    const enqueueRes = await handleGatewayRequest(
+      new Request('https://gw.test/v1/bridge/command', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ALPHA-TEST-1',
+          'X-Alpha-Device-Id': 'andr_m1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ prompt: 'Captura pantalla y guarda resumen', kind: 'screen_capture' })
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(enqueueRes.status, 202);
+    const enqueueJson: any = await enqueueRes.json();
+    const cmdId = String(enqueueJson.command?.id || '');
+    assert.ok(cmdId.startsWith('rpc_'));
+
+    const pcPollRes = await handleGatewayRequest(
+      new Request('https://gw.test/v1/bridge/poll', {
+        headers: { Authorization: 'Bearer ALPHA-TEST-1', 'X-Alpha-Device-Id': 'win_pc1' }
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(pcPollRes.status, 200);
+    const pcPollJson: any = await pcPollRes.json();
+    assert.strictEqual(pcPollJson.commands.length, 1);
+    assert.strictEqual(pcPollJson.commands[0].id, cmdId);
+
+    const askApprovalRes = await handleGatewayRequest(
+      new Request(`https://gw.test/v1/bridge/command/${cmdId}`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ALPHA-TEST-1',
+          'X-Alpha-Device-Id': 'win_pc1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          status: 'needs_approval',
+          progressText: 'Esperando confirmación...',
+          pendingApproval: {
+            approvalId: 'apr_test_01',
+            toolName: 'screen_capture_analyze',
+            summary: 'Capturar pantalla actual de tu PC',
+            allowSession: true
+          }
+        })
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(askApprovalRes.status, 200);
+
+    const mobileApproveRes = await handleGatewayRequest(
+      new Request('https://gw.test/v1/bridge/approval', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ALPHA-TEST-1',
+          'X-Alpha-Device-Id': 'andr_m1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          commandId: cmdId,
+          approvalId: 'apr_test_01',
+          decision: 'allow_once'
+        })
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(mobileApproveRes.status, 200);
+
+    const pcCheckApprovalRes = await handleGatewayRequest(
+      new Request('https://gw.test/v1/bridge/approval/apr_test_01', {
+        headers: { Authorization: 'Bearer ALPHA-TEST-1', 'X-Alpha-Device-Id': 'win_pc1' }
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(pcCheckApprovalRes.status, 200);
+    const pcCheckApprovalJson: any = await pcCheckApprovalRes.json();
+    assert.strictEqual(pcCheckApprovalJson.resolved, true);
+    assert.strictEqual(pcCheckApprovalJson.decision, 'allow_once');
+
+    const completeRes = await handleGatewayRequest(
+      new Request(`https://gw.test/v1/bridge/command/${cmdId}`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ALPHA-TEST-1',
+          'X-Alpha-Device-Id': 'win_pc1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          status: 'completed',
+          pendingApproval: null,
+          responseText: 'Tienes VS Code abierto en tu escritorio.',
+          attachments: [
+            { name: 'pantalla.jpg', mimeType: 'image/jpeg', base64: 'ZmFrZV9qcGVn' }
+          ],
+          createdFiles: [
+            { kind: 'docx', fileName: 'resumen.docx', filePath: 'C:\\workspace\\resumen.docx' }
+          ]
+        })
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(completeRes.status, 200);
+
+    const mobileFetchCompletedRes = await handleGatewayRequest(
+      new Request(`https://gw.test/v1/bridge/command/${cmdId}`, {
+        headers: { Authorization: 'Bearer ALPHA-TEST-1', 'X-Alpha-Device-Id': 'andr_m1' }
+      }),
+      bridgeEnv
+    );
+    assert.strictEqual(mobileFetchCompletedRes.status, 200);
+    const completedJson: any = await mobileFetchCompletedRes.json();
+    assert.strictEqual(completedJson.command.status, 'completed');
+    assert.strictEqual(completedJson.command.attachments.length, 1);
+    assert.strictEqual(completedJson.command.createdFiles[0].fileName, 'resumen.docx');
 
     console.log('ALL CLOUD GATEWAY ROUTING TESTS PASSED');
   } finally {

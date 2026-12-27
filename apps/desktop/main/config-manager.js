@@ -51,6 +51,7 @@ class ConfigManager {
       cloudGatewayUrl: 'https://alpha-cloud-gateway.alphagenesis.workers.dev',
       cloudGatewayToken: '',
       cloudAdminSecret: '',
+      remoteBridgeEnabled: true,
       updateFeedUrl: 'https://github.com/alphaddiction/alphagenesis/releases/latest/download',
       localAiEndpoint: 'http://localhost:11434/v1/chat/completions',
       localModelName: 'llama3',

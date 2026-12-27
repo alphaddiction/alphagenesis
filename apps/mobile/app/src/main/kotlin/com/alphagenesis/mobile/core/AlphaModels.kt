@@ -156,7 +156,79 @@ sealed interface MobileActionItem {
     val content: String,
     val title: String = "",
   ) : MobileActionItem
+
+  @Serializable
+  data class PcBridgeAction(
+    val prompt: String,
+    val kind: String = "chat_task",
+  ) : MobileActionItem
 }
+
+@Serializable
+data class PcRemoteFile(
+  val name: String,
+  val relPath: String,
+  val isDir: Boolean = false,
+  val sizeBytes: Long? = null,
+)
+
+@Serializable
+data class PcRemoteChat(
+  val title: String,
+  val updatedAt: String = "",
+  val summary: String = "",
+)
+
+@Serializable
+data class PcRemoteAttachment(
+  val name: String,
+  val mimeType: String = "image/jpeg",
+  val base64: String,
+)
+
+@Serializable
+data class PcRemoteCreatedFile(
+  val kind: String = "file",
+  val fileName: String,
+  val filePath: String = "",
+)
+
+@Serializable
+data class PcRemoteApproval(
+  val commandId: String,
+  val approvalId: String,
+  val toolName: String,
+  val summary: String,
+  val riskReason: String? = null,
+  val allowSession: Boolean = true,
+)
+
+@Serializable
+data class PcBridgeStatus(
+  val pcOnline: Boolean = false,
+  val remoteEnabled: Boolean = false,
+  val pcHostname: String = "",
+  val pcDeviceId: String = "",
+  val workspacePath: String = "",
+  val workspaceFilesCount: Int = 0,
+  val recentFiles: List<PcRemoteFile> = emptyList(),
+  val recentChats: List<PcRemoteChat> = emptyList(),
+  val activeWindows: List<String> = emptyList(),
+  val lastHeartbeatAt: String = "",
+)
+
+@Serializable
+data class PcCommandSnapshot(
+  val id: String,
+  val kind: String = "chat_task",
+  val status: String = "queued",
+  val progressText: String = "",
+  val pendingApproval: PcRemoteApproval? = null,
+  val responseText: String = "",
+  val attachments: List<PcRemoteAttachment> = emptyList(),
+  val createdFiles: List<PcRemoteCreatedFile> = emptyList(),
+  val error: String? = null,
+)
 
 @Serializable
 data class SharedMemoryItem(
@@ -204,6 +276,8 @@ data class ChatMessage(
   val text: String,
   val timestampLabel: String,
   val attachedFileName: String? = null,
+  val attachedImageBase64: String? = null,
+  val pcCreatedFiles: List<PcRemoteCreatedFile> = emptyList(),
   val isError: Boolean = false,
   val actions: List<MobileActionItem> = emptyList(),
 )

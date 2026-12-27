@@ -411,7 +411,53 @@ function createWindow() {
   });
 }
 
+function ensureRemoteBridgeStarted() {
+  try {
+    const remoteBridgeWorker = require('./main/remote-bridge-worker');
+    remoteBridgeWorker.configure({
+      configManager,
+      memoryManager,
+      resolveWorkspaceDir: (cfgSnapshot) =>
+        resolveAuthorizedWorkspaceForIpc(
+          cfgSnapshot?.workspaceDir,
+          cfgSnapshot || configManager.getConfig(),
+          configManager.getDefaultWorkspaceDir()
+        ),
+      getActiveWindowTitles: async () => {
+        try {
+          if (!desktopCapturer?.getSources) return [];
+          const sources = await desktopCapturer.getSources({
+            types: ['window'],
+            thumbnailSize: { width: 1, height: 1 }
+          });
+          return (sources || [])
+            .map((s) => String(s?.name || '').trim())
+            .filter((name) => name && name !== 'Program Manager' && !name.startsWith('AlphaScreen'))
+            .slice(0, 12);
+        } catch {
+          return [];
+        }
+      },
+      isFrozen: () => {
+        try {
+          const { emergencyModeManager } = require('../../core/security-os');
+          return emergencyModeManager.isFrozen();
+        } catch {
+          return false;
+        }
+      }
+    });
+    remoteBridgeWorker.syncWithConfig().catch(() => {});
+  } catch (e) {
+    console.warn('[Main] No se pudo iniciar RemoteBridgeWorker:', e?.message || e);
+  }
+}
+
 function terminateAllProcesses() {
+  try {
+    const remoteBridgeWorker = require('./main/remote-bridge-worker');
+    remoteBridgeWorker.stop({ offlineHeartbeat: true }).catch(() => {});
+  } catch {}
   try {
     globalShortcut.unregisterAll();
   } catch {}
@@ -655,6 +701,7 @@ app.whenReady().then(async () => {
   ensureActionApprovalHandler();
   ensureScreenCaptureProvider();
   ensureNativeDesktopProviders();
+  ensureRemoteBridgeStarted();
   appAutoUpdater.initialize(() => mainWindow, () => terminateAllProcesses());
   if (isPackaged && appAutoUpdater.isValidFeedUrl(appAutoUpdater.resolveFeedUrl())) {
     setTimeout(() => {
@@ -962,6 +1009,14 @@ ipcMain.handle('save-config', async (event, newConfig) => {
   if (newConfig.autoStart !== undefined) {
     setupAutoStart();
   }
+  if (
+    newConfig.remoteBridgeEnabled !== undefined ||
+    cleanPatch.cloudGatewayToken !== undefined ||
+    cleanPatch.cloudGatewayUrl !== undefined ||
+    cleanPatch.workspaceDir !== undefined
+  ) {
+    ensureRemoteBridgeStarted();
+  }
   return sanitizeConfigForRenderer(updated);
 });
 
@@ -1058,7 +1113,15 @@ let lastCaptureWindowPref = {
 function ensureActionApprovalHandler() {
   try {
     const { ActionToolBridge } = require('../../core/action-os/bridge/action-tool-bridge');
-    ActionToolBridge.setApprovalHandler((req) => {
+    ActionToolBridge.setApprovalHandler(async (req) => {
+      try {
+        const remoteBridgeWorker = require('./main/remote-bridge-worker');
+        const remoteDecision = await remoteBridgeWorker.handleApprovalIfRemote(req);
+        if (remoteDecision !== null) {
+          return remoteDecision;
+        }
+      } catch {}
+
       return new Promise((resolve) => {
         if (!mainWindow || mainWindow.isDestroyed()) {
           return resolve('deny');
@@ -1153,7 +1216,7 @@ function ensureScreenCaptureProvider() {
 
         const jpegBuf = selected.thumbnail.toJPEG(85);
         const imgSize = selected.thumbnail.getSize();
-        return {
+        const resultShot = {
           sourceName: selected.name || 'Pantalla Principal',
           target,
           mimeType: 'image/jpeg',
@@ -1162,6 +1225,18 @@ function ensureScreenCaptureProvider() {
           base64: jpegBuf.toString('base64'),
           byteLength: jpegBuf.length
         };
+        try {
+          const remoteBridgeWorker = require('./main/remote-bridge-worker');
+          let bridgeBase64 = resultShot.base64;
+          if (bridgeBase64.length > 680000) {
+            bridgeBase64 = selected.thumbnail.toJPEG(62).toString('base64');
+          }
+          remoteBridgeWorker.recordScreenshotForActiveCommand({
+            ...resultShot,
+            base64: bridgeBase64
+          });
+        } catch {}
+        return resultShot;
       } finally {
         if (temporarilyMinimized && mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.restore();
@@ -1504,6 +1579,10 @@ function ensureEmergencyModeBindings() {
         const { discordGatewayBot } = require('../../core/action-os/discord/discord-gateway-bot');
         discordGatewayBot.stop(false);
       } catch {}
+      try {
+        const remoteBridgeWorker = require('./main/remote-bridge-worker');
+        remoteBridgeWorker.stop({ offlineHeartbeat: true }).catch(() => {});
+      } catch {}
 
       try {
         agendaReminderService.stopWatcher();
@@ -1615,6 +1694,7 @@ ipcMain.on('alpha-core-chat-stream', async (event, { requestId, message, history
   ensureActionApprovalHandler();
   ensureScreenCaptureProvider();
   ensureNativeDesktopProviders();
+  ensureRemoteBridgeStarted();
   const { brainOS } = require('../../core/brain-os');
   const { eventBus: coreEventBus } = require('../../core/genesis-core');
   const { ActionToolBridge } = require('../../core/action-os/bridge/action-tool-bridge');
@@ -2192,7 +2272,9 @@ function applyActivationPatchToConfig(account, payload) {
     aiProvider: 'alpha-cloud'
   };
   const fallbackAccount = account?.username ? account : { username: payload?.username };
-  return syncAuthenticatedAccountToConfig(fallbackAccount, extraPatch);
+  const res = syncAuthenticatedAccountToConfig(fallbackAccount, extraPatch);
+  ensureRemoteBridgeStarted();
+  return res;
 }
 
 ipcMain.handle('auth-gate-login', async (event, payload) => {
@@ -3054,6 +3136,15 @@ async function collectMemoriesForWorkspace(options) {
   return merged;
 }
 
+ipcMain.handle('remote-bridge-get-status', async () => {
+  try {
+    const remoteBridgeWorker = require('./main/remote-bridge-worker');
+    return remoteBridgeWorker.getStatus();
+  } catch (err) {
+    return { enabled: false, connected: false, error: err?.message || 'Error' };
+  }
+});
+
 ipcMain.handle('security-emergency-status', async () => {
   ensureEmergencyModeBindings();
   const { emergencyModeManager } = require('../../core/security-os');
@@ -3094,6 +3185,7 @@ ipcMain.handle('security-emergency-unfreeze', async () => {
     const { agendaReminderService } = require('../../core/action-os/timers/agenda-reminder-service');
     agendaReminderService.startWatcher(30000);
   } catch {}
+  ensureRemoteBridgeStarted();
   broadcastEmergencyState(nextState);
   return nextState;
 });

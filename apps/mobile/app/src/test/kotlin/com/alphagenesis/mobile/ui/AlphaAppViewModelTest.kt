@@ -2,6 +2,13 @@ package com.alphagenesis.mobile.ui
 
 import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.CloudPlanSnapshot
+import com.alphagenesis.mobile.core.PcBridgeStatus
+import com.alphagenesis.mobile.core.PcCommandSnapshot
+import com.alphagenesis.mobile.core.PcRemoteApproval
+import com.alphagenesis.mobile.core.PcRemoteAttachment
+import com.alphagenesis.mobile.core.PcRemoteChat
+import com.alphagenesis.mobile.core.PcRemoteCreatedFile
+import com.alphagenesis.mobile.core.PcRemoteFile
 import com.alphagenesis.mobile.core.PendingAttachment
 import com.alphagenesis.mobile.core.PendingCallConfirmation
 import com.alphagenesis.mobile.core.SessionConfig
@@ -39,6 +46,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -581,6 +589,92 @@ class AlphaAppViewModelTest {
     assertTrue(gateway.lastSystemPrompt.orEmpty().contains("CALIBRACIÓN CONVERSACIONAL DE SESIÓN"))
   }
 
+  @Test
+  fun pcBridgeInjectsLiveContextAndExecutesRemoteActionWithApprovalAndScreenshot() = runTest {
+    val storage =
+      InMemorySessionStorage(
+        SessionConfig(
+          gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+          token = "ALPHA-PC-BRIDGE",
+          username = "Alberto",
+          deviceId = "andr_pc_1",
+          planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse"),
+        ),
+      )
+    val fakeGateway =
+      FakeGatewayService(
+        chatReply = "Mirando tu ordenador ahora mismo. [ACTION_PC|kind=screen_capture|prompt=Captura pantalla PC]",
+        pcStatus =
+          PcBridgeStatus(
+            pcOnline = true,
+            remoteEnabled = true,
+            pcHostname = "DESKTOP-MAIN",
+            workspacePath = "C:\\AlphaWorkspace",
+            workspaceFilesCount = 3,
+            recentFiles = listOf(PcRemoteFile(name = "notas.md", relPath = "notas.md")),
+            recentChats = listOf(PcRemoteChat(title = "Diseño App", summary = "Todo en orden")),
+            activeWindows = listOf("Visual Studio Code"),
+          ),
+        pollSnapshots =
+          ArrayDeque(
+            listOf(
+              PcCommandSnapshot(
+                id = "rpc_test_99",
+                kind = "screen_capture",
+                status = "needs_approval",
+                progressText = "Esperando tu confirmación en el móvil...",
+                pendingApproval =
+                  PcRemoteApproval(
+                    commandId = "rpc_test_99",
+                    approvalId = "apr_test_99",
+                    toolName = "screen_capture_analyze",
+                    summary = "Capturar pantalla actual de tu PC",
+                    allowSession = true,
+                  ),
+              ),
+              PcCommandSnapshot(
+                id = "rpc_test_99",
+                kind = "screen_capture",
+                status = "completed",
+                responseText = "En tu PC tienes Visual Studio Code abierto.",
+                attachments =
+                  listOf(PcRemoteAttachment(name = "desktop.jpg", mimeType = "image/jpeg", base64 = "ZmFrZV9qcGVn")),
+                createdFiles =
+                  listOf(PcRemoteCreatedFile(kind = "markdown", fileName = "resumen.md", filePath = "C:\\AlphaWorkspace\\resumen.md")),
+              ),
+            ),
+          ),
+      )
+
+    val vm = AlphaAppViewModel(storage, fakeGateway, NoopVoiceController(), splashDelayMs = 0L)
+    advanceUntilIdle()
+
+    assertTrue(vm.uiState.value.pcBridgeStatus.pcOnline)
+    assertEquals("DESKTOP-MAIN", vm.uiState.value.pcBridgeStatus.pcHostname)
+
+    vm.sendMessage("Oye mira qué hay en mi PC")
+    advanceTimeBy(200L)
+
+    val sysPrompt = fakeGateway.lastSystemPrompt.orEmpty()
+    assertTrue(sysPrompt.contains("DESKTOP-MAIN"))
+    assertTrue(sysPrompt.contains("notas.md"))
+    assertTrue(sysPrompt.contains("Visual Studio Code"))
+    assertFalse(sysPrompt.contains("Alpha Móvil NO tiene acceso directo al sistema de archivos"))
+
+    val pending = vm.uiState.value.pendingPcApproval
+    assertNotNull(pending)
+    assertEquals("apr_test_99", pending?.approvalId)
+
+    vm.respondPcRemoteApproval("allow_once")
+    advanceUntilIdle()
+
+    assertEquals("allow_once", fakeGateway.lastSubmittedApprovalDecision)
+    val completedMsg = vm.uiState.value.messages.lastOrNull { it.attachedImageBase64 != null }
+    assertNotNull(completedMsg)
+    assertEquals("ZmFrZV9qcGVn", completedMsg?.attachedImageBase64)
+    assertEquals("resumen.md", completedMsg?.pcCreatedFiles?.firstOrNull()?.fileName)
+  }
+
   private class FakeControllableVoiceController : VoiceController {
     private val _speaking = MutableStateFlow<String?>(null)
     private val _listening = MutableStateFlow(false)
@@ -697,11 +791,57 @@ class AlphaAppViewModelTest {
     private val chatFailure: Throwable? = null,
     private val chatReply: String = "Sí, Marta.",
     initialMemories: MutableList<SharedMemoryItem> = mutableListOf(),
+    private val pcStatus: PcBridgeStatus = PcBridgeStatus(),
+    private val pollSnapshots: ArrayDeque<PcCommandSnapshot> = ArrayDeque(),
   ) : GatewayService {
     var selfRevokeCalled = false
     var lastTelemetrySource: String? = null
     var lastSystemPrompt: String? = null
+    var lastSubmittedApprovalDecision: String? = null
     val memories = initialMemories
+
+    override suspend fun fetchPcBridgeStatus(gatewayUrl: String, token: String, deviceId: String) =
+      Result.success(pcStatus)
+
+    override suspend fun sendPcBridgeCommand(
+      gatewayUrl: String,
+      token: String,
+      deviceId: String,
+      prompt: String,
+      kind: String,
+      path: String?,
+    ): Result<PcCommandSnapshot> =
+      Result.success(PcCommandSnapshot(id = "rpc_test_99", kind = kind, status = "queued", progressText = "Enviando..."))
+
+    override suspend fun pollPcBridgeCommand(
+      gatewayUrl: String,
+      token: String,
+      deviceId: String,
+      commandId: String,
+    ): Result<PcCommandSnapshot> {
+      if (pollSnapshots.isEmpty()) {
+        return Result.success(PcCommandSnapshot(id = commandId, status = "completed", responseText = "Hecho."))
+      }
+      val snap =
+        if (lastSubmittedApprovalDecision == null && pollSnapshots.size > 1) {
+          pollSnapshots.first()
+        } else {
+          pollSnapshots.last()
+        }
+      return Result.success(snap)
+    }
+
+    override suspend fun submitPcBridgeApproval(
+      gatewayUrl: String,
+      token: String,
+      deviceId: String,
+      commandId: String,
+      approvalId: String,
+      decision: String,
+    ): Result<Unit> {
+      lastSubmittedApprovalDecision = decision
+      return Result.success(Unit)
+    }
 
     override suspend fun verifyToken(gatewayUrl: String, token: String, deviceId: String) =
       Result.success(CloudPlanSnapshot(plan = "pro", planName = "Alpha Pulse", maxDevices = 2, devicesUsed = 1, remainingToday = 249))

@@ -15,6 +15,8 @@ import com.alphagenesis.mobile.core.LocalVoiceCommandRouter
 import com.alphagenesis.mobile.core.MessageRole
 import com.alphagenesis.mobile.core.MobileActionItem
 import com.alphagenesis.mobile.core.MobileActionTags
+import com.alphagenesis.mobile.core.PcBridgeStatus
+import com.alphagenesis.mobile.core.PcRemoteApproval
 import com.alphagenesis.mobile.core.PendingAttachment
 import com.alphagenesis.mobile.core.PendingCallConfirmation
 import com.alphagenesis.mobile.core.PendingCallVoiceReply
@@ -94,7 +96,7 @@ data class AlphaUiState(
   val showControlSheet: Boolean = false,
   val emergencyBusy: Boolean = false,
   val biometricError: String? = null,
-  val currentAppVersion: String = "0.1.11",
+  val currentAppVersion: String = "0.1.20",
   val availableUpdate: ReleaseUpdateInfo? = null,
   val updateBusy: Boolean = false,
   val updateDownloadProgress: Int? = null,
@@ -102,6 +104,12 @@ data class AlphaUiState(
   val sharedMemories: List<SharedMemoryItem> = emptyList(),
   val sharedMemoryBusy: Boolean = false,
   val isBatteryOptimizationExempt: Boolean = false,
+  val pcBridgeStatus: PcBridgeStatus = PcBridgeStatus(),
+  val pcBridgeBusy: Boolean = false,
+  val pcBridgeStatusBusy: Boolean = false,
+  val pendingPcApproval: PcRemoteApproval? = null,
+  val showPcSheet: Boolean = false,
+  val pcRemoteStatusNote: String? = null,
 )
 
 class AlphaAppViewModel(
@@ -110,7 +118,7 @@ class AlphaAppViewModel(
   private val voice: VoiceController = NoopVoiceController(),
   private val updater: UpdateController = NoopUpdateController(),
   private val deviceModelLabel: String = "Android Mobile",
-  private val appVersion: String = "0.1.11",
+  private val appVersion: String = "0.1.20",
   private val splashDelayMs: Long = 1200L,
   private val startVoiceImmediately: Boolean = false,
 ) : ViewModel() {
@@ -393,6 +401,7 @@ class AlphaAppViewModel(
     if (session.voicePrefs.sharedMemorySyncEnabled) {
       syncSharedMemories(silent = true)
     }
+    refreshPcBridgeStatus(silent = true)
     if (startVoiceImmediately || autoListenPending) {
       autoListenPending = false
       _effects.tryEmit(MobileUiEffect.RequestMicAndStartVoice)
@@ -1067,6 +1076,7 @@ class AlphaAppViewModel(
           responseStyle = activeSession.voicePrefs.responseStyle,
           sharedMemories = memoriesToInject,
           affectiveGuidanceBlock = promptGuidance,
+          pcBridgeStatus = _uiState.value.pcBridgeStatus,
         )
       val model = activeSession.planSnapshot?.preferredChatModel() ?: "gemini-2.5-flash"
 
@@ -1231,6 +1241,8 @@ class AlphaAppViewModel(
         is MobileActionItem.CallAction -> _effects.tryEmit(MobileUiEffect.ResolveCallAction(act))
         is MobileActionItem.ReminderAction -> _effects.tryEmit(MobileUiEffect.ScheduleReminder(act))
         is MobileActionItem.MemorySaveAction -> saveSharedMemoryFromAction(act)
+        is MobileActionItem.PcBridgeAction ->
+          executePcRemoteCommand(prompt = act.prompt, kind = act.kind, addUserBubble = false)
         else -> Unit // WhatsApp / Calendar se muestran en botones interactivos de confirmación.
       }
     }
@@ -1595,6 +1607,235 @@ class AlphaAppViewModel(
 
   fun setControlSheetVisible(visible: Boolean) {
     _uiState.update { it.copy(showControlSheet = visible) }
+  }
+
+  fun setPcSheetVisible(visible: Boolean) {
+    _uiState.update { it.copy(showPcSheet = visible) }
+    if (visible) {
+      refreshPcBridgeStatus(silent = true)
+    }
+  }
+
+  fun refreshPcBridgeStatus(silent: Boolean = false) {
+    val active = _uiState.value.session
+    if (!active.hasToken) return
+    viewModelScope.launch {
+      if (!silent) _uiState.update { it.copy(pcBridgeStatusBusy = true) }
+      val res = gateway.fetchPcBridgeStatus(active.gatewayUrl, active.token, active.deviceId)
+      res.fold(
+        onSuccess = { status ->
+          _uiState.update {
+            it.copy(
+              pcBridgeStatus = status,
+              pcBridgeStatusBusy = false,
+              hubBannerSuccess =
+                if (!silent && status.pcOnline) "PC conectado: ${status.pcHostname}"
+                else it.hubBannerSuccess,
+              hubBannerError =
+                if (!silent && !status.pcOnline) "Tu PC aparece desconectado ahora mismo."
+                else it.hubBannerError,
+            )
+          }
+        },
+        onFailure = { err ->
+          _uiState.update {
+            it.copy(
+              pcBridgeStatusBusy = false,
+              hubBannerError = if (silent) it.hubBannerError else (err.message ?: "No se pudo consultar el PC."),
+            )
+          }
+        },
+      )
+    }
+  }
+
+  fun executePcRemoteCommand(
+    prompt: String,
+    kind: String = "chat_task",
+    addUserBubble: Boolean = true,
+  ) {
+    val active = _uiState.value.session
+    val cleanPrompt = prompt.trim()
+    if (!active.hasToken || cleanPrompt.isBlank() || _uiState.value.pcBridgeBusy) return
+
+    val statusMsgId = UUID.randomUUID().toString()
+    val optionalUserMsg =
+      if (addUserBubble) {
+        listOf(
+          ChatMessage(
+            id = UUID.randomUUID().toString(),
+            role = MessageRole.USER,
+            text = cleanPrompt,
+            timestampLabel = nowHourLabel(),
+          ),
+        )
+      } else {
+        emptyList()
+      }
+
+    val initialPlaceholder =
+      ChatMessage(
+        id = statusMsgId,
+        role = MessageRole.ASSISTANT,
+        text = "Conectando con tu PC...",
+        timestampLabel = nowHourLabel(),
+      )
+
+    _uiState.update {
+      val nextMsgs = it.messages + optionalUserMsg + initialPlaceholder
+      it.copy(
+        pcBridgeBusy = true,
+        showPcSheet = false,
+        pendingPcApproval = null,
+        pcRemoteStatusNote = "Enviando orden a tu PC...",
+        messages = nextMsgs,
+        liveSubtitleText = "Conectando con tu PC...",
+      )
+    }
+
+    viewModelScope.launch {
+      val startRes =
+        gateway.sendPcBridgeCommand(
+          gatewayUrl = active.gatewayUrl,
+          token = active.token,
+          deviceId = active.deviceId,
+          prompt = cleanPrompt,
+          kind = kind,
+        )
+
+      startRes.fold(
+        onFailure = { err ->
+          val errText = err.message ?: "Tu PC no está conectado en este momento."
+          _uiState.update { curr ->
+            val updated =
+              curr.messages.map { m -> if (m.id == statusMsgId) m.copy(text = errText, isError = true) else m }
+            curr.copy(
+              pcBridgeBusy = false,
+              pendingPcApproval = null,
+              pcRemoteStatusNote = null,
+              messages = updated,
+              liveSubtitleText = errText,
+            )
+          }
+          if (_uiState.value.isVoiceMode || active.voicePrefs.speakReplies) {
+            voice.speak("pc-err-${System.nanoTime()}", errText, active.voicePrefs, flush = true)
+          }
+        },
+        onSuccess = { initialCmd ->
+          val cmdId = initialCmd.id
+          var finalText = ""
+          var finalImageBase64: String? = null
+          var finalFiles = emptyList<com.alphagenesis.mobile.core.PcRemoteCreatedFile>()
+          var failed = false
+
+          for (tick in 0 until 85) {
+            val pollRes = gateway.pollPcBridgeCommand(active.gatewayUrl, active.token, active.deviceId, cmdId)
+            val snap = pollRes.getOrNull()
+            if (snap != null) {
+              when (snap.status) {
+                "needs_approval" -> {
+                  _uiState.update { curr ->
+                    val note = snap.pendingApproval?.summary ?: "Confirma la acción en tu PC"
+                    val updated =
+                      curr.messages.map { m -> if (m.id == statusMsgId) m.copy(text = "🔐 $note") else m }
+                    curr.copy(
+                      pendingPcApproval = snap.pendingApproval,
+                      pcRemoteStatusNote = note,
+                      messages = updated,
+                      liveSubtitleText = note,
+                    )
+                  }
+                }
+                "completed" -> {
+                  finalText = snap.responseText.ifBlank { "Completado en tu PC." }
+                  finalImageBase64 = snap.attachments.firstOrNull()?.base64
+                  finalFiles = snap.createdFiles
+                  break
+                }
+                "failed", "denied" -> {
+                  failed = true
+                  finalText = snap.error ?: "No se pudo completar la orden en el PC."
+                  break
+                }
+                else -> {
+                  if (snap.progressText.isNotBlank()) {
+                    _uiState.update { curr ->
+                      val updated =
+                        curr.messages.map { m -> if (m.id == statusMsgId) m.copy(text = snap.progressText) else m }
+                      curr.copy(
+                        pendingPcApproval = null,
+                        pcRemoteStatusNote = snap.progressText,
+                        messages = updated,
+                        liveSubtitleText = snap.progressText,
+                      )
+                    }
+                  }
+                }
+              }
+            }
+            delay(1400L)
+          }
+
+          if (finalText.isBlank()) {
+            failed = true
+            finalText = "Tu PC tardó demasiado en responder. Comprueba si Alpha sigue abierta en Windows."
+          }
+
+          val currentSession = _uiState.value.session
+          _uiState.update { curr ->
+            val updated =
+              curr.messages.map { m ->
+                if (m.id == statusMsgId) {
+                  m.copy(
+                    text = finalText,
+                    attachedImageBase64 = finalImageBase64,
+                    pcCreatedFiles = finalFiles,
+                    isError = failed,
+                  )
+                } else m
+              }
+            if (currentSession.voicePrefs.saveHistoryLocally) {
+              storage.saveHistory(updated)
+            }
+            curr.copy(
+              pcBridgeBusy = false,
+              pendingPcApproval = null,
+              pcRemoteStatusNote = null,
+              messages = updated,
+              liveSubtitleText = finalText,
+            )
+          }
+
+          refreshPcBridgeStatus(silent = true)
+          if (_uiState.value.isVoiceMode || currentSession.voicePrefs.speakReplies) {
+            voice.speak("pc-res-${System.nanoTime()}", finalText, currentSession.voicePrefs, flush = true)
+          }
+        },
+      )
+    }
+  }
+
+  fun respondPcRemoteApproval(decision: String) {
+    val active = _uiState.value.session
+    val pending = _uiState.value.pendingPcApproval ?: return
+    _uiState.update {
+      it.copy(
+        pendingPcApproval = null,
+        pcRemoteStatusNote =
+          if (decision == "deny") "Acción denegada en el PC." else "Autorizado · ejecutando en el PC...",
+      )
+    }
+    if (!active.hasToken) return
+    viewModelScope.launch {
+      gateway.submitPcBridgeApproval(
+        gatewayUrl = active.gatewayUrl,
+        token = active.token,
+        deviceId = active.deviceId,
+        commandId = pending.commandId,
+        approvalId = pending.approvalId,
+        decision = decision,
+      )
+    }
   }
 
   fun updateVoicePreferences(transform: (VoicePreferences) -> VoicePreferences) {

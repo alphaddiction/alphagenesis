@@ -6,7 +6,7 @@ data class ParsedAssistantResponse(
 )
 
 object MobileActionTags {
-  private val completeActionRegex = Regex("""\[ACTION_(CALL|REMINDER|WHATSAPP|CALENDAR|MEMORY)\|([^\]]*)]""")
+  private val completeActionRegex = Regex("""\[ACTION_(CALL|REMINDER|WHATSAPP|CALENDAR|MEMORY|PC)\|([^\]]*)]""")
   private val trailingPartialTagRegex = Regex("""\[ACTION_[^\]]*$""")
 
   fun stripForStreamingPreview(raw: String): String {
@@ -87,6 +87,18 @@ object MobileActionTags {
           category = params["category"].orEmpty().ifBlank { "Knowledge" },
           content = text,
           title = params["title"].orEmpty().ifBlank { text.take(60) },
+        )
+      }
+      "PC" -> {
+        val prompt = (params["prompt"] ?: params["order"] ?: params["text"]).orEmpty().trim()
+        val kind = params["kind"].orEmpty().ifBlank { "chat_task" }
+        if (prompt.isBlank() && kind != "screen_capture" && kind != "list_files") return null
+        MobileActionItem.PcBridgeAction(
+          prompt = prompt.ifBlank {
+            if (kind == "screen_capture") "Captura mi pantalla del PC y dime qué ves."
+            else "Lista los archivos del workspace de mi PC."
+          },
+          kind = kind,
         )
       }
       else -> null

@@ -826,6 +826,166 @@ function memoryBucketKey(usageKey: string): string {
   return `mem:${usageKey}`;
 }
 
+interface BridgeRecentFileItem {
+  name: string;
+  relPath: string;
+  isDir: boolean;
+  sizeBytes?: number;
+}
+
+interface BridgeRecentChatItem {
+  title: string;
+  updatedAt: string;
+  summary: string;
+}
+
+interface BridgePcStateRecord {
+  pcOnline: boolean;
+  remoteEnabled: boolean;
+  pcDeviceId: string;
+  pcHostname: string;
+  workspacePath: string;
+  workspaceFilesCount: number;
+  recentFiles: BridgeRecentFileItem[];
+  recentChats: BridgeRecentChatItem[];
+  activeWindows: string[];
+  lastHeartbeatAt: string;
+  updatedAt: string;
+}
+
+interface BridgeApprovalPrompt {
+  approvalId: string;
+  toolName: string;
+  summary: string;
+  riskReason?: string;
+  allowSession: boolean;
+}
+
+interface BridgeCommandRecord {
+  id: string;
+  sourceDeviceId: string;
+  kind: 'chat_task' | 'screen_capture' | 'list_files' | 'open_app';
+  prompt: string;
+  path?: string;
+  status: 'queued' | 'running' | 'needs_approval' | 'completed' | 'failed' | 'denied';
+  progressText?: string;
+  pendingApproval?: BridgeApprovalPrompt | null;
+  approvalDecision?: 'allow_once' | 'allow_session' | 'deny';
+  responseText?: string;
+  attachments?: Array<{ name: string; mimeType: string; base64: string }>;
+  createdFiles?: Array<{ kind: string; fileName: string; filePath: string }>;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const BRIDGE_ONLINE_WINDOW_MS = 12 * 60 * 1000;
+const BRIDGE_SAFE_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+
+function bridgeStateKey(usageKey: string): string {
+  return `bridge:${usageKey}:state`;
+}
+
+function bridgeQueueKey(usageKey: string): string {
+  return `bridge:${usageKey}:queue`;
+}
+
+function bridgeCmdKey(usageKey: string, cmdId: string): string {
+  return `bridge:${usageKey}:cmd:${cmdId}`;
+}
+
+function bridgeApprovalKey(usageKey: string, approvalId: string): string {
+  return `bridge:${usageKey}:apr:${approvalId}`;
+}
+
+function sanitizeBridgeRecentFiles(raw: unknown): BridgeRecentFileItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BridgeRecentFileItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name.trim().slice(0, 120) : '';
+    const relPath = typeof rec.relPath === 'string' ? rec.relPath.trim().slice(0, 220) : name;
+    if (!name || /(?:^|[\\/])\.env(?:\.|$)/i.test(relPath)) continue;
+    out.push({
+      name,
+      relPath,
+      isDir: Boolean(rec.isDir),
+      ...(typeof rec.sizeBytes === 'number' && Number.isFinite(rec.sizeBytes)
+        ? { sizeBytes: Math.max(0, Math.floor(rec.sizeBytes)) }
+        : {})
+    });
+    if (out.length >= 25) break;
+  }
+  return out;
+}
+
+function sanitizeBridgeRecentChats(raw: unknown): BridgeRecentChatItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BridgeRecentChatItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const title = typeof rec.title === 'string' ? rec.title.trim().slice(0, 80) : '';
+    const summary = typeof rec.summary === 'string' ? rec.summary.trim().slice(0, 180) : '';
+    if (!title && !summary) continue;
+    out.push({
+      title: title || 'Sesión reciente',
+      updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt.slice(0, 40) : '',
+      summary
+    });
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+function sanitizeBridgeAttachments(
+  raw: unknown
+): Array<{ name: string; mimeType: string; base64: string }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ name: string; mimeType: string; base64: string }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const base64 = typeof rec.base64 === 'string' ? rec.base64.trim() : '';
+    if (!base64 || base64.length > 750_000) continue;
+    const mimeType =
+      rec.mimeType === 'image/png' || rec.mimeType === 'image/jpeg' ? rec.mimeType : 'image/jpeg';
+    const name = typeof rec.name === 'string' ? rec.name.trim().slice(0, 80) : 'pc-capture.jpg';
+    out.push({ name, mimeType, base64 });
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+
+function sanitizeBridgeCreatedFiles(
+  raw: unknown
+): Array<{ kind: string; fileName: string; filePath: string }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ kind: string; fileName: string; filePath: string }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const fileName = typeof rec.fileName === 'string' ? rec.fileName.trim().slice(0, 120) : '';
+    const filePath = typeof rec.filePath === 'string' ? rec.filePath.trim().slice(0, 260) : '';
+    if (!fileName && !filePath) continue;
+    out.push({
+      kind: typeof rec.kind === 'string' ? rec.kind.slice(0, 24) : 'file',
+      fileName: fileName || 'archivo',
+      filePath
+    });
+    if (out.length >= 15) break;
+  }
+  return out;
+}
+
+function isBridgePcOnline(state: BridgePcStateRecord | null): boolean {
+  if (!state || !state.pcOnline || !state.lastHeartbeatAt) return false;
+  const ts = Date.parse(state.lastHeartbeatAt);
+  if (!Number.isFinite(ts)) return false;
+  return Date.now() - ts < BRIDGE_ONLINE_WINDOW_MS;
+}
+
 function assertAuthorizedDevice(
   request: Request,
   tokenCtx: ResolvedTokenContext,
@@ -2139,6 +2299,333 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
     }
 
     return jsonResponse({ error: 'Método no soportado en /v1/memory.' }, 405);
+  }
+
+  // 5d. Puente Remoto en Vivo PC <-> Móvil (/v1/bridge/*, ligado al token del usuario en KV)
+  if (pathname.startsWith('/v1/bridge/')) {
+    const deviceCheck = assertAuthorizedDevice(request, tokenCtx, planSpec, true);
+    if (!deviceCheck.allowed && deviceCheck.response) {
+      return deviceCheck.response;
+    }
+
+    if (!env.ALPHA_TOKENS_KV) {
+      return jsonResponse({
+        ok: false,
+        kvConfigured: false,
+        pcOnline: false,
+        error: 'Conecta Cloudflare KV (ALPHA_TOKENS_KV) para habilitar el puente remoto PC <-> Móvil.'
+      }, 503);
+    }
+
+    const kv = env.ALPHA_TOKENS_KV;
+    const usageKey = tokenCtx.usageKey;
+
+    if (pathname === '/v1/bridge/status' && request.method === 'GET') {
+      let state: BridgePcStateRecord | null = null;
+      try {
+        const raw = await kv.get(bridgeStateKey(usageKey));
+        if (raw) state = JSON.parse(raw) as BridgePcStateRecord;
+      } catch {}
+
+      const pcOnline = isBridgePcOnline(state);
+      return jsonResponse({
+        ok: true,
+        kvConfigured: true,
+        pcOnline,
+        remoteEnabled: state ? state.remoteEnabled !== false : false,
+        pcDeviceId: state?.pcDeviceId || '',
+        pcHostname: state?.pcHostname || '',
+        workspacePath: state?.workspacePath || '',
+        workspaceFilesCount: state?.workspaceFilesCount || 0,
+        recentFiles: state?.recentFiles || [],
+        recentChats: state?.recentChats || [],
+        activeWindows: state?.activeWindows || [],
+        lastHeartbeatAt: state?.lastHeartbeatAt || '',
+        updatedAt: state?.updatedAt || ''
+      });
+    }
+
+    if (pathname === '/v1/bridge/heartbeat' && request.method === 'POST') {
+      const body = await safeParseJsonBody(request);
+      const nowIso = new Date().toISOString();
+      const nextState: BridgePcStateRecord = {
+        pcOnline: body.pcOnline !== false,
+        remoteEnabled: body.remoteEnabled !== false,
+        pcDeviceId:
+          deviceCheck.deviceId ||
+          (typeof body.pcDeviceId === 'string' ? body.pcDeviceId.trim().slice(0, 64) : 'pc_desktop'),
+        pcHostname: typeof body.pcHostname === 'string' ? body.pcHostname.trim().slice(0, 80) : 'Windows PC',
+        workspacePath: typeof body.workspacePath === 'string' ? body.workspacePath.trim().slice(0, 240) : '',
+        workspaceFilesCount:
+          typeof body.workspaceFilesCount === 'number' && Number.isFinite(body.workspaceFilesCount)
+            ? Math.max(0, Math.floor(body.workspaceFilesCount))
+            : 0,
+        recentFiles: sanitizeBridgeRecentFiles(body.recentFiles),
+        recentChats: sanitizeBridgeRecentChats(body.recentChats),
+        activeWindows: Array.isArray(body.activeWindows)
+          ? body.activeWindows
+              .filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+              .map((w) => w.trim().slice(0, 90))
+              .slice(0, 12)
+          : [],
+        lastHeartbeatAt: nowIso,
+        updatedAt: nowIso
+      };
+      await kv.put(bridgeStateKey(usageKey), JSON.stringify(nextState), { expirationTtl: 1800 });
+      return jsonResponse({ ok: true, pcOnline: nextState.pcOnline, updatedAt: nowIso });
+    }
+
+    if (pathname === '/v1/bridge/poll' && request.method === 'GET') {
+      const rawQueue = await kv.get(bridgeQueueKey(usageKey));
+      if (!rawQueue) {
+        return jsonResponse({ ok: true, commands: [] });
+      }
+      let queue: Array<{
+        id: string;
+        kind: BridgeCommandRecord['kind'];
+        prompt: string;
+        path?: string;
+        sourceDeviceId: string;
+        createdAt: string;
+      }> = [];
+      try {
+        const parsed = JSON.parse(rawQueue);
+        if (Array.isArray(parsed)) queue = parsed;
+      } catch {}
+      await kv.delete(bridgeQueueKey(usageKey));
+      return jsonResponse({ ok: true, commands: queue });
+    }
+
+    if (pathname === '/v1/bridge/command' && request.method === 'POST') {
+      const body = await safeParseJsonBody(request);
+      const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 2000) : '';
+      const rawKind = typeof body.kind === 'string' ? body.kind.trim() : 'chat_task';
+      const kind: BridgeCommandRecord['kind'] =
+        rawKind === 'screen_capture' || rawKind === 'list_files' || rawKind === 'open_app'
+          ? rawKind
+          : 'chat_task';
+
+      if (!prompt && kind !== 'screen_capture' && kind !== 'list_files') {
+        return jsonResponse({ error: 'Indica qué quieres consultar o hacer en tu PC.' }, 400);
+      }
+
+      let state: BridgePcStateRecord | null = null;
+      try {
+        const rawState = await kv.get(bridgeStateKey(usageKey));
+        if (rawState) state = JSON.parse(rawState) as BridgePcStateRecord;
+      } catch {}
+
+      if (!isBridgePcOnline(state)) {
+        return jsonResponse(
+          {
+            ok: false,
+            pcOnline: false,
+            error: 'Tu PC aparece desconectado ahora mismo. Abre Alpha en Windows para usar el control remoto.'
+          },
+          409
+        );
+      }
+      if (state && state.remoteEnabled === false) {
+        return jsonResponse(
+          {
+            ok: false,
+            pcOnline: true,
+            remoteEnabled: false,
+            error: 'El acceso remoto desde el móvil está apagado en los Ajustes de Alpha en tu PC.'
+          },
+          403
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const cmdId = `rpc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const effectivePrompt =
+        prompt ||
+        (kind === 'screen_capture'
+          ? 'Captura mi pantalla actual del PC y dime qué hay abierto.'
+          : 'Lista los archivos y carpetas principales del workspace de mi PC.');
+
+      const cmdRecord: BridgeCommandRecord = {
+        id: cmdId,
+        sourceDeviceId: deviceCheck.deviceId || 'mobile',
+        kind,
+        prompt: effectivePrompt,
+        ...(typeof body.path === 'string' && body.path.trim() ? { path: body.path.trim().slice(0, 240) } : {}),
+        status: 'queued',
+        progressText: 'Enviando orden a tu PC...',
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+
+      await kv.put(bridgeCmdKey(usageKey, cmdId), JSON.stringify(cmdRecord), { expirationTtl: 900 });
+
+      let curQueue: unknown[] = [];
+      try {
+        const rawQ = await kv.get(bridgeQueueKey(usageKey));
+        if (rawQ) {
+          const parsedQ = JSON.parse(rawQ);
+          if (Array.isArray(parsedQ)) curQueue = parsedQ;
+        }
+      } catch {}
+
+      const nextQueue = [
+        ...curQueue.slice(-9),
+        {
+          id: cmdId,
+          kind,
+          prompt: effectivePrompt,
+          ...(cmdRecord.path ? { path: cmdRecord.path } : {}),
+          sourceDeviceId: cmdRecord.sourceDeviceId,
+          createdAt: nowIso
+        }
+      ];
+      await kv.put(bridgeQueueKey(usageKey), JSON.stringify(nextQueue), { expirationTtl: 600 });
+
+      return jsonResponse({ ok: true, command: cmdRecord }, 202);
+    }
+
+    if (pathname.startsWith('/v1/bridge/command/')) {
+      const cmdId = pathname.slice('/v1/bridge/command/'.length).trim();
+      if (!BRIDGE_SAFE_ID_RE.test(cmdId)) {
+        return jsonResponse({ error: 'ID de comando remoto inválido.' }, 400);
+      }
+
+      const rawCmd = await kv.get(bridgeCmdKey(usageKey, cmdId));
+      if (!rawCmd) {
+        return jsonResponse({ error: 'Comando remoto no encontrado o expirado.' }, 404);
+      }
+
+      let cmdRecord: BridgeCommandRecord;
+      try {
+        cmdRecord = JSON.parse(rawCmd) as BridgeCommandRecord;
+      } catch {
+        return jsonResponse({ error: 'Registro de comando remoto corrupto.' }, 500);
+      }
+
+      if (request.method === 'GET') {
+        return jsonResponse({ ok: true, command: cmdRecord });
+      }
+
+      if (request.method === 'POST') {
+        const body = await safeParseJsonBody(request);
+        const nowIso = new Date().toISOString();
+        const allowedStatuses = new Set([
+          'queued',
+          'running',
+          'needs_approval',
+          'completed',
+          'failed',
+          'denied'
+        ]);
+        const nextStatus =
+          typeof body.status === 'string' && allowedStatuses.has(body.status)
+            ? (body.status as BridgeCommandRecord['status'])
+            : cmdRecord.status;
+
+        let nextApproval: BridgeApprovalPrompt | null | undefined = cmdRecord.pendingApproval;
+        if (body.pendingApproval === null) {
+          nextApproval = null;
+        } else if (body.pendingApproval && typeof body.pendingApproval === 'object') {
+          const apr = body.pendingApproval as Record<string, unknown>;
+          const approvalId = typeof apr.approvalId === 'string' ? apr.approvalId.trim().slice(0, 64) : '';
+          if (BRIDGE_SAFE_ID_RE.test(approvalId)) {
+            nextApproval = {
+              approvalId,
+              toolName: typeof apr.toolName === 'string' ? apr.toolName.slice(0, 64) : 'action',
+              summary: typeof apr.summary === 'string' ? apr.summary.slice(0, 320) : 'Confirmar acción en tu PC',
+              ...(typeof apr.riskReason === 'string' ? { riskReason: apr.riskReason.slice(0, 260) } : {}),
+              allowSession: apr.allowSession !== false
+            };
+          }
+        }
+
+        const updated: BridgeCommandRecord = {
+          ...cmdRecord,
+          status: nextStatus,
+          ...(typeof body.progressText === 'string'
+            ? { progressText: body.progressText.trim().slice(0, 240) }
+            : {}),
+          ...(nextApproval !== undefined ? { pendingApproval: nextApproval } : {}),
+          ...(typeof body.responseText === 'string'
+            ? { responseText: body.responseText.slice(0, 12000) }
+            : {}),
+          ...(Array.isArray(body.attachments)
+            ? { attachments: sanitizeBridgeAttachments(body.attachments) }
+            : {}),
+          ...(Array.isArray(body.createdFiles)
+            ? { createdFiles: sanitizeBridgeCreatedFiles(body.createdFiles) }
+            : {}),
+          ...(typeof body.error === 'string' ? { error: body.error.slice(0, 600) } : {}),
+          updatedAt: nowIso
+        };
+        await kv.put(bridgeCmdKey(usageKey, cmdId), JSON.stringify(updated), { expirationTtl: 900 });
+        return jsonResponse({ ok: true, command: updated });
+      }
+    }
+
+    if (pathname === '/v1/bridge/approval' && request.method === 'POST') {
+      const body = await safeParseJsonBody(request);
+      const commandId = typeof body.commandId === 'string' ? body.commandId.trim() : '';
+      const approvalId = typeof body.approvalId === 'string' ? body.approvalId.trim() : '';
+      const decisionRaw = typeof body.decision === 'string' ? body.decision.trim() : '';
+      const decision: 'allow_once' | 'allow_session' | 'deny' =
+        decisionRaw === 'allow_once' || decisionRaw === 'allow_session' ? decisionRaw : 'deny';
+
+      if (!BRIDGE_SAFE_ID_RE.test(commandId) || !BRIDGE_SAFE_ID_RE.test(approvalId)) {
+        return jsonResponse({ error: 'Identificadores de aprobación inválidos.' }, 400);
+      }
+
+      const nowIso = new Date().toISOString();
+      await kv.put(
+        bridgeApprovalKey(usageKey, approvalId),
+        JSON.stringify({
+          approvalId,
+          commandId,
+          decision,
+          sourceDeviceId: deviceCheck.deviceId || 'mobile',
+          decidedAt: nowIso
+        }),
+        { expirationTtl: 300 }
+      );
+
+      const rawCmd = await kv.get(bridgeCmdKey(usageKey, commandId));
+      if (rawCmd) {
+        try {
+          const cur = JSON.parse(rawCmd) as BridgeCommandRecord;
+          const next: BridgeCommandRecord = {
+            ...cur,
+            status: 'running',
+            pendingApproval: null,
+            approvalDecision: decision,
+            progressText:
+              decision === 'deny' ? 'Acción rechazada desde tu móvil...' : 'Autorizado desde tu móvil, ejecutando...',
+            updatedAt: nowIso
+          };
+          await kv.put(bridgeCmdKey(usageKey, commandId), JSON.stringify(next), { expirationTtl: 900 });
+        } catch {}
+      }
+
+      return jsonResponse({ ok: true, decision, approvalId });
+    }
+
+    if (pathname.startsWith('/v1/bridge/approval/') && request.method === 'GET') {
+      const approvalId = pathname.slice('/v1/bridge/approval/'.length).trim();
+      if (!BRIDGE_SAFE_ID_RE.test(approvalId)) {
+        return jsonResponse({ error: 'ID de aprobación inválido.' }, 400);
+      }
+      const rawApr = await kv.get(bridgeApprovalKey(usageKey, approvalId));
+      if (!rawApr) {
+        return jsonResponse({ ok: true, resolved: false, decision: null });
+      }
+      try {
+        const parsed = JSON.parse(rawApr) as { decision?: string };
+        return jsonResponse({ ok: true, resolved: true, decision: parsed.decision || 'deny' });
+      } catch {
+        return jsonResponse({ ok: true, resolved: true, decision: 'deny' });
+      }
+    }
+
+    return jsonResponse({ error: 'Ruta /v1/bridge no válida.' }, 404);
   }
 
   // 6. Proxy hacia Gemini API (/v1/gemini/<model>:<action>)

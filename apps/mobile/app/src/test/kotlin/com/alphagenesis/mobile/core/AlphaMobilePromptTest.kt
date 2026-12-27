@@ -33,8 +33,28 @@ class AlphaMobilePromptTest {
     assertTrue(prompt.contains("Marta"))
     assertTrue(prompt.contains("Sí, Marta"))
     assertTrue(prompt.contains("1 a 3 líneas"))
-    assertTrue(prompt.contains("Nunca afirmes que puedes editar archivos del PC"))
+    assertTrue(prompt.contains("DESCONECTADO"))
+    assertTrue(prompt.contains("NO finjas estar viendo o ejecutando cosas en el PC"))
+    assertFalse(prompt.contains("[ACTION_PC|"))
     assertFalse(prompt.contains("CALIBRACIÓN CONVERSACIONAL DE SESIÓN"))
+
+    val pcConnectedPrompt =
+      AlphaMobilePrompt.buildSystemInstruction(
+        username = "Marta López",
+        planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse"),
+        responseStyle = ResponseStyle.ADAPTIVE,
+        pcBridgeStatus =
+          PcBridgeStatus(
+            pcOnline = true,
+            remoteEnabled = true,
+            pcHostname = "PC-MARTA",
+            workspacePath = "C:\\Alpha",
+            recentFiles = listOf(PcRemoteFile(name = "notas.md", relPath = "notas.md")),
+          ),
+      )
+    assertTrue(pcConnectedPrompt.contains("PC-MARTA"))
+    assertTrue(pcConnectedPrompt.contains("[ACTION_PC|"))
+    assertTrue(pcConnectedPrompt.contains("notas.md"))
 
     val adaptedPrompt =
       AlphaMobilePrompt.buildSystemInstruction(

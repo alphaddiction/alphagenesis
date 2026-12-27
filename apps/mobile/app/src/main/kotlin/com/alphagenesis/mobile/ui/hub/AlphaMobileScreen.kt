@@ -88,6 +88,14 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import android.util.Base64
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ScreenshotMonitor
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,6 +105,8 @@ import androidx.compose.ui.unit.sp
 import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.MessageRole
 import com.alphagenesis.mobile.core.MobileActionItem
+import com.alphagenesis.mobile.core.PcBridgeStatus
+import com.alphagenesis.mobile.core.PcRemoteApproval
 import com.alphagenesis.mobile.core.PendingAttachment
 import com.alphagenesis.mobile.core.PendingCallConfirmation
 import com.alphagenesis.mobile.core.SpanishPhoneNumberParser
@@ -219,6 +229,11 @@ fun AlphaMobileScreen(
   onClearChat: () -> Unit,
   onUnlinkDeviceOnly: () -> Unit,
   onEmergencyRevokeToken: () -> Unit,
+  onOpenPcSheet: () -> Unit = {},
+  onDismissPcSheet: () -> Unit = {},
+  onRefreshPcStatus: () -> Unit = {},
+  onSendPcCommand: (String, String) -> Unit = { _, _ -> },
+  onRespondPcApproval: (String) -> Unit = {},
 ) {
   val listState = rememberLazyListState()
   @Suppress("DEPRECATION")
@@ -255,6 +270,7 @@ fun AlphaMobileScreen(
         onToggleVoiceChatMode = onToggleVoiceChatMode,
         onToggleAutoSpeak = onToggleAutoSpeak,
         onOpenControls = onOpenControls,
+        onOpenPcSheet = onOpenPcSheet,
       )
 
       HorizontalDivider(color = ObsidianBorderSoft, thickness = 1.dp)
@@ -360,6 +376,14 @@ fun AlphaMobileScreen(
           onSaveContact = { onSaveUnsavedContact(uiState.pendingCallConfirmation) },
           onConfirm = { onConfirmPlaceCall(uiState.pendingCallConfirmation) },
           onCancel = onDismissCallConfirmation,
+        )
+      }
+
+      if (uiState.pendingPcApproval != null) {
+        PendingPcApprovalCard(
+          approval = uiState.pendingPcApproval,
+          horizontalPad = horizontalPad,
+          onDecision = onRespondPcApproval,
         )
       }
 
@@ -469,6 +493,20 @@ fun AlphaMobileScreen(
         onEmergencyRevokeToken = onEmergencyRevokeToken,
       )
     }
+
+    if (uiState.showPcSheet) {
+      PcRemoteSheet(
+        pcStatus = uiState.pcBridgeStatus,
+        pcBusy = uiState.pcBridgeBusy,
+        statusBusy = uiState.pcBridgeStatusBusy,
+        statusNote = uiState.pcRemoteStatusNote,
+        pendingApproval = uiState.pendingPcApproval,
+        onDismiss = onDismissPcSheet,
+        onRefresh = onRefreshPcStatus,
+        onSendCommand = onSendPcCommand,
+        onRespondApproval = onRespondPcApproval,
+      )
+    }
   }
 }
 
@@ -480,6 +518,7 @@ private fun MobileTopBar(
   onToggleVoiceChatMode: () -> Unit,
   onToggleAutoSpeak: () -> Unit,
   onOpenControls: () -> Unit,
+  onOpenPcSheet: () -> Unit,
 ) {
   val plan = uiState.session.planSnapshot
   val shortPlanName =
@@ -527,7 +566,7 @@ private fun MobileTopBar(
             .background(ObsidianCard)
             .border(1.dp, ObsidianBorder, RoundedCornerShape(999.dp))
             .clickable(onClick = onOpenControls)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = if (isCompactWidth) 7.dp else 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
@@ -539,6 +578,45 @@ private fun MobileTopBar(
           fontWeight = FontWeight.SemiBold,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
+        )
+      }
+
+      // Píldora PC Remoto (mismo token)
+      val pcActive = uiState.pcBridgeStatus.pcOnline && uiState.pcBridgeStatus.remoteEnabled
+      val pcDotColor =
+        when {
+          uiState.pcBridgeBusy || uiState.pcBridgeStatusBusy -> AlphaGold
+          pcActive -> AlphaEmerald
+          else -> TextMuted.copy(alpha = 0.6f)
+        }
+      Row(
+        modifier =
+          Modifier.clip(RoundedCornerShape(999.dp))
+            .background(if (pcActive) AlphaCyan.copy(alpha = 0.14f) else ObsidianCard)
+            .border(
+              1.dp,
+              if (pcActive) AlphaCyan.copy(alpha = 0.55f) else ObsidianBorder,
+              RoundedCornerShape(999.dp),
+            )
+            .clickable(onClick = onOpenPcSheet)
+            .padding(horizontal = if (isCompactWidth) 6.dp else 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(pcDotColor))
+        Icon(
+          imageVector = Icons.Rounded.DesktopWindows,
+          contentDescription = "PC Remoto",
+          tint = if (pcActive) AlphaCyan else TextMuted,
+          modifier = Modifier.size(12.dp),
+        )
+        Text(
+          text = "PC",
+          color = if (pcActive) TextPrimary else TextMuted,
+          fontFamily = FontFamily.Monospace,
+          fontSize = 10.5.sp,
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
         )
       }
 
@@ -1187,6 +1265,65 @@ private fun MessageBubbleRow(
         }
       }
 
+      val decodedScreenshotBitmap =
+        remember(message.attachedImageBase64) {
+          val b64 = message.attachedImageBase64?.trim().orEmpty()
+          if (b64.isEmpty()) {
+            null
+          } else {
+            runCatching {
+              val raw = Base64.decode(b64, Base64.DEFAULT)
+              BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
+            }.getOrNull()
+          }
+        }
+      if (decodedScreenshotBitmap != null) {
+        Image(
+          bitmap = decodedScreenshotBitmap,
+          contentDescription = "Captura de pantalla del PC",
+          contentScale = ContentScale.Crop,
+          modifier =
+            Modifier.fillMaxWidth()
+              .height(190.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp)),
+        )
+      }
+
+      if (message.pcCreatedFiles.isNotEmpty()) {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          message.pcCreatedFiles.forEach { file ->
+            Row(
+              modifier =
+                Modifier.clip(RoundedCornerShape(8.dp))
+                  .background(AlphaCyan.copy(alpha = 0.14f))
+                  .border(1.dp, AlphaCyan.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                  .padding(horizontal = 8.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Description,
+                contentDescription = null,
+                tint = AlphaCyan,
+                modifier = Modifier.size(13.dp),
+              )
+              Text(
+                text = file.fileName,
+                color = TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      }
+
       SelectionContainer {
         Text(
           text = if (message.text.isBlank() && isStreamingMsg) "Escribiendo..." else message.text,
@@ -1276,6 +1413,17 @@ private fun ActionQuickButton(
         Triple("Recordatorio: ${action.title}", Icons.Rounded.CalendarMonth, AlphaGold)
       is MobileActionItem.MemorySaveAction ->
         Triple("Guardado en memoria", Icons.Rounded.Psychology, AlphaPurpleSoft)
+      is MobileActionItem.PcBridgeAction ->
+        Triple(
+          when (action.kind) {
+            "screen_capture" -> "Ver pantalla del PC"
+            "list_files" -> "Ver archivos del PC"
+            "open_app" -> "Abrir en el PC"
+            else -> "Ejecutar en tu PC"
+          },
+          Icons.Rounded.DesktopWindows,
+          AlphaCyan,
+        )
     }
 
   Row(
@@ -1485,6 +1633,530 @@ private fun MobileBottomComposer(
           tint = if (canSend) TextPrimary else TextMuted.copy(alpha = 0.5f),
           modifier = Modifier.size(18.dp),
         )
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PendingPcApprovalCard(
+  approval: PcRemoteApproval,
+  horizontalPad: Dp,
+  onDecision: (String) -> Unit,
+) {
+  Column(
+    modifier =
+      Modifier.fillMaxWidth()
+        .widthIn(max = 720.dp)
+        .padding(horizontal = horizontalPad, vertical = 6.dp)
+        .clip(RoundedCornerShape(16.dp))
+        .background(ObsidianElevated)
+        .border(1.dp, AlphaGold.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+        .padding(14.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Shield,
+        contentDescription = null,
+        tint = AlphaGold,
+        modifier = Modifier.size(18.dp),
+      )
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = "Confirmación requerida en tu PC",
+          color = TextPrimary,
+          fontSize = 13.5.sp,
+          fontWeight = FontWeight.Bold,
+        )
+        Text(
+          text = approval.toolName,
+          color = AlphaCyan,
+          fontFamily = FontFamily.Monospace,
+          fontSize = 11.sp,
+        )
+      }
+    }
+
+    Text(
+      text = approval.summary,
+      color = TextSecondary,
+      fontSize = 12.5.sp,
+    )
+
+    if (!approval.riskReason.isNullOrBlank()) {
+      Text(
+        text = approval.riskReason,
+        color = AlphaGold,
+        fontSize = 11.5.sp,
+      )
+    }
+
+    FlowRow(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Button(
+        onClick = { onDecision("allow_once") },
+        shape = RoundedCornerShape(10.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = AlphaEmerald),
+      ) {
+        Text("Permitir 1 vez", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+      }
+      if (approval.allowSession) {
+        OutlinedButton(
+          onClick = { onDecision("allow_session") },
+          shape = RoundedCornerShape(10.dp),
+          border = androidx.compose.foundation.BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.65f)),
+        ) {
+          Text("Permitir sesión", color = AlphaCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+      }
+      OutlinedButton(
+        onClick = { onDecision("deny") },
+        shape = RoundedCornerShape(10.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, AlphaCoral.copy(alpha = 0.7f)),
+      ) {
+        Text("Denegar", color = AlphaCoral, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PcRemoteSheet(
+  pcStatus: PcBridgeStatus,
+  pcBusy: Boolean,
+  statusBusy: Boolean,
+  statusNote: String?,
+  pendingApproval: PcRemoteApproval?,
+  onDismiss: () -> Unit,
+  onRefresh: () -> Unit,
+  onSendCommand: (String, String) -> Unit,
+  onRespondApproval: (String) -> Unit,
+) {
+  var customPrompt by remember { mutableStateOf("") }
+  val canExecute = pcStatus.pcOnline && pcStatus.remoteEnabled && !pcBusy
+
+  Box(
+    modifier =
+      Modifier.fillMaxSize()
+        .background(ObsidianVoid.copy(alpha = 0.96f))
+        .statusBarsPadding()
+        .navigationBarsPadding(),
+  ) {
+    Column(
+      modifier =
+        Modifier.fillMaxSize()
+          .widthIn(max = 720.dp)
+          .align(Alignment.TopCenter)
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Box(
+            modifier =
+              Modifier.size(36.dp)
+                .clip(CircleShape)
+                .background(if (canExecute) AlphaCyan.copy(alpha = 0.18f) else ObsidianCard)
+                .border(1.dp, if (canExecute) AlphaCyan else ObsidianBorder, CircleShape),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.DesktopWindows,
+              contentDescription = null,
+              tint = if (canExecute) AlphaCyan else TextMuted,
+              modifier = Modifier.size(19.dp),
+            )
+          }
+          Column {
+            Text(
+              text = "PC Remoto · Puente en Vivo",
+              color = TextPrimary,
+              fontSize = 15.5.sp,
+              fontWeight = FontWeight.Bold,
+            )
+            val statusSubtitle =
+              when {
+                !pcStatus.pcOnline -> "PC desconectado · abre Alpha en Windows"
+                !pcStatus.remoteEnabled -> "Puente remoto apagado en Ajustes de Alpha PC"
+                else ->
+                  "${pcStatus.pcHostname.ifBlank { "Windows PC" }} · Conectado"
+              }
+            Text(
+              text = statusSubtitle,
+              color = if (pcStatus.pcOnline && pcStatus.remoteEnabled) AlphaEmerald else TextMuted,
+              fontSize = 12.sp,
+            )
+          }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          IconButton(
+            onClick = onRefresh,
+            enabled = !statusBusy,
+            modifier =
+              Modifier.size(36.dp)
+                .clip(CircleShape)
+                .background(ObsidianCard)
+                .border(1.dp, ObsidianBorder, CircleShape),
+          ) {
+            if (statusBusy) {
+              CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AlphaCyan)
+            } else {
+              Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = "Actualizar estado del PC",
+                tint = AlphaCyan,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          }
+          IconButton(
+            onClick = onDismiss,
+            modifier =
+              Modifier.size(36.dp)
+                .clip(CircleShape)
+                .background(ObsidianCard)
+                .border(1.dp, ObsidianBorder, CircleShape),
+          ) {
+            Icon(Icons.Rounded.Close, contentDescription = "Cerrar panel PC", tint = TextPrimary, modifier = Modifier.size(18.dp))
+          }
+        }
+      }
+
+      Column(
+        modifier =
+          Modifier.weight(1f)
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        if (!statusNote.isNullOrBlank()) {
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(AlphaCyan.copy(alpha = 0.12f))
+                .border(1.dp, AlphaCyan.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = AlphaCyan, modifier = Modifier.size(16.dp))
+            Text(text = statusNote, color = TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+          }
+        }
+
+        if (pendingApproval != null) {
+          PendingPcApprovalCard(
+            approval = pendingApproval,
+            horizontalPad = 0.dp,
+            onDecision = onRespondApproval,
+          )
+        }
+
+        // Acciones rápidas directas al PC
+        Column(
+          modifier =
+            Modifier.fillMaxWidth()
+              .clip(RoundedCornerShape(14.dp))
+              .background(ObsidianCard)
+              .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+              .padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Text(
+            text = "Acciones rápidas en tu PC",
+            color = TextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+          )
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            val dispatchQuick: (String, String) -> Unit = { p, k ->
+              onDismiss()
+              onSendCommand(p, k)
+            }
+            OutlinedButton(
+              enabled = canExecute,
+              onClick = {
+                dispatchQuick(
+                  "Captura mi pantalla actual del PC y dime qué hay abierto.",
+                  "screen_capture",
+                )
+              },
+              shape = RoundedCornerShape(10.dp),
+              border = androidx.compose.foundation.BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.55f)),
+            ) {
+              Icon(Icons.Rounded.ScreenshotMonitor, contentDescription = null, tint = AlphaCyan, modifier = Modifier.size(15.dp))
+              Spacer(modifier = Modifier.size(6.dp))
+              Text("Ver pantalla PC", color = TextPrimary, fontSize = 12.sp)
+            }
+
+            OutlinedButton(
+              enabled = canExecute,
+              onClick = {
+                dispatchQuick(
+                  "Lista los archivos y carpetas principales del workspace de mi PC.",
+                  "list_files",
+                )
+              },
+              shape = RoundedCornerShape(10.dp),
+              border = androidx.compose.foundation.BorderStroke(1.dp, AlphaBlue.copy(alpha = 0.55f)),
+            ) {
+              Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = AlphaBlue, modifier = Modifier.size(15.dp))
+              Spacer(modifier = Modifier.size(6.dp))
+              Text("Listar archivos", color = TextPrimary, fontSize = 12.sp)
+            }
+
+            OutlinedButton(
+              enabled = canExecute,
+              onClick = {
+                dispatchQuick(
+                  "Resume qué ventanas y programas están abiertos ahora mismo en mi PC.",
+                  "chat_task",
+                )
+              },
+              shape = RoundedCornerShape(10.dp),
+              border = androidx.compose.foundation.BorderStroke(1.dp, AlphaPurpleSoft.copy(alpha = 0.55f)),
+            ) {
+              Icon(Icons.Rounded.Terminal, contentDescription = null, tint = AlphaPurpleSoft, modifier = Modifier.size(15.dp))
+              Spacer(modifier = Modifier.size(6.dp))
+              Text("Ventanas activas", color = TextPrimary, fontSize = 12.sp)
+            }
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedTextField(
+              value = customPrompt,
+              onValueChange = { customPrompt = it },
+              enabled = canExecute,
+              placeholder = {
+                Text(
+                  text = "Pide algo directo al PC (ej: resume el informe, crea nota...)",
+                  color = TextMuted,
+                  fontSize = 12.sp,
+                )
+              },
+              singleLine = false,
+              maxLines = 3,
+              modifier = Modifier.weight(1f),
+              colors =
+                OutlinedTextFieldDefaults.colors(
+                  focusedBorderColor = AlphaCyan,
+                  unfocusedBorderColor = ObsidianBorder,
+                  focusedTextColor = TextPrimary,
+                  unfocusedTextColor = TextPrimary,
+                ),
+            )
+            Button(
+              enabled = canExecute && customPrompt.isNotBlank(),
+              onClick = {
+                val cmd = customPrompt.trim()
+                customPrompt = ""
+                onDismiss()
+                onSendCommand(cmd, "chat_task")
+              },
+              shape = RoundedCornerShape(10.dp),
+              colors = ButtonDefaults.buttonColors(containerColor = AlphaIndigo),
+            ) {
+              Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Enviar al PC", tint = TextPrimary, modifier = Modifier.size(17.dp))
+            }
+          }
+        }
+
+        // Contexto vivo del workspace
+        Column(
+          modifier =
+            Modifier.fillMaxWidth()
+              .clip(RoundedCornerShape(14.dp))
+              .background(ObsidianCard)
+              .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+              .padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = "Workspace en Windows (${pcStatus.workspaceFilesCount} elementos)",
+            color = TextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+          )
+          if (pcStatus.workspacePath.isNotBlank()) {
+            Text(
+              text = pcStatus.workspacePath,
+              color = AlphaCyan,
+              fontFamily = FontFamily.Monospace,
+              fontSize = 11.sp,
+            )
+          }
+          if (pcStatus.recentFiles.isEmpty()) {
+            Text(
+              text = "Sin archivos indexados aún. Pulsa Actualizar cuando Alpha PC esté abierto.",
+              color = TextMuted,
+              fontSize = 12.sp,
+            )
+          } else {
+            pcStatus.recentFiles.take(12).forEach { file ->
+              Row(
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ObsidianElevated)
+                    .clickable(enabled = canExecute) {
+                      onDismiss()
+                      onSendCommand("Abre o resume el contenido de ${file.relPath} de mi workspace del PC.", "chat_task")
+                    }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(7.dp),
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Icon(
+                    imageVector = if (file.isDir) Icons.Rounded.FolderOpen else Icons.Rounded.Description,
+                    contentDescription = null,
+                    tint = if (file.isDir) AlphaGold else AlphaBlue,
+                    modifier = Modifier.size(15.dp),
+                  )
+                  Text(
+                    text = file.relPath,
+                    color = TextPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                if (!file.isDir && file.sizeBytes != null) {
+                  Text(
+                    text = if (file.sizeBytes >= 1024L) "${file.sizeBytes / 1024L} KB" else "${file.sizeBytes} B",
+                    color = TextMuted,
+                    fontSize = 10.5.sp,
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        // Ventanas activas
+        if (pcStatus.activeWindows.isNotEmpty()) {
+          Column(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(ObsidianCard)
+                .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = "Ventanas abiertas en PC",
+              color = TextPrimary,
+              fontSize = 13.sp,
+              fontWeight = FontWeight.Bold,
+            )
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              pcStatus.activeWindows.take(10).forEach { winTitle ->
+                Box(
+                  modifier =
+                    Modifier.clip(RoundedCornerShape(8.dp))
+                      .background(ObsidianElevated)
+                      .border(1.dp, ObsidianBorderSoft, RoundedCornerShape(8.dp))
+                      .padding(horizontal = 8.dp, vertical = 5.dp),
+                ) {
+                  Text(
+                    text = winTitle,
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        // Chats recientes del PC
+        if (pcStatus.recentChats.isNotEmpty()) {
+          Column(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(ObsidianCard)
+                .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = "Chats recientes en PC",
+              color = TextPrimary,
+              fontSize = 13.sp,
+              fontWeight = FontWeight.Bold,
+            )
+            pcStatus.recentChats.take(6).forEach { chat ->
+              Column(
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ObsidianElevated)
+                    .clickable(enabled = canExecute) {
+                      onDismiss()
+                      onSendCommand("Resume mi conversación del PC titulada '${chat.title}'.", "chat_task")
+                    }
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+              ) {
+                Text(
+                  text = chat.title.ifBlank { "Chat sin título" },
+                  color = AlphaPurpleSoft,
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.SemiBold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                if (chat.summary.isNotBlank()) {
+                  Text(
+                    text = chat.summary,
+                    color = TextSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
+          }
+        }
       }
     }
   }

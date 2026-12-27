@@ -4,6 +4,13 @@ import android.util.Base64
 import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.CloudPlanSnapshot
 import com.alphagenesis.mobile.core.MessageRole
+import com.alphagenesis.mobile.core.PcBridgeStatus
+import com.alphagenesis.mobile.core.PcCommandSnapshot
+import com.alphagenesis.mobile.core.PcRemoteApproval
+import com.alphagenesis.mobile.core.PcRemoteAttachment
+import com.alphagenesis.mobile.core.PcRemoteChat
+import com.alphagenesis.mobile.core.PcRemoteCreatedFile
+import com.alphagenesis.mobile.core.PcRemoteFile
 import com.alphagenesis.mobile.core.PendingAttachment
 import com.alphagenesis.mobile.core.SharedMemoryItem
 import java.io.IOException
@@ -25,6 +32,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -137,6 +145,39 @@ interface GatewayService {
     deviceId: String,
     memoryId: String?,
   ): Result<List<SharedMemoryItem>> = Result.success(emptyList())
+
+  suspend fun fetchPcBridgeStatus(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+  ): Result<PcBridgeStatus> = Result.success(PcBridgeStatus())
+
+  suspend fun sendPcBridgeCommand(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    prompt: String,
+    kind: String = "chat_task",
+    path: String? = null,
+  ): Result<PcCommandSnapshot> =
+    Result.failure(UnsupportedOperationException("Puente remoto no disponible"))
+
+  suspend fun pollPcBridgeCommand(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    commandId: String,
+  ): Result<PcCommandSnapshot> =
+    Result.failure(UnsupportedOperationException("Puente remoto no disponible"))
+
+  suspend fun submitPcBridgeApproval(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    commandId: String,
+    approvalId: String,
+    decision: String,
+  ): Result<Unit> = Result.success(Unit)
 }
 
 class AlphaGatewayClient(
@@ -681,6 +722,231 @@ class AlphaGatewayClient(
         executeJsonAllowingMissingRoute(request) { obj -> parseSharedMemoryList(obj) }
       }
     }
+
+  override suspend fun fetchPcBridgeStatus(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+  ): Result<PcBridgeStatus> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        require(token.isNotBlank()) { "Sesión incompleta." }
+        val request =
+          Request.Builder()
+            .url("$baseUrl/v1/bridge/status")
+            .get()
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+        executeBridgeStatusRequest(request)
+      }
+    }
+
+  override suspend fun sendPcBridgeCommand(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    prompt: String,
+    kind: String,
+    path: String?,
+  ): Result<PcCommandSnapshot> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        require(token.isNotBlank()) { "Sesión incompleta." }
+        val payload =
+          buildJsonObject {
+            put("prompt", JsonPrimitive(prompt.take(2000)))
+            put("kind", JsonPrimitive(kind))
+            if (!path.isNullOrBlank()) put("path", JsonPrimitive(path))
+          }
+        val request =
+          Request.Builder()
+            .url("$baseUrl/v1/bridge/command")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+        executeJson(request) { obj, _ -> parsePcCommandSnapshot(obj["command"]?.jsonObject ?: obj) }
+      }
+    }
+
+  override suspend fun pollPcBridgeCommand(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    commandId: String,
+  ): Result<PcCommandSnapshot> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        require(token.isNotBlank()) { "Sesión incompleta." }
+        val request =
+          Request.Builder()
+            .url("$baseUrl/v1/bridge/command/${URLEncoder.encode(commandId, "UTF-8")}")
+            .get()
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+        executeJson(request) { obj, _ -> parsePcCommandSnapshot(obj["command"]?.jsonObject ?: obj) }
+      }
+    }
+
+  override suspend fun submitPcBridgeApproval(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    commandId: String,
+    approvalId: String,
+    decision: String,
+  ): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        require(token.isNotBlank()) { "Sesión incompleta." }
+        val payload =
+          buildJsonObject {
+            put("commandId", JsonPrimitive(commandId))
+            put("approvalId", JsonPrimitive(approvalId))
+            put("decision", JsonPrimitive(decision))
+          }
+        val request =
+          Request.Builder()
+            .url("$baseUrl/v1/bridge/approval")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+        executeJson(request) { _, _ -> Unit }
+      }
+    }
+
+  private fun executeBridgeStatusRequest(request: Request): PcBridgeStatus {
+    val response =
+      try {
+        httpClient.newCall(request).execute()
+      } catch (io: IOException) {
+        throw GatewayException(0, "NETWORK_ERROR", "Sin conexión con el servidor (${io.message ?: "red"}).")
+      }
+    response.use { res ->
+      if (res.code == 404 || res.code == 503) {
+        return PcBridgeStatus()
+      }
+      val rawBody = res.body?.string().orEmpty()
+      val parsed =
+        try {
+          if (rawBody.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(rawBody).jsonObject
+        } catch (_: Exception) {
+          JsonObject(emptyMap())
+        }
+      if (!res.isSuccessful) {
+        val code = parsed["code"]?.jsonPrimitive?.contentOrNull
+        val errorMsg = parsed["error"]?.jsonPrimitive?.contentOrNull ?: "Error del servidor (HTTP ${res.code})."
+        throw GatewayException(res.code, code, errorMsg, locksSession = res.code == 401 || res.code == 403)
+      }
+      return parsePcBridgeStatus(parsed)
+    }
+  }
+
+  private fun parsePcBridgeStatus(obj: JsonObject): PcBridgeStatus {
+    val recentFiles =
+      (obj["recentFiles"] as? JsonArray)?.mapNotNull { el ->
+        val o = el as? JsonObject ?: return@mapNotNull null
+        val name = o["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+        PcRemoteFile(
+          name = name,
+          relPath = o["relPath"]?.jsonPrimitive?.contentOrNull ?: name,
+          isDir = o["isDir"]?.jsonPrimitive?.booleanOrNull == true,
+          sizeBytes = o["sizeBytes"]?.jsonPrimitive?.longOrNull,
+        )
+      } ?: emptyList()
+
+    val recentChats =
+      (obj["recentChats"] as? JsonArray)?.mapNotNull { el ->
+        val o = el as? JsonObject ?: return@mapNotNull null
+        val title = o["title"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+        PcRemoteChat(
+          title = title,
+          updatedAt = o["updatedAt"]?.jsonPrimitive?.contentOrNull ?: "",
+          summary = o["summary"]?.jsonPrimitive?.contentOrNull ?: "",
+        )
+      } ?: emptyList()
+
+    val windows =
+      (obj["activeWindows"] as? JsonArray)
+        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+        ?.filter { it.isNotBlank() }
+        ?: emptyList()
+
+    return PcBridgeStatus(
+      pcOnline = obj["pcOnline"]?.jsonPrimitive?.booleanOrNull == true,
+      remoteEnabled = obj["remoteEnabled"]?.jsonPrimitive?.booleanOrNull == true,
+      pcHostname = obj["pcHostname"]?.jsonPrimitive?.contentOrNull ?: "",
+      pcDeviceId = obj["pcDeviceId"]?.jsonPrimitive?.contentOrNull ?: "",
+      workspacePath = obj["workspacePath"]?.jsonPrimitive?.contentOrNull ?: "",
+      workspaceFilesCount = obj["workspaceFilesCount"]?.jsonPrimitive?.intOrNull ?: 0,
+      recentFiles = recentFiles,
+      recentChats = recentChats,
+      activeWindows = windows,
+      lastHeartbeatAt = obj["lastHeartbeatAt"]?.jsonPrimitive?.contentOrNull ?: "",
+    )
+  }
+
+  private fun parsePcCommandSnapshot(obj: JsonObject): PcCommandSnapshot {
+    val aprObj = obj["pendingApproval"] as? JsonObject
+    val approval =
+      aprObj?.let {
+        val approvalId = it["approvalId"]?.jsonPrimitive?.contentOrNull
+        if (approvalId.isNullOrBlank()) null
+        else PcRemoteApproval(
+          commandId = obj["id"]?.jsonPrimitive?.contentOrNull ?: "",
+          approvalId = approvalId,
+          toolName = it["toolName"]?.jsonPrimitive?.contentOrNull ?: "action",
+          summary = it["summary"]?.jsonPrimitive?.contentOrNull ?: "Confirmar acción en tu PC",
+          riskReason = it["riskReason"]?.jsonPrimitive?.contentOrNull,
+          allowSession = it["allowSession"]?.jsonPrimitive?.booleanOrNull != false,
+        )
+      }
+
+    val attachments =
+      (obj["attachments"] as? JsonArray)?.mapNotNull { el ->
+        val o = el as? JsonObject ?: return@mapNotNull null
+        val b64 = o["base64"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+        PcRemoteAttachment(
+          name = o["name"]?.jsonPrimitive?.contentOrNull ?: "pc-capture.jpg",
+          mimeType = o["mimeType"]?.jsonPrimitive?.contentOrNull ?: "image/jpeg",
+          base64 = b64,
+        )
+      } ?: emptyList()
+
+    val createdFiles =
+      (obj["createdFiles"] as? JsonArray)?.mapNotNull { el ->
+        val o = el as? JsonObject ?: return@mapNotNull null
+        val fname = o["fileName"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+        PcRemoteCreatedFile(
+          kind = o["kind"]?.jsonPrimitive?.contentOrNull ?: "file",
+          fileName = fname,
+          filePath = o["filePath"]?.jsonPrimitive?.contentOrNull ?: "",
+        )
+      } ?: emptyList()
+
+    return PcCommandSnapshot(
+      id = obj["id"]?.jsonPrimitive?.contentOrNull ?: "",
+      kind = obj["kind"]?.jsonPrimitive?.contentOrNull ?: "chat_task",
+      status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "queued",
+      progressText = obj["progressText"]?.jsonPrimitive?.contentOrNull ?: "",
+      pendingApproval = approval,
+      responseText = obj["responseText"]?.jsonPrimitive?.contentOrNull ?: "",
+      attachments = attachments,
+      createdFiles = createdFiles,
+      error = obj["error"]?.jsonPrimitive?.contentOrNull,
+    )
+  }
 
   private fun executeJsonAllowingMissingRoute(
     request: Request,

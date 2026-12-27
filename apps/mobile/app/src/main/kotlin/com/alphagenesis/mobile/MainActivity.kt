@@ -219,6 +219,12 @@ class MainActivity : FragmentActivity() {
             is MobileActionItem.WhatsAppAction -> openWhatsAppDraft(action.phone, action.text)
             is MobileActionItem.CalendarAction -> openCalendarInsert(action.title, action.notes)
             is MobileActionItem.MemorySaveAction -> Unit
+            is MobileActionItem.PcBridgeAction ->
+              vm.executePcRemoteCommand(
+                prompt = action.prompt,
+                kind = action.kind,
+                addUserBubble = false,
+              )
           }
         }
 
@@ -560,6 +566,13 @@ class MainActivity : FragmentActivity() {
                 onClearChat = vm::clearConversation,
                 onUnlinkDeviceOnly = vm::unlinkThisDevice,
                 onEmergencyRevokeToken = vm::triggerEmergencyKillSwitch,
+                onOpenPcSheet = { vm.setPcSheetVisible(true) },
+                onDismissPcSheet = { vm.setPcSheetVisible(false) },
+                onRefreshPcStatus = { vm.refreshPcBridgeStatus(silent = false) },
+                onSendPcCommand = { prompt, kind ->
+                  vm.executePcRemoteCommand(prompt = prompt, kind = kind, addUserBubble = true)
+                },
+                onRespondPcApproval = vm::respondPcRemoteApproval,
               )
           }
         }

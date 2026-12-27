@@ -92,7 +92,28 @@ function sha256File(filePath) {
   };
 }
 
-function computeEngineHash(rootDir) {
+function resolveElectronRuntimeVersion(rootDir, pkg, overrideElectronVersion) {
+  if (overrideElectronVersion) {
+    return String(overrideElectronVersion).trim();
+  }
+  if (typeof process !== 'undefined' && process.versions && process.versions.electron) {
+    return String(process.versions.electron).trim();
+  }
+  try {
+    const elPkgPath = path.join(rootDir, 'node_modules', 'electron', 'package.json');
+    if (fs.existsSync(elPkgPath)) {
+      const elPkg = JSON.parse(fs.readFileSync(elPkgPath, 'utf8'));
+      if (elPkg && elPkg.version) {
+        return String(elPkg.version).trim();
+      }
+    }
+  } catch {}
+  return String(pkg?.devDependencies?.electron || '')
+    .trim()
+    .replace(/^[\^~>=<\s]+/, '');
+}
+
+function computeEngineHash(rootDir, options = {}) {
   const pkgPath = path.join(rootDir, 'package.json');
   const pkg = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')) : {};
   const deps = pkg.dependencies && typeof pkg.dependencies === 'object' ? pkg.dependencies : {};
@@ -102,11 +123,15 @@ function computeEngineHash(rootDir) {
   }
 
   const schemaPath = path.join(rootDir, 'prisma', 'schema.prisma');
-  const schemaHash = fs.existsSync(schemaPath) ? sha256File(schemaPath).sha256 : '';
+  const schemaHash = fs.existsSync(schemaPath)
+    ? sha256Buffer(
+        Buffer.from(fs.readFileSync(schemaPath, 'utf8').replace(/\r\n/g, '\n'), 'utf8')
+      ).sha256
+    : '';
 
   const payload = JSON.stringify({
     dependencies: sortedDeps,
-    electron: pkg.devDependencies?.electron || '',
+    electron: resolveElectronRuntimeVersion(rootDir, pkg, options.electronVersion),
     overrides: pkg.overrides || {},
     prismaSchemaSha256: schemaHash
   });
@@ -262,7 +287,7 @@ async function readResponseBuffer(res, onProgress) {
   return Buffer.from(ab);
 }
 
-async function checkDeltaEligibility({ feedUrl, currentVersion, rootDir, fetchOverride }) {
+async function checkDeltaEligibility({ feedUrl, currentVersion, rootDir, fetchOverride, electronVersion }) {
   const cleanFeed = String(feedUrl || '').trim().replace(/\/+$/, '');
   if (!cleanFeed) {
     return { eligible: false, reason: 'no_feed_url' };
@@ -297,7 +322,7 @@ async function checkDeltaEligibility({ feedUrl, currentVersion, rootDir, fetchOv
       };
     }
 
-    const localEngineHash = computeEngineHash(rootDir);
+    const localEngineHash = computeEngineHash(rootDir, { electronVersion });
     if (String(manifest.engineHash) !== String(localEngineHash)) {
       return {
         eligible: false,
@@ -427,10 +452,10 @@ function generatePowerShellApplierScript() {
     'function Copy-WithRetry([string]$src, [string]$dst) {',
     '  $dir = [System.IO.Path]::GetDirectoryName($dst)',
     '  if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }',
-    '  for ($a = 1; $a -le 8; $a++) {',
+    '  for ($a = 1; $a -le 15; $a++) {',
     '    try { [System.IO.File]::Copy($src, $dst, $true); return } catch {',
-    '      if ($a -eq 8) { throw }',
-    '      Start-Sleep -Milliseconds 200',
+    '      if ($a -eq 15) { throw }',
+    '      Start-Sleep -Milliseconds 250',
     '    }',
     '  }',
     '}',

@@ -290,6 +290,8 @@ export default function AlphaStandalonePage() {
   const [customTokenInput, setCustomTokenInput] = useState<string>('');
   const [newTokenNote, setNewTokenNote] = useState<string>('');
   const [newTokenSingleUse, setNewTokenSingleUse] = useState<boolean>(true);
+  const [remoteBridgeEnabled, setRemoteBridgeEnabled] = useState<boolean>(true);
+  const [remoteBridgeStatus, setRemoteBridgeStatus] = useState<any>(null);
   const [creatorAuthority, setCreatorAuthority] = useState<any>(null);
   const [notionTokenInput, setNotionTokenInput] = useState<string>('');
   const [showNotionConfig, setShowNotionConfig] = useState<boolean>(false);
@@ -492,6 +494,7 @@ export default function AlphaStandalonePage() {
     cloudGatewayTokenConfigured?: boolean;
     cloudGatewayTokenPreview?: string;
     cloudAdminConfigured?: boolean;
+    remoteBridgeEnabled?: boolean;
     vaultStatus?: {
       available: boolean;
       mode: string;
@@ -647,6 +650,8 @@ export default function AlphaStandalonePage() {
           setCloudGatewayToken('');
           setCloudGatewayTokenConfigured(Boolean(cfg.cloudGatewayTokenConfigured));
           setCloudGatewayTokenPreview(cfg.cloudGatewayTokenPreview || '');
+          setRemoteBridgeEnabled(cfg.remoteBridgeEnabled !== false);
+          window.alphaAPI?.remoteBridgeGetStatus?.().then(setRemoteBridgeStatus).catch(() => {});
           setVaultStatus(cfg.vaultStatus || null);
           setUpdateFeedUrl(cfg.updateFeedUrl || 'https://github.com/alphaddiction/alphagenesis/releases/latest/download');
           setWorkspaceDir(cfg.workspaceDir || '');
@@ -6680,6 +6685,35 @@ export default function AlphaStandalonePage() {
                       }`}
                     >
                       {userConsents.emotionalAdaptation === true && userConsents.voiceProsodyAnalysis === true ? 'Desactivar' : 'Activar'}
+                    </button>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 flex items-center justify-between gap-3 md:col-span-2">
+                    <div>
+                      <div className="text-xs font-bold text-white font-mono">Puente Remoto PC ↔ Móvil (mismo token)</div>
+                      <div className="text-[10px] text-gray-400">
+                        {remoteBridgeEnabled
+                          ? `Activo (${remoteBridgeStatus?.connected ? `conectado como ${remoteBridgeStatus?.pcHostname || 'PC'}` : 'listo al vincular token'}): permite consultar archivos, pantalla, chats y aprobar acciones desde tu app Android.`
+                          : 'Desactivado: el móvil no puede consultar archivos, pantalla ni enviar órdenes a este ordenador.'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const nextVal = !remoteBridgeEnabled;
+                        setRemoteBridgeEnabled(nextVal);
+                        await window.alphaAPI?.saveConfig?.({ remoteBridgeEnabled: nextVal }).catch(() => {});
+                        const st = await window.alphaAPI?.remoteBridgeGetStatus?.().catch(() => null);
+                        if (st) setRemoteBridgeStatus(st);
+                        addLog(`Puente Remoto PC ↔ Móvil ${nextVal ? 'activado' : 'desactivado'}.`);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border shrink-0 ${
+                        remoteBridgeEnabled
+                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                          : 'bg-white/5 border-white/15 text-gray-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {remoteBridgeEnabled ? 'Desactivar' : 'Activar'}
                     </button>
                   </div>
                 </div>
