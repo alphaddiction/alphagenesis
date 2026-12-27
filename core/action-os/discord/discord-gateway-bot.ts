@@ -22,7 +22,8 @@ import {
   handleRolePanelButtonClick,
   importFaqFromDiscordChannel,
   markFaqAutoReplyTriggered,
-  resetCommunityRuntimeState
+  resetCommunityRuntimeState,
+  searchGuildFaqEntries
 } from './discord-community-features';
 import {
   discordGuildStore,
@@ -49,26 +50,34 @@ import {
 } from './discord-stream-monitor';
 import {
   assignMembersToTribe,
+  breakTribeAlliance,
+  buildAllianceManagerPayload,
   buildBoardLauncherPayload,
   buildBoardModalPayload,
   buildTribeAssignModalPayload,
+  buildTribeColorModalPayload,
+  buildTribeManageEphemeralPayload,
   buildTribeRegisterModalPayload,
   closeOrCancelPollNow,
   createGuildTribe,
   createLiveCountdown,
   createScheduledPoll,
   disbandGuildTribe,
+  formatTribesAndAlliancesSummary,
   handleBoardButtonClick,
   handlePollVoteClick,
   handleTribeInviteResponse,
   inviteMemberToTribe,
   leaveOrKickFromTribe,
+  proposeTribeAlliance,
   publishStructuredBoardPost,
   refreshGuildTribePanel,
   removeMembersFromTribe,
+  respondTribeAllianceProposal,
   sendGuildTribePanel,
   tickGuildCountdowns,
-  tickGuildPolls
+  tickGuildPolls,
+  updateGuildTribeColor
 } from './discord-advanced-features';
 
 export interface DiscordGatewaySocketLike {
@@ -655,10 +664,13 @@ const DISCORD_SCOPED_CHAT_TOOLS: IToolDeclaration[] = [
         operation: {
           type: 'STRING',
           description:
-            '"configure", "send_panel", "create", "assign_members", "remove_members", "invite", "kick", "disband" o "list". Usa "send_panel" para publicar el panel interactivo con botón Registrar Tribu. Usa "create" en UN solo paso para crear un rol estético abajo del todo y asignarlo a "memberUserIds" (aunque solo sea 1 jugador).'
+            '"configure", "send_panel", "create", "assign_members", "remove_members", "invite", "kick", "disband", "change_color" o "list". Usa "send_panel" para publicar el panel interactivo con botón Registrar Tribu. Usa "create" en UN solo paso para crear un rol estético abajo del todo y asignarlo a "memberUserIds" (aunque solo sea 1 jugador).'
         },
         enabled: { type: 'BOOLEAN' },
         maxMembers: { type: 'NUMBER' },
+        maxAlliances: { type: 'NUMBER' },
+        createAllianceRoles: { type: 'BOOLEAN' },
+        logChannelId: { type: 'STRING' },
         categoryId: { type: 'STRING' },
         allowTextChannel: { type: 'BOOLEAN', description: 'false por defecto. Actívalo solo si se desean canales privados.' },
         allowVoiceChannel: { type: 'BOOLEAN', description: 'false por defecto. Actívalo solo si se desea voz privada.' },
@@ -716,6 +728,125 @@ const DISCORD_SCOPED_CHAT_TOOLS: IToolDeclaration[] = [
         theme: { type: 'STRING' },
         renameChannelId: { type: 'STRING' },
         countdownId: { type: 'STRING' }
+      },
+      required: ['operation']
+    }
+  },
+  {
+    name: 'discord_manage_alliances',
+    description:
+      'Propón, acepta, rechaza, rompe, consulta o configura alianzas entre tribus registradas (con rol estético opcional de alianza).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        operation: {
+          type: 'STRING',
+          description: '"propose", "create_direct", "accept", "decline", "break", "info", "list" o "configure".'
+        },
+        fromTribe: { type: 'STRING', description: 'Tribu origen (opcional si lideras una tribu).' },
+        toTribe: { type: 'STRING', description: 'Tribu objetivo o aliada.' },
+        allianceName: { type: 'STRING' },
+        proposalId: { type: 'STRING' },
+        allianceId: { type: 'STRING' },
+        maxAlliances: { type: 'NUMBER', description: 'Solo config admin: máximo de alianzas por tribu.' },
+        createAllianceRoles: { type: 'BOOLEAN', description: 'Solo config admin: crear rol estético de alianza.' }
+      },
+      required: ['operation']
+    }
+  },
+  {
+    name: 'discord_manage_tickets',
+    description: 'Configura o cierra el ticket actual guardando su transcripción en el canal de logs.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        operation: { type: 'STRING', description: '"close", "config" o "send_panel".' },
+        channelId: { type: 'STRING' },
+        categoryId: { type: 'STRING' },
+        logChannelId: { type: 'STRING' },
+        supportRoleIds: { type: 'ARRAY', items: { type: 'STRING' } }
+      },
+      required: ['operation']
+    }
+  },
+  {
+    name: 'discord_manage_temp_voice',
+    description: 'Configura el creador de Salas de Voz Temporales o edita una sala activa (renombrar, límite, bloquear/abrir).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        operation: { type: 'STRING', description: '"configure", "rename", "set_limit", "lock", "unlock" o "info".' },
+        enabled: { type: 'BOOLEAN' },
+        creatorChannelId: { type: 'STRING' },
+        categoryId: { type: 'STRING' },
+        nameTemplate: { type: 'STRING' },
+        defaultUserLimit: { type: 'NUMBER' },
+        channelId: { type: 'STRING' },
+        name: { type: 'STRING' },
+        limit: { type: 'NUMBER' }
+      },
+      required: ['operation']
+    }
+  }
+];
+
+export const DISCORD_PLAYER_CHAT_TOOLS: IToolDeclaration[] = [
+  {
+    name: 'discord_player_tribes',
+    description:
+      'Permite al jugador crear/registrar su propia tribu, ver información o lista de tribus, añadir/quitar compañeros si es líder (respetando límite), invitar, cambiar color, salir o disolver su tribu.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        operation: {
+          type: 'STRING',
+          description: '"info", "list", "create", "assign_members", "remove_members", "invite", "leave", "kick", "disband" o "change_color".'
+        },
+        tribeName: { type: 'STRING' },
+        memberUserIds: { type: 'ARRAY', items: { type: 'STRING' } },
+        targetUserId: { type: 'STRING' },
+        colorHex: { type: 'STRING' }
+      },
+      required: ['operation']
+    }
+  },
+  {
+    name: 'discord_manage_alliances',
+    description: 'Permite proponer, aceptar, rechazar, romper o consultar alianzas de tu tribu con otras tribus.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        operation: {
+          type: 'STRING',
+          description: '"propose", "accept", "decline", "break", "info" o "list".'
+        },
+        toTribe: { type: 'STRING', description: 'Nombre de la tribu con la que aliarse o romper alianza.' },
+        allianceName: { type: 'STRING' },
+        proposalId: { type: 'STRING' },
+        allianceId: { type: 'STRING' }
+      },
+      required: ['operation']
+    }
+  },
+  {
+    name: 'discord_player_community',
+    description:
+      'Permite consultar tablón (Busco Tribu / Trade), publicar anuncio, consultar encuestas/cuentas atrás/FAQ, controlar tu propia sala temporal de voz o ver ayuda de comandos.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        operation: {
+          type: 'STRING',
+          description: '"list_board", "post_lfg", "post_trade", "list_polls", "list_countdowns", "faq_search", "temp_voice_rename", "temp_voice_limit", "temp_voice_lock", "temp_voice_unlock" o "help".'
+        },
+        titleOrRole: { type: 'STRING' },
+        platformOrOffer: { type: 'STRING' },
+        scheduleOrNeed: { type: 'STRING' },
+        notes: { type: 'STRING' },
+        query: { type: 'STRING' },
+        voiceName: { type: 'STRING' },
+        voiceLimit: { type: 'NUMBER' },
+        channelId: { type: 'STRING' }
       },
       required: ['operation']
     }
@@ -1096,6 +1227,7 @@ export function buildSlashCommandDefinitions() {
             { name: 'Invitar jugador a mi tribu', value: 'invitar' },
             { name: 'Salir de mi tribu', value: 'salir' },
             { name: 'Expulsar miembro (líder/admin)', value: 'expulsar' },
+            { name: 'Cambiar color de tribu (líder/admin)', value: 'cambiar_color' },
             { name: 'Disolver tribu (líder/admin)', value: 'disolver' },
             { name: 'Ver info / lista de tribus', value: 'info' },
             { name: 'Configurar sistema de tribus (admin)', value: 'config' }
@@ -1107,6 +1239,8 @@ export function buildSlashCommandDefinitions() {
         { name: 'color_hex', type: 3, description: 'Color del rol (verde, azul o #10b981)', required: false },
         { name: 'canal', type: 7, description: 'Canal destino para enviar el panel de registro de tribus', required: false },
         { name: 'max_miembros', type: 4, description: 'Límite máximo por tribu (solo config admin)', required: false },
+        { name: 'max_alianzas', type: 4, description: 'Límite de alianzas por tribu (solo config admin)', required: false },
+        { name: 'log_canal', type: 7, description: 'Solo config admin: canal de registro de tribus y alianzas', required: false },
         { name: 'canales_privados', type: 5, description: 'Solo config: crear canales privados además del rol (defecto: false)', required: false },
         { name: 'rol_referencia', type: 8, description: 'Solo config: rol separador debajo del cual colocar roles de tribu', required: false },
         { name: 'categoria', type: 7, description: 'Categoría si activas canales privados (solo config)', required: false }
@@ -1157,6 +1291,134 @@ export function buildSlashCommandDefinitions() {
         { name: 'banner_al_terminar', type: 5, description: 'Generar banner animado al llegar a cero', required: false },
         { name: 'canal_contador_nombre', type: 7, description: 'Canal opcional cuyo nombre muestre tiempo restante', required: false },
         { name: 'id', type: 3, description: 'ID de la cuenta atrás (para cancelar)', required: false }
+      ]
+    },
+    {
+      name: 'alianza',
+      type: 1,
+      description: 'Propón, acepta, rompe o configura alianzas entre tribus registradas',
+      options: [
+        {
+          name: 'accion',
+          type: 3,
+          description: 'Acción sobre alianzas',
+          required: true,
+          choices: [
+            { name: 'Proponer alianza a otra tribu', value: 'proponer' },
+            { name: 'Aceptar propuesta entrante', value: 'aceptar' },
+            { name: 'Rechazar propuesta entrante', value: 'rechazar' },
+            { name: 'Romper alianza activa', value: 'romper' },
+            { name: 'Ver alianzas / estado', value: 'info' },
+            { name: 'Crear alianza directa (admin)', value: 'crear_directa' },
+            { name: 'Configurar límite de alianzas (admin)', value: 'config' }
+          ]
+        },
+        { name: 'tribu_destino', type: 3, description: 'Nombre de la tribu rival o aliada', required: false },
+        { name: 'tribu_origen', type: 3, description: 'Opcional/Admin: primera tribu', required: false },
+        { name: 'nombre_alianza', type: 3, description: 'Nombre personalizado para el rol de alianza', required: false },
+        { name: 'propuesta_id', type: 3, description: 'ID opcional de propuesta', required: false },
+        { name: 'max_alianzas', type: 4, description: 'Solo config admin: máximo por tribu (0-20)', required: false },
+        { name: 'rol_alianza', type: 5, description: 'Solo config admin: crear rol estético de alianza', required: false }
+      ]
+    },
+    {
+      name: 'automod',
+      type: 1,
+      description: 'Configura Auto-Moderación 24/7 (anti-scam, invites, raid, palabras y timeout)',
+      options: [
+        {
+          name: 'accion',
+          type: 3,
+          description: 'Ajuste de Auto-Mod a modificar',
+          required: true,
+          choices: [
+            { name: 'Ver estado actual', value: 'estado' },
+            { name: 'Activar Auto-Mod', value: 'activar' },
+            { name: 'Desactivar Auto-Mod', value: 'desactivar' },
+            { name: 'Alternar Anti-Scam', value: 'antiscam' },
+            { name: 'Alternar Anti-Invites', value: 'antiinvites' },
+            { name: 'Alternar Anti-Spam', value: 'antispam' },
+            { name: 'Alternar Anti-Raid', value: 'antiraid' },
+            { name: 'Fijar palabras prohibidas', value: 'palabras' },
+            { name: 'Fijar minutos de silencio (timeout)', value: 'timeout' }
+          ]
+        },
+        { name: 'activado', type: 5, description: 'Activar (true) o desactivar (false)', required: false },
+        { name: 'palabras', type: 3, description: 'Palabras prohibidas separadas por coma', required: false },
+        { name: 'minutos', type: 4, description: 'Minutos de timeout automático (0-1440)', required: false }
+      ]
+    },
+    {
+      name: 'voz',
+      type: 1,
+      description: 'Configura Salas de Voz Temporales o edita tu sala de voz actual',
+      options: [
+        {
+          name: 'accion',
+          type: 3,
+          description: 'Acción sobre salas temporales',
+          required: true,
+          choices: [
+            { name: 'Ver estado / info', value: 'info' },
+            { name: 'Configurar canal creador (admin)', value: 'config' },
+            { name: 'Renombrar mi sala actual', value: 'renombrar' },
+            { name: 'Cambiar límite de usuarios de mi sala', value: 'limite' },
+            { name: 'Bloquear mi sala (solo invitados)', value: 'bloquear' },
+            { name: 'Abrir mi sala de voz', value: 'abrir' }
+          ]
+        },
+        { name: 'canal_creador', type: 7, description: 'Solo config admin: canal voz Join to Create', required: false },
+        { name: 'categoria', type: 7, description: 'Solo config admin: categoría donde crear salas', required: false },
+        { name: 'plantilla', type: 3, description: 'Plantilla de nombre (ej: 🔊 Sala de {user})', required: false },
+        { name: 'nombre', type: 3, description: 'Nuevo nombre para tu sala actual', required: false },
+        { name: 'limite', type: 4, description: 'Máximo de usuarios (0 = sin límite, máx 99)', required: false }
+      ]
+    },
+    {
+      name: 'bienvenida',
+      type: 1,
+      description: 'Configura y prueba mensajes/banners de bienvenida y despedida',
+      options: [
+        {
+          name: 'accion',
+          type: 3,
+          description: 'Acción sobre entradas y salidas',
+          required: true,
+          choices: [
+            { name: 'Ver configuración actual', value: 'estado' },
+            { name: 'Activar bienvenida y canal', value: 'activar_entrada' },
+            { name: 'Desactivar bienvenida', value: 'desactivar_entrada' },
+            { name: 'Activar despedida y canal', value: 'activar_salida' },
+            { name: 'Desactivar despedida', value: 'desactivar_salida' },
+            { name: 'Activar/desactivar banner bienvenida', value: 'banner' },
+            { name: 'Editar título/mensaje bienvenida', value: 'textos' },
+            { name: 'Enviar mensaje de prueba aquí', value: 'probar' }
+          ]
+        },
+        { name: 'canal_entrada', type: 7, description: 'Canal de bienvenidas', required: false },
+        { name: 'canal_salida', type: 7, description: 'Canal de despedidas', required: false },
+        { name: 'banner_activo', type: 5, description: 'Enviar banner visual al entrar', required: false },
+        { name: 'titulo', type: 3, description: 'Título de bienvenida', required: false },
+        { name: 'mensaje', type: 3, description: 'Texto de bienvenida ({user}, {server}, {memberCount})', required: false }
+      ]
+    },
+    {
+      name: 'ayuda',
+      type: 1,
+      description: 'Muestra todos los comandos y funciones disponibles para ti en Discord',
+      options: [
+        {
+          name: 'tema',
+          type: 3,
+          description: 'Categoría de ayuda',
+          required: false,
+          choices: [
+            { name: 'Resumen general', value: 'todo' },
+            { name: 'Tribus y Alianzas', value: 'tribus' },
+            { name: 'Comunidad (Tablón, Tickets, Voz, Encuestas)', value: 'comunidad' },
+            { name: 'Moderación y Administración', value: 'admin' }
+          ]
+        }
       ]
     }
   ];
@@ -2735,12 +2997,23 @@ export class DiscordGatewayBotService {
     guildId: string;
     channelId: string;
     moderatorId: string;
+    authorName?: string;
+    isAuthorizedAdmin?: boolean;
     toolName: string;
     args: Record<string, unknown>;
     attachmentsOut: Array<{ buffer: Buffer; filename: string; mimeType: string }>;
   }): Promise<unknown> {
     const executor = new DiscordExecutor();
     const { guildId, channelId, toolName, args } = params;
+    const isAuthorized = params.isAuthorizedAdmin !== false;
+    const PLAYER_SAFE_TOOLS = new Set([
+      'discord_player_tribes',
+      'discord_manage_alliances',
+      'discord_player_community'
+    ]);
+    if (!isAuthorized && !PLAYER_SAFE_TOOLS.has(toolName)) {
+      throw new Error(`Permiso denegado: la herramienta ${toolName} es exclusiva para administradores o roles autorizados.`);
+    }
 
     switch (toolName) {
       case 'discord_configure_guild': {
@@ -3458,6 +3731,15 @@ export class DiscordGatewayBotService {
               ...(typeof args.maxMembers === 'number'
                 ? { maxMembers: Math.max(1, Math.min(50, Math.floor(args.maxMembers))) }
                 : {}),
+              ...(typeof args.maxAlliances === 'number'
+                ? { maxAlliances: Math.max(0, Math.min(20, Math.floor(args.maxAlliances))) }
+                : {}),
+              ...(typeof args.createAllianceRoles === 'boolean'
+                ? { createAllianceRoles: args.createAllianceRoles }
+                : {}),
+              ...(typeof args.logChannelId === 'string'
+                ? { logChannelId: args.logChannelId.trim() || undefined }
+                : {}),
               ...(typeof args.categoryId === 'string'
                 ? { categoryId: args.categoryId.trim() || undefined }
                 : {}),
@@ -3558,12 +3840,27 @@ export class DiscordGatewayBotService {
           });
           return { ok: true, message: msg };
         }
+        if (op === 'change_color' || op === 'color') {
+          const updated = await updateGuildTribeColor({
+            token: this.token,
+            guildId,
+            actorUserId: params.moderatorId,
+            tribeId: args.tribeId ? String(args.tribeId) : undefined,
+            tribeName: args.tribeName ? String(args.tribeName) : undefined,
+            colorHex: String(args.colorHex || '#10b981'),
+            isAuthorizedAdmin: true,
+            fetchOverride: this.customFetch || undefined
+          });
+          return { updated: true, tribe: updated.tribe, colorHex: updated.colorHex };
+        }
         return {
           maxMembers: cur.tribes?.maxMembers || 3,
+          maxAlliances: cur.tribes?.maxAlliances ?? 1,
           enabled: cur.tribes?.enabled !== false,
           cosmeticBottomRole: !cur.tribes?.allowTextChannel && !cur.tribes?.allowVoiceChannel,
           total: (cur.tribes?.entries || []).length,
-          entries: cur.tribes?.entries || []
+          entries: cur.tribes?.entries || [],
+          alliances: cur.tribes?.alliances || []
         };
       }
 
@@ -3642,6 +3939,335 @@ export class DiscordGatewayBotService {
         return { total: (cur.countdowns || []).length, countdowns: cur.countdowns || [] };
       }
 
+      case 'discord_manage_alliances': {
+        const cur = discordGuildStore.getGuildConfig(guildId);
+        const op = String(args.operation || 'info').toLowerCase();
+        if (op === 'configure') {
+          if (!isAuthorized) {
+            throw new Error('Solo administradores pueden configurar el sistema de alianzas.');
+          }
+          const next = discordGuildStore.updateGuildConfig(guildId, {
+            tribes: {
+              ...cur.tribes,
+              ...(typeof args.maxAlliances === 'number'
+                ? { maxAlliances: Math.max(0, Math.min(20, Math.floor(args.maxAlliances))) }
+                : {}),
+              ...(typeof args.createAllianceRoles === 'boolean'
+                ? { createAllianceRoles: args.createAllianceRoles }
+                : {})
+            }
+          });
+          await refreshGuildTribePanel(this.token, guildId, this.customFetch || undefined);
+          return { updated: true, maxAlliances: next.tribes.maxAlliances, createAllianceRoles: next.tribes.createAllianceRoles };
+        }
+        if (op === 'propose' || op === 'create_direct') {
+          if (op === 'create_direct' && !isAuthorized) {
+            throw new Error('Solo administradores pueden crear alianzas directas sin aceptación.');
+          }
+          return await proposeTribeAlliance({
+            token: this.token,
+            guildId,
+            channelId,
+            actorUserId: params.moderatorId,
+            fromTribeQuery: args.fromTribe ? String(args.fromTribe) : undefined,
+            toTribeQuery: String(args.toTribe || ''),
+            proposedName: args.allianceName ? String(args.allianceName) : undefined,
+            immediate: op === 'create_direct',
+            isAuthorizedAdmin: isAuthorized,
+            fetchOverride: this.customFetch || undefined
+          });
+        }
+        if (op === 'accept' || op === 'decline') {
+          const message = await respondTribeAllianceProposal({
+            token: this.token,
+            guildId,
+            clickerUserId: params.moderatorId,
+            proposalId: args.proposalId ? String(args.proposalId) : undefined,
+            action: op === 'accept' ? 'accept' : 'decline',
+            isAuthorizedAdmin: isAuthorized,
+            fetchOverride: this.customFetch || undefined
+          });
+          return { ok: true, message };
+        }
+        if (op === 'break') {
+          const message = await breakTribeAlliance({
+            token: this.token,
+            guildId,
+            actorUserId: params.moderatorId,
+            allianceId: args.allianceId ? String(args.allianceId) : undefined,
+            targetTribeQuery: args.toTribe ? String(args.toTribe) : undefined,
+            isAuthorizedAdmin: isAuthorized,
+            fetchOverride: this.customFetch || undefined
+          });
+          return { ok: true, message };
+        }
+        return {
+          maxAlliances: cur.tribes?.maxAlliances ?? 1,
+          alliances: cur.tribes?.alliances || [],
+          proposals: cur.tribes?.allianceProposals || [],
+          summary: formatTribesAndAlliancesSummary(cur)
+        };
+      }
+
+      case 'discord_player_tribes': {
+        const cur = discordGuildStore.getGuildConfig(guildId);
+        const op = String(args.operation || 'info').toLowerCase();
+        const memberList = Array.isArray(args.memberUserIds)
+          ? args.memberUserIds.map((v) => String(v || ''))
+          : typeof args.memberUserIds === 'string' && args.memberUserIds.trim()
+            ? args.memberUserIds
+            : undefined;
+        if (op === 'create') {
+          const created = await createGuildTribe({
+            token: this.token,
+            guildId,
+            botId: this.status.botId,
+            founderUserId: params.moderatorId,
+            name: String(args.tribeName || 'Nueva Tribu'),
+            colorHex: args.colorHex ? String(args.colorHex) : undefined,
+            memberList,
+            includeFounder: true,
+            isAuthorizedAdmin: isAuthorized,
+            createPrivateChannels: false,
+            fetchOverride: this.customFetch || undefined
+          });
+          return { created: true, tribe: created };
+        }
+        if (op === 'assign_members') {
+          return await assignMembersToTribe({
+            token: this.token,
+            guildId,
+            botId: this.status.botId,
+            actorUserId: params.moderatorId,
+            tribeName: args.tribeName ? String(args.tribeName) : undefined,
+            memberList: memberList || [],
+            createIfMissing: false,
+            colorHex: args.colorHex ? String(args.colorHex) : undefined,
+            isAuthorizedAdmin: isAuthorized,
+            fetchOverride: this.customFetch || undefined
+          });
+        }
+        if (op === 'remove_members') {
+          return await removeMembersFromTribe({
+            token: this.token,
+            guildId,
+            actorUserId: params.moderatorId,
+            tribeName: args.tribeName ? String(args.tribeName) : undefined,
+            memberList: memberList || [],
+            isAuthorizedAdmin: isAuthorized,
+            fetchOverride: this.customFetch || undefined
+          });
+        }
+        if (op === 'invite') {
+          return await inviteMemberToTribe({
+            token: this.token,
+            guildId,
+            channelId,
+            inviterUserId: params.moderatorId,
+            targetUserId: String(args.targetUserId || ''),
+            tribeName: args.tribeName ? String(args.tribeName) : undefined,
+            isAuthorizedAdmin: isAuthorized,
+            fetchOverride: this.customFetch || undefined
+          });
+        }
+        if (op === 'leave' || op === 'kick') {
+          const matchedTribe = args.tribeName
+            ? (cur.tribes?.entries || []).find(
+                (t) => t.name.toLowerCase() === String(args.tribeName).trim().toLowerCase()
+              )
+            : undefined;
+          const msg = await leaveOrKickFromTribe({
+            token: this.token,
+            guildId,
+            actorUserId: params.moderatorId,
+            targetUserId: op === 'kick' ? String(args.targetUserId || '') : undefined,
+            tribeId: matchedTribe?.id,
+            isAuthorizedAdmin: isAuthorized,
+            fetchOverride: this.customFetch || undefined
+          });
+          return { ok: true, message: msg };
+        }
+        if (op === 'change_color') {
+          const res = await updateGuildTribeColor({
+            token: this.token,
+            guildId,
+            actorUserId: params.moderatorId,
+            tribeName: args.tribeName ? String(args.tribeName) : undefined,
+            colorHex: String(args.colorHex || '#10b981'),
+            isAuthorizedAdmin: isAuthorized,
+            fetchOverride: this.customFetch || undefined
+          });
+          return { updated: true, tribe: res.tribe, colorHex: res.colorHex };
+        }
+        if (op === 'disband') {
+          const msg = await disbandGuildTribe({
+            token: this.token,
+            guildId,
+            actorUserId: params.moderatorId,
+            tribeName: args.tribeName ? String(args.tribeName) : undefined,
+            isAuthorizedAdmin: isAuthorized,
+            fetchOverride: this.customFetch || undefined
+          });
+          return { ok: true, message: msg };
+        }
+        const mine = (cur.tribes?.entries || []).find((t) => t.memberIds.includes(params.moderatorId));
+        return {
+          myTribe: mine || null,
+          maxMembers: cur.tribes?.maxMembers || 3,
+          maxAlliances: cur.tribes?.maxAlliances ?? 1,
+          summary: formatTribesAndAlliancesSummary(cur)
+        };
+      }
+
+      case 'discord_player_community': {
+        const cur = discordGuildStore.getGuildConfig(guildId);
+        const op = String(args.operation || 'help').toLowerCase();
+        if (op === 'list_board') {
+          const openPosts = (cur.communityBoard?.posts || []).filter((p) => p.status === 'open');
+          return { total: openPosts.length, posts: openPosts.slice(-10) };
+        }
+        if (op === 'post_lfg' || op === 'post_trade') {
+          const kind = op === 'post_trade' ? 'trade' : 'lfg';
+          const fields =
+            kind === 'lfg'
+              ? [
+                  { name: 'Rol / Experiencia', value: String(args.titleOrRole || 'Jugador activo') },
+                  { name: 'Plataforma / Región', value: String(args.platformOrOffer || 'Por confirmar') },
+                  { name: 'Horario habitual', value: String(args.scheduleOrNeed || 'Flexible') },
+                  ...(args.notes ? [{ name: 'Notas', value: String(args.notes) }] : [])
+                ]
+              : [
+                  { name: 'Qué ofreces', value: String(args.platformOrOffer || args.titleOrRole || 'Objetos / Dinos') },
+                  { name: 'Qué buscas', value: String(args.scheduleOrNeed || 'Ofertas') },
+                  ...(args.notes ? [{ name: 'Notas', value: String(args.notes) }] : [])
+                ];
+          const posted = await publishStructuredBoardPost({
+            token: this.token,
+            guildId,
+            fallbackChannelId: channelId,
+            kind,
+            authorId: params.moderatorId,
+            authorName: params.authorName || params.moderatorId,
+            fields,
+            fetchOverride: this.customFetch || undefined
+          });
+          return { published: true, post: posted };
+        }
+        if (op === 'list_polls') {
+          return {
+            polls: (cur.polls || []).slice(-10).map((p) => ({
+              id: p.id,
+              title: p.title,
+              status: p.status,
+              endAtIso: p.endAtIso
+            }))
+          };
+        }
+        if (op === 'list_countdowns') {
+          return { countdowns: (cur.countdowns || []).slice(-10) };
+        }
+        if (op === 'faq_search') {
+          const entries = searchGuildFaqEntries(cur, String(args.query || ''), 5);
+          return { entries };
+        }
+        if (
+          op === 'temp_voice_rename' ||
+          op === 'temp_voice_limit' ||
+          op === 'temp_voice_lock' ||
+          op === 'temp_voice_unlock'
+        ) {
+          const actionMap = {
+            temp_voice_rename: 'rename',
+            temp_voice_limit: 'set_limit',
+            temp_voice_lock: 'lock',
+            temp_voice_unlock: 'unlock'
+          } as const;
+          return await this.modifyTempVoiceChannel({
+            guildId,
+            channelIdFallback: args.channelId ? String(args.channelId) : undefined,
+            userId: params.moderatorId,
+            isAuthorizedAdmin: isAuthorized,
+            action: actionMap[op],
+            name: args.voiceName ? String(args.voiceName) : undefined,
+            limit: typeof args.voiceLimit === 'number' ? args.voiceLimit : undefined
+          });
+        }
+        const helpEmbed = this.buildPlayerHelpEmbed(isAuthorized, args.query ? String(args.query) : undefined);
+        return { help: helpEmbed };
+      }
+
+      case 'discord_manage_tickets': {
+        const cur = discordGuildStore.getGuildConfig(guildId);
+        const op = String(args.operation || 'send_panel').toLowerCase();
+        if (op === 'close') {
+          const closed = await closeAndTranscribeTicket({
+            token: this.token,
+            guildId,
+            channelId: args.channelId ? String(args.channelId) : channelId,
+            closedByUserId: params.moderatorId,
+            closedByUsername: params.authorName || params.moderatorId,
+            isAuthorizedStaff: true,
+            fetchOverride: this.customFetch || undefined
+          });
+          return { closed: true, ...closed };
+        }
+        if (op === 'config') {
+          const next = discordGuildStore.updateGuildConfig(guildId, {
+            tickets: {
+              ...cur.tickets,
+              enabled: true,
+              ...(typeof args.categoryId === 'string' ? { categoryId: args.categoryId || undefined } : {}),
+              ...(typeof args.logChannelId === 'string' ? { logChannelId: args.logChannelId || undefined } : {}),
+              ...(Array.isArray(args.supportRoleIds)
+                ? { supportRoleIds: args.supportRoleIds.map((r) => String(r).trim()).filter(Boolean) }
+                : {})
+            }
+          });
+          return { updated: true, tickets: next.tickets };
+        }
+        const targetCh = args.channelId ? String(args.channelId) : channelId;
+        const guildName = this.guilds.get(guildId)?.name || cur.guildName || 'Servidor';
+        const posted = (await DiscordExecutor.apiRequest(
+          this.token,
+          `/channels/${targetCh}/messages`,
+          { method: 'POST', body: buildTicketPanelPayload(guildName, cur) },
+          this.customFetch || undefined
+        )) as { id?: string };
+        return { sent: true, channelId: targetCh, messageId: posted?.id };
+      }
+
+      case 'discord_manage_temp_voice': {
+        const cur = discordGuildStore.getGuildConfig(guildId);
+        const op = String(args.operation || 'info').toLowerCase();
+        if (op === 'configure') {
+          const next = discordGuildStore.updateGuildConfig(guildId, {
+            tempVoice: {
+              ...cur.tempVoice,
+              ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : { enabled: true }),
+              ...(typeof args.creatorChannelId === 'string' ? { creatorChannelId: args.creatorChannelId || undefined } : {}),
+              ...(typeof args.categoryId === 'string' ? { categoryId: args.categoryId || undefined } : {}),
+              ...(typeof args.nameTemplate === 'string' ? { nameTemplate: args.nameTemplate || cur.tempVoice.nameTemplate } : {}),
+              ...(typeof args.defaultUserLimit === 'number'
+                ? { defaultUserLimit: Math.max(0, Math.min(99, Math.floor(args.defaultUserLimit))) }
+                : {})
+            }
+          });
+          return { updated: true, tempVoice: next.tempVoice };
+        }
+        if (op === 'rename' || op === 'set_limit' || op === 'lock' || op === 'unlock') {
+          return await this.modifyTempVoiceChannel({
+            guildId,
+            channelIdFallback: args.channelId ? String(args.channelId) : undefined,
+            userId: params.moderatorId,
+            isAuthorizedAdmin: isAuthorized,
+            action: op,
+            name: args.name ? String(args.name) : undefined,
+            limit: typeof args.limit === 'number' ? args.limit : undefined
+          });
+        }
+        return { tempVoice: cur.tempVoice };
+      }
+
       default:
         throw new Error(`Herramienta no disponible en Discord: ${toolName}`);
     }
@@ -3708,7 +4334,12 @@ export class DiscordGatewayBotService {
           '- REGLA SOBRE TRIBUS: Cuando pidan crear una tribu (con 1 o más jugadores) o publicar el panel interactivo de tribus, usa `discord_manage_tribes`. Para crear una tribu llama SIEMPRE en un solo paso a `operation: "create"` pasando `tribeName` y `memberUserIds` (NUNCA llames a `invite` para crear una tribu nueva, ni pienses que hace falta un mínimo de 3 personas: 1 jugador es totalmente válido y como administrador no estás limitado). Si piden un panel con botón para registrar tribus, usa `operation: "send_panel"`.\n' +
           '- Cuando te pidan un banner con estética específica (por ejemplo dinosaurios, T-Rex, Sarco, pantano, volcán, templo antiguo o una escena concreta), usa `discord_create_banner` indicando `stylePrompt`, un `motif` acorde (`dino_primal`, `sarco_swamp`, `raptor_volcano`, `ziggurat_ruins`...) y, si ayuda a enriquecer la ilustración, dibuja además una escena vectorial `<g>...</g>` limpia sobre 960x420 en `customSvgScene` (usando `<path>`, `<circle>`, `<polygon>`). Si el usuario adjuntó una imagen en el mensaje, pasa su URL en `backgroundImageUrl`.\n' +
           '- Nunca modifiques ningún archivo fuera de Discord; tus herramientas están encapsuladas exclusivamente para este servidor Discord.'
-        : '- El usuario NO tiene rol administrativo para modificar el servidor ni moderar. Responde solo de forma conversacional apoyándote en la FAQ del servidor si aplica, sin ejecutar acciones administrativas.') +
+        : '- El usuario es un JUGADOR / MIEMBRO ESTÁNDAR (sin permisos administrativos ni de moderación).\n' +
+          '- Tiene acceso seguro a herramientas exclusivas para jugadores:\n' +
+          '  1) `discord_player_tribes`: registrar su propia tribu, ver información o lista de tribus, añadir/quitar miembros si es líder (respetando límite), cambiar color, invitar, salir o disolver su tribu.\n' +
+          '  2) `discord_manage_alliances`: proponer, aceptar, rechazar, romper o consultar alianzas de su tribu con otras tribus.\n' +
+          '  3) `discord_player_community`: consultar tablón Busco Tribu / Intercambios o publicar un anuncio, listar encuestas o cuentas atrás, buscar en la FAQ, controlar su propia sala temporal de voz o mostrar `/ayuda`.\n' +
+          '- Si el usuario pide cualquier acción de administrador (crear/borrar canales, moderar, automod, roles ajenos, etc.), recházalo educadamente explicando qué sí puede hacer él.') +
       faqContext;
 
     const messages: Array<Record<string, unknown>> = [
@@ -3717,7 +4348,7 @@ export class DiscordGatewayBotService {
       { role: 'user', content: params.prompt }
     ];
 
-    const tools = params.isAuthorizedAdmin ? DISCORD_SCOPED_CHAT_TOOLS : [];
+    const tools = params.isAuthorizedAdmin ? DISCORD_SCOPED_CHAT_TOOLS : DISCORD_PLAYER_CHAT_TOOLS;
     let finalReply = '';
     let activeModelForTurn: string | undefined = model;
     let lockedProviderForTurn: string | undefined;
@@ -3754,6 +4385,8 @@ export class DiscordGatewayBotService {
             guildId: params.guildId,
             channelId: params.channelId,
             moderatorId: params.userId,
+            authorName: params.authorName,
+            isAuthorizedAdmin: params.isAuthorizedAdmin,
             toolName: String(tc.name),
             args: (tc.arguments || {}) as Record<string, unknown>,
             attachmentsOut
@@ -3983,6 +4616,10 @@ export class DiscordGatewayBotService {
       return;
     }
 
+    let cleanPrompt = rawContent;
+    if (mentionRegex) cleanPrompt = cleanPrompt.replace(mentionRegex, '').trim();
+    cleanPrompt = cleanPrompt.replace(/^!alpha(?:-config)?\s*/i, '').trim();
+
     if (!isAuthorizedAdmin && !cfg.allowPublicChat) {
       // Si un jugador normal menciona/cita a Alpha con una pregunta de la FAQ, respóndela en lugar de bloquearla
       if (directFaqMatch) {
@@ -4013,23 +4650,22 @@ export class DiscordGatewayBotService {
         );
         return;
       }
-      await DiscordExecutor.apiRequest(
-        this.token,
-        `/channels/${channelId}/messages`,
-        {
-          method: 'POST',
-          body: {
-            content: `🔒 <@${author.id}>, solo los miembros con el rol autorizado en \`/alpha-config\` pueden dar órdenes a Alpha en este servidor.`
-          }
-        },
-        this.customFetch || undefined
-      );
-      return;
+      if (!this.isSafePlayerToolIntent(cleanPrompt)) {
+        await DiscordExecutor.apiRequest(
+          this.token,
+          `/channels/${channelId}/messages`,
+          {
+            method: 'POST',
+            body: {
+              content: `🔒 <@${author.id}>, solo los miembros con el rol autorizado en \`/alpha-config\` pueden dar órdenes administrativas a Alpha en este servidor.`
+            }
+          },
+          this.customFetch || undefined
+        );
+        return;
+      }
     }
 
-    let cleanPrompt = rawContent;
-    if (mentionRegex) cleanPrompt = cleanPrompt.replace(mentionRegex, '').trim();
-    cleanPrompt = cleanPrompt.replace(/^!alpha(?:-config)?\s*/i, '').trim();
     if (!cleanPrompt) {
       cleanPrompt = 'Preséntate brevemente y dime cómo puedes ayudarme a gestionar este servidor.';
     }
@@ -4121,6 +4757,179 @@ export class DiscordGatewayBotService {
       { type: 4, data: { flags: 64, content } },
       this.customFetch || undefined
     );
+  }
+
+  private async replyEphemeralPayload(
+    interactionId: string,
+    interactionToken: string,
+    payload: Record<string, unknown>
+  ): Promise<void> {
+    await DiscordExecutor.respondInteraction(
+      interactionId,
+      interactionToken,
+      { type: 4, data: { flags: 64, ...payload } },
+      this.customFetch || undefined
+    );
+  }
+
+  private isSafePlayerToolIntent(prompt: string): boolean {
+    const trimmed = String(prompt || '').trim();
+    if (!trimmed) return false;
+    const hasAdminKeyword =
+      /\b(canal|canales|categoria|categoría|ban|banea|banear|kick|expulsa del servidor|timeout|silencia|purge|borra mensajes|automod|anti-?scam|anti-?raid|anti-?spam|panel-roles|autorol|bienvenida|despedida|traductor|changelog|streamer|twitch|tiktok|youtube|directo|crea(?:r)?\s+rol(?!\s+de\s+tribu)|asignar\s+rol\s+admin|permisos\s+admin)\b/i.test(
+        trimmed
+      );
+    if (hasAdminKeyword) return false;
+    return /\b(tribu|tribus|alianza|alianzas|aliarse|aliado|tablon|tablón|busco\s+tribu|intercambio|trade|lfg|encuesta|encuestas|votacion|votación|cuenta\s+atras|cuenta\s+atrás|wipe|apertura|sala\s+(?:de\s+voz|temporal)|mi\s+sala|ayuda|comandos|faq|reglas)\b/i.test(
+      trimmed
+    );
+  }
+
+  private buildPlayerHelpEmbed(isAuthorizedAdmin: boolean, topic = 'todo'): Record<string, unknown> {
+    const t = String(topic || 'todo').toLowerCase();
+    const fields: Array<{ name: string; value: string; inline?: boolean }> = [];
+    if (t === 'todo' || t === 'tribus') {
+      fields.push({
+        name: '🛡️ Tribus (Jugadores y Líderes)',
+        value:
+          '• Botones del panel: **Registrar Tribu**, **Mi Tribu / Miembros** (selector directo), **Dar Rol (Lista)**, **Alianzas**, **Ver Tribus**\n' +
+          '• Slash: `/tribu` (`crear`, `invitar`, `cambiar_color`, `salir`, `expulsar`, `disolver`, `info`)\n' +
+          '• Chat: `@Alpha registra mi tribu ...`, `@Alpha añade a @Juan a mi tribu`, `@Alpha cambia el color de mi tribu a rojo`',
+        inline: false
+      });
+      fields.push({
+        name: '🤝 Alianzas entre Tribus (Líderes)',
+        value:
+          '• Slash: `/alianza` (`proponer`, `aceptar`, `rechazar`, `romper`, `info`)\n' +
+          '• Chat: `@Alpha propón alianza a [Tribu]`, `@Alpha acepta alianza`, `@Alpha rompe nuestra alianza`',
+        inline: false
+      });
+    }
+    if (t === 'todo' || t === 'comunidad') {
+      fields.push({
+        name: '📌 Comunidad (Todos los jugadores)',
+        value:
+          '• Tablón: Botones **Busco Tribu / Trade**, `/tablon accion:listar` o `@Alpha publica busco tribu`\n' +
+          '• FAQ y Encuestas: pregunta normal en el chat, `/faq accion:listar`, `/encuesta accion:listar`, `/cuentatras accion:listar`\n' +
+          '• Voz Temporal (dueño de sala): `/voz` (`renombrar`, `limite`, `bloquear`, `abrir`) o `@Alpha bloquea mi sala`\n' +
+          '• Tickets: botones del panel de tickets y cierre de tu propio ticket',
+        inline: false
+      });
+    }
+    if (isAuthorizedAdmin && (t === 'todo' || t === 'admin')) {
+      fields.push({
+        name: '⚙️ Administración y Staff (Solo roles autorizados)',
+        value:
+          '• Panel central: `/alpha-config` y `/alpha [orden libre]`\n' +
+          '• Tribu/Alianza admin: `/tribu config` (`max_miembros`, `max_alianzas`, `log_canal`), `/tribu enviar_panel`, `/alianza crear_directa`, `/alianza config`\n' +
+          '• Moderación y Seguridad: `/mod`, `/automod`, `/rol`, `/autorol`, `/panel-roles`, `/ticket`, `/voz config`\n' +
+          '• Comunidad/Visual: `/faq`, `/encuesta`, `/tablon`, `/cuentatras`, `/evento`, `/directos`, `/bienvenida`, `/banner`, `/traductor`, `/changelog`',
+        inline: false
+      });
+    }
+    return {
+      title: '📘 Guía de Comandos y Chat Natural de Alpha',
+      description: isAuthorizedAdmin
+        ? 'Tienes permisos **Staff/Admin**: puedes usar todas las funciones por **comando `/`** o pidiéndolo en el **chat**.'
+        : 'Tu rol tiene acceso de **Jugador/Líder** a Tribus, Alianzas, Tablón, FAQ, Encuestas, Voz Temporal y Tickets (tanto por **comando** como por **chat**).',
+      color: 0x10b981,
+      fields,
+      footer: { text: 'Todo está conectado: cada botón, comando y mensaje comparte el mismo estado en vivo.' }
+    };
+  }
+
+  private async modifyTempVoiceChannel(params: {
+    guildId: string;
+    channelIdFallback?: string;
+    userId: string;
+    isAuthorizedAdmin: boolean;
+    action: 'rename' | 'set_limit' | 'lock' | 'unlock';
+    name?: string;
+    limit?: number;
+  }): Promise<{ channelId: string; message: string }> {
+    const cfg = discordGuildStore.getGuildConfig(params.guildId);
+    const activeEntries = Object.entries(cfg.tempVoice?.activeChannels || {});
+    const targetEntry =
+      (params.channelIdFallback && cfg.tempVoice?.activeChannels?.[params.channelIdFallback]
+        ? ([params.channelIdFallback, cfg.tempVoice.activeChannels[params.channelIdFallback]] as const)
+        : undefined) || activeEntries.find(([, meta]) => meta.ownerId === params.userId);
+
+    if (!targetEntry) {
+      throw new Error('No encontré ninguna sala de voz temporal activa tuya en este servidor.');
+    }
+
+    const [targetCh, meta] = targetEntry;
+    if (!params.isAuthorizedAdmin && meta.ownerId !== params.userId) {
+      throw new Error('Solo el propietario de la sala temporal o un administrador puede modificarla.');
+    }
+
+    if (params.action === 'rename') {
+      const nextName = String(params.name || '').trim().slice(0, 90);
+      if (!nextName) throw new Error('Indica el nuevo nombre para la sala de voz.');
+      await DiscordExecutor.apiRequest(
+        this.token,
+        `/channels/${targetCh}`,
+        { method: 'PATCH', body: { name: nextName } },
+        this.customFetch || undefined
+      );
+      discordGuildStore.updateGuildConfig(params.guildId, {
+        tempVoice: {
+          ...cfg.tempVoice,
+          activeChannels: {
+            ...cfg.tempVoice.activeChannels,
+            [targetCh]: { ...meta, name: nextName }
+          }
+        }
+      });
+      return { channelId: targetCh, message: `✏️ Sala <#${targetCh}> renombrada a **${nextName}**.` };
+    }
+
+    if (params.action === 'set_limit') {
+      const nextLimit = Math.max(0, Math.min(99, Math.floor(Number(params.limit ?? 0))));
+      await DiscordExecutor.apiRequest(
+        this.token,
+        `/channels/${targetCh}`,
+        { method: 'PATCH', body: { user_limit: nextLimit } },
+        this.customFetch || undefined
+      );
+      return {
+        channelId: targetCh,
+        message:
+          nextLimit === 0
+            ? `👥 Límite de usuarios de <#${targetCh}> quitado (sin límite).`
+            : `👥 Límite de <#${targetCh}> fijado en **${nextLimit}** usuario(s).`
+      };
+    }
+
+    const nextLocked = params.action === 'lock';
+    await DiscordExecutor.apiRequest(
+      this.token,
+      `/channels/${targetCh}`,
+      {
+        method: 'PATCH',
+        body: {
+          permission_overwrites: nextLocked
+            ? [{ id: params.guildId, type: 0, deny: '1048576' }]
+            : [{ id: params.guildId, type: 0, allow: '1048576' }]
+        }
+      },
+      this.customFetch || undefined
+    );
+    discordGuildStore.updateGuildConfig(params.guildId, {
+      tempVoice: {
+        ...cfg.tempVoice,
+        activeChannels: {
+          ...cfg.tempVoice.activeChannels,
+          [targetCh]: { ...meta, locked: nextLocked }
+        }
+      }
+    });
+    return {
+      channelId: targetCh,
+      message: nextLocked
+        ? `🔒 Sala <#${targetCh}> bloqueada para nuevas entradas.`
+        : `🔓 Sala <#${targetCh}> abierta nuevamente.`
+    };
   }
 
   private parseModalFields(data: Record<string, unknown>): Map<string, string> {
@@ -4244,7 +5053,7 @@ export class DiscordGatewayBotService {
                   {
                     type: 4,
                     custom_id: 'twitch_client_secret',
-                    label: 'Twitch Client Secret (se guarda cifrado local)',
+                    label: 'Twitch Client Secret (cifrado local)',
                     style: 1,
                     required: true
                   }
@@ -4587,7 +5396,8 @@ export class DiscordGatewayBotService {
       }
 
       if (cmdName === 'faq') {
-        if (!isAuthorizedAdmin) {
+        const action = String(opts.get('accion') || 'listar').toLowerCase();
+        if (!isAuthorizedAdmin && action !== 'listar') {
           await this.replyEphemeral(
             interactionId,
             interactionToken,
@@ -4595,7 +5405,6 @@ export class DiscordGatewayBotService {
           );
           return;
         }
-        const action = String(opts.get('accion') || 'listar').toLowerCase();
         await DiscordExecutor.respondInteraction(
           interactionId,
           interactionToken,
@@ -4864,11 +5673,12 @@ export class DiscordGatewayBotService {
       }
 
       if (cmdName === 'alpha') {
-        if (!isAuthorizedAdmin && !cfg.allowPublicChat) {
+        const prompt = String(opts.get('mensaje') || '');
+        if (!isAuthorizedAdmin && !cfg.allowPublicChat && !this.isSafePlayerToolIntent(prompt)) {
           await this.replyEphemeral(
             interactionId,
             interactionToken,
-            '🔒 Solo administradores o roles configurados en `/alpha-config` pueden ejecutar Alpha aquí.'
+            '🔒 Solo administradores o roles configurados en `/alpha-config` pueden ejecutar comandos administrativos aquí.'
           );
           return;
         }
@@ -4879,7 +5689,6 @@ export class DiscordGatewayBotService {
           this.customFetch || undefined
         );
         try {
-          const prompt = String(opts.get('mensaje') || '');
           const reply = await this.runDiscordAiTurn({
             guildId,
             channelId,
@@ -5132,14 +5941,6 @@ export class DiscordGatewayBotService {
       }
 
       if (cmdName === 'encuesta') {
-        if (!isAuthorizedAdmin) {
-          await this.replyEphemeral(
-            interactionId,
-            interactionToken,
-            '🔒 Solo administradores o roles autorizados pueden crear o cerrar encuestas.'
-          );
-          return;
-        }
         const action = String(opts.get('accion') || 'listar').toLowerCase();
         if (action === 'listar') {
           const polls = cfg.polls || [];
@@ -5156,6 +5957,14 @@ export class DiscordGatewayBotService {
                   )
                   .join('\n');
           await this.replyEphemeral(interactionId, interactionToken, summary);
+          return;
+        }
+        if (!isAuthorizedAdmin) {
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            '🔒 Solo administradores o roles autorizados pueden crear o cerrar encuestas.'
+          );
           return;
         }
 
@@ -5245,7 +6054,13 @@ export class DiscordGatewayBotService {
           const maxM = opts.get('max_miembros')
             ? Math.max(1, Math.min(50, Number(opts.get('max_miembros'))))
             : cfg.tribes?.maxMembers || 3;
+          const maxAl = opts.has('max_alianzas')
+            ? Math.max(0, Math.min(20, Number(opts.get('max_alianzas'))))
+            : cfg.tribes?.maxAlliances ?? 1;
           const catId = opts.get('categoria') ? String(opts.get('categoria')) : cfg.tribes?.categoryId;
+          const logChId = opts.has('log_canal')
+            ? String(opts.get('log_canal') || '').trim() || undefined
+            : cfg.tribes?.logChannelId;
           const privCh = opts.has('canales_privados') ? Boolean(opts.get('canales_privados')) : undefined;
           const anchorRoleId = opts.has('rol_referencia')
             ? String(opts.get('rol_referencia') || '').trim() || undefined
@@ -5255,11 +6070,14 @@ export class DiscordGatewayBotService {
               ...cfg.tribes,
               enabled: true,
               maxMembers: maxM,
+              maxAlliances: maxAl,
               ...(catId ? { categoryId: catId } : {}),
+              ...(logChId !== undefined ? { logChannelId: logChId } : {}),
               ...(anchorRoleId ? { bottomAnchorRoleId: anchorRoleId } : {}),
               ...(typeof privCh === 'boolean' ? { allowTextChannel: privCh, allowVoiceChannel: privCh } : {})
             }
           });
+          await refreshGuildTribePanel(this.token, guildId, this.customFetch || undefined);
           const modeLabel =
             saved.tribes.allowTextChannel || saved.tribes.allowVoiceChannel
               ? `Rol + canales privados (${saved.tribes.categoryId ? `<#${saved.tribes.categoryId}>` : 'auto'})`
@@ -5269,7 +6087,9 @@ export class DiscordGatewayBotService {
           await this.replyEphemeral(
             interactionId,
             interactionToken,
-            `✅ Sistema de Tribus configurado: Máximo **${saved.tribes.maxMembers}** jugadores · Modo: **${modeLabel}**.`
+            `✅ Sistema de Tribus configurado: Máx **${saved.tribes.maxMembers}** miembros · Máx **${saved.tribes.maxAlliances ?? 1}** alianzas · Modo: **${modeLabel}**${
+              saved.tribes.logChannelId ? ` · Log: <#${saved.tribes.logChannelId}>` : ''
+            }.`
           );
           return;
         }
@@ -5407,6 +6227,19 @@ export class DiscordGatewayBotService {
               isAuthorizedAdmin,
               fetchOverride: this.customFetch || undefined
             });
+          } else if (action === 'cambiar_color') {
+            const colorHex = String(opts.get('color_hex') || '').trim();
+            if (!colorHex) throw new Error('Indica el color en `color_hex` (verde, azul, rojo o #HEX).');
+            const res = await updateGuildTribeColor({
+              token: this.token,
+              guildId,
+              actorUserId: userId,
+              tribeName: opts.get('nombre') ? String(opts.get('nombre')) : undefined,
+              colorHex,
+              isAuthorizedAdmin,
+              fetchOverride: this.customFetch || undefined
+            });
+            reply = `🎨 Color de **${res.tribe.name}** actualizado a \`${res.colorHex}\`.`;
           } else if (action === 'disolver') {
             reply = await disbandGuildTribe({
               token: this.token,
@@ -5435,11 +6268,25 @@ export class DiscordGatewayBotService {
       }
 
       if (cmdName === 'tablon') {
+        const action = String(opts.get('accion') || 'enviar_panel').toLowerCase();
+        if (action === 'listar') {
+          const openPosts = (cfg.communityBoard?.posts || []).filter((p) => p.status === 'open');
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            openPosts.length === 0
+              ? 'ℹ️ No hay anuncios abiertos ahora mismo.'
+              : openPosts
+                  .slice(-8)
+                  .map((p) => `• **${p.kind.toUpperCase()}** por <@${p.authorId}> (${p.fields[0]?.value || ''})`)
+                  .join('\n')
+          );
+          return;
+        }
         if (!isAuthorizedAdmin) {
           await this.replyEphemeral(interactionId, interactionToken, '🔒 Solo admins pueden gestionar el tablón.');
           return;
         }
-        const action = String(opts.get('accion') || 'enviar_panel').toLowerCase();
         if (action === 'config_canales') {
           const next = discordGuildStore.updateGuildConfig(guildId, {
             communityBoard: {
@@ -5460,20 +6307,6 @@ export class DiscordGatewayBotService {
           );
           return;
         }
-        if (action === 'listar') {
-          const openPosts = (cfg.communityBoard?.posts || []).filter((p) => p.status === 'open');
-          await this.replyEphemeral(
-            interactionId,
-            interactionToken,
-            openPosts.length === 0
-              ? 'ℹ️ No hay anuncios abiertos ahora mismo.'
-              : openPosts
-                  .slice(-8)
-                  .map((p) => `• **${p.kind.toUpperCase()}** por <@${p.authorId}> (${p.fields[0]?.value || ''})`)
-                  .join('\n')
-          );
-          return;
-        }
         const targetCh = opts.get('canal_panel') ? String(opts.get('canal_panel')) : channelId;
         await DiscordExecutor.apiRequest(
           this.token,
@@ -5486,10 +6319,6 @@ export class DiscordGatewayBotService {
       }
 
       if (cmdName === 'cuentatras') {
-        if (!isAuthorizedAdmin) {
-          await this.replyEphemeral(interactionId, interactionToken, '🔒 Solo admins pueden gestionar cuentas atrás.');
-          return;
-        }
         const action = String(opts.get('accion') || 'listar').toLowerCase();
         if (action === 'listar') {
           const cds = cfg.countdowns || [];
@@ -5506,6 +6335,10 @@ export class DiscordGatewayBotService {
                   )
                   .join('\n');
           await this.replyEphemeral(interactionId, interactionToken, txt);
+          return;
+        }
+        if (!isAuthorizedAdmin) {
+          await this.replyEphemeral(interactionId, interactionToken, '🔒 Solo admins pueden gestionar cuentas atrás.');
           return;
         }
         if (action === 'cancelar') {
@@ -5552,6 +6385,264 @@ export class DiscordGatewayBotService {
             this.customFetch || undefined
           );
         }
+        return;
+      }
+
+      if (cmdName === 'alianza') {
+        const action = String(opts.get('accion') || 'info').toLowerCase();
+        if (action === 'info') {
+          await this.replyEphemeralPayload(
+            interactionId,
+            interactionToken,
+            buildAllianceManagerPayload({ cfg, userId, isAuthorizedAdmin })
+          );
+          return;
+        }
+        if (action === 'config') {
+          if (!isAuthorizedAdmin) {
+            await this.replyEphemeral(interactionId, interactionToken, '🔒 Solo admins pueden configurar alianzas.');
+            return;
+          }
+          const maxAl = opts.has('max_alianzas')
+            ? Math.max(0, Math.min(20, Number(opts.get('max_alianzas'))))
+            : cfg.tribes?.maxAlliances ?? 1;
+          const createRoles = opts.has('rol_alianza')
+            ? Boolean(opts.get('rol_alianza'))
+            : cfg.tribes?.createAllianceRoles !== false;
+          discordGuildStore.updateGuildConfig(guildId, {
+            tribes: {
+              ...cfg.tribes,
+              maxAlliances: maxAl,
+              createAllianceRoles: createRoles
+            }
+          });
+          await refreshGuildTribePanel(this.token, guildId, this.customFetch || undefined);
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            `✅ Alianzas configuradas: Máx **${maxAl}** por tribu · Rol estético: **${createRoles ? 'ON' : 'OFF'}**.`
+          );
+          return;
+        }
+
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          let reply = '✅ Listo.';
+          if (action === 'proponer' || action === 'crear_directa') {
+            if (action === 'crear_directa' && !isAuthorizedAdmin) {
+              throw new Error('Solo administradores pueden crear alianzas directas sin aceptación.');
+            }
+            const toTribe = String(opts.get('tribu_destino') || '').trim();
+            if (!toTribe) throw new Error('Indica la tribu destino en `tribu_destino`.');
+            const res = await proposeTribeAlliance({
+              token: this.token,
+              guildId,
+              channelId,
+              actorUserId: userId,
+              fromTribeQuery: opts.get('tribu_origen') ? String(opts.get('tribu_origen')) : undefined,
+              toTribeQuery: toTribe,
+              proposedName: opts.get('nombre_alianza') ? String(opts.get('nombre_alianza')) : undefined,
+              immediate: action === 'crear_directa',
+              isAuthorizedAdmin,
+              fetchOverride: this.customFetch || undefined
+            });
+            reply = res.immediate
+              ? `🤝 Alianza directa creada entre **${res.fromTribe.name}** y **${res.toTribe.name}**${
+                  res.alliance?.roleId ? ` (<@&${res.alliance.roleId}>)` : ''
+                }.`
+              : `📨 Propuesta de alianza enviada de **${res.fromTribe.name}** hacia **${res.toTribe.name}**. El líder de **${res.toTribe.name}** puede aceptarla aquí o en el panel 🤝 Alianzas.`;
+          } else if (action === 'aceptar' || action === 'rechazar') {
+            reply = await respondTribeAllianceProposal({
+              token: this.token,
+              guildId,
+              clickerUserId: userId,
+              proposalId: opts.get('propuesta_id') ? String(opts.get('propuesta_id')) : undefined,
+              action: action === 'aceptar' ? 'accept' : 'decline',
+              isAuthorizedAdmin,
+              fetchOverride: this.customFetch || undefined
+            });
+          } else if (action === 'romper') {
+            reply = await breakTribeAlliance({
+              token: this.token,
+              guildId,
+              actorUserId: userId,
+              targetTribeQuery: opts.get('tribu_destino') ? String(opts.get('tribu_destino')) : undefined,
+              allianceId: opts.get('propuesta_id') ? String(opts.get('propuesta_id')) : undefined,
+              isAuthorizedAdmin,
+              fetchOverride: this.customFetch || undefined
+            });
+          }
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: reply },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ Error en /alianza: ${err instanceof Error ? err.message : 'Error'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cmdName === 'automod') {
+        if (!isAuthorizedAdmin) {
+          await this.replyEphemeral(interactionId, interactionToken, '🔒 Solo admins pueden configurar Auto-Mod.');
+          return;
+        }
+        const action = String(opts.get('accion') || 'estado').toLowerCase();
+        const am = cfg.autoMod;
+        let nextAm = { ...am };
+        if (action === 'activar') nextAm.enabled = true;
+        else if (action === 'desactivar') nextAm.enabled = false;
+        else if (action === 'antiscam')
+          nextAm = { ...nextAm, enabled: true, antiScamEnabled: opts.has('activado') ? Boolean(opts.get('activado')) : !am.antiScamEnabled };
+        else if (action === 'antiinvites')
+          nextAm = { ...nextAm, enabled: true, antiInviteEnabled: opts.has('activado') ? Boolean(opts.get('activado')) : !am.antiInviteEnabled };
+        else if (action === 'antispam')
+          nextAm = { ...nextAm, enabled: true, antiSpamEnabled: opts.has('activado') ? Boolean(opts.get('activado')) : !am.antiSpamEnabled };
+        else if (action === 'antiraid')
+          nextAm = { ...nextAm, enabled: true, antiRaidEnabled: opts.has('activado') ? Boolean(opts.get('activado')) : !am.antiRaidEnabled };
+        else if (action === 'palabras') {
+          const raw = String(opts.get('palabras') || '');
+          nextAm.blockedWords = raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+        } else if (action === 'timeout') {
+          nextAm.timeoutMinutes = Math.max(0, Math.min(1440, Number(opts.get('minutos') ?? 10)));
+        }
+
+        const saved = action === 'estado' ? cfg : discordGuildStore.updateGuildConfig(guildId, { autoMod: nextAm });
+        const curAm = saved.autoMod;
+        await this.replyEphemeral(
+          interactionId,
+          interactionToken,
+          `🛡️ **Auto-Mod:** ${curAm.enabled ? 'ON' : 'OFF'} · Anti-Scam: ${curAm.antiScamEnabled ? 'ON' : 'OFF'} · Anti-Invites: ${
+            curAm.antiInviteEnabled ? 'ON' : 'OFF'
+          } · Anti-Spam: ${curAm.antiSpamEnabled ? 'ON' : 'OFF'} · Anti-Raid: ${curAm.antiRaidEnabled ? 'ON' : 'OFF'} · Timeout: **${
+            curAm.timeoutMinutes
+          } min** · Palabras: **${curAm.blockedWords.length}**`
+        );
+        return;
+      }
+
+      if (cmdName === 'voz') {
+        const action = String(opts.get('accion') || 'info').toLowerCase();
+        if (action === 'info') {
+          const tv = cfg.tempVoice;
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            `🎧 **Salas Temporales:** ${tv.enabled ? 'ON' : 'OFF'} · Canal Creador: ${
+              tv.creatorChannelId ? `<#${tv.creatorChannelId}>` : 'No definido'
+            } · Plantilla: \`${tv.nameTemplate}\` · Salas activas: **${Object.keys(tv.activeChannels || {}).length}**`
+          );
+          return;
+        }
+        if (action === 'config') {
+          if (!isAuthorizedAdmin) {
+            await this.replyEphemeral(interactionId, interactionToken, '🔒 Solo admins pueden configurar el creador de salas de voz.');
+            return;
+          }
+          const saved = discordGuildStore.updateGuildConfig(guildId, {
+            tempVoice: {
+              ...cfg.tempVoice,
+              enabled: true,
+              ...(opts.get('canal_creador') ? { creatorChannelId: String(opts.get('canal_creador')) } : {}),
+              ...(opts.get('categoria') ? { categoryId: String(opts.get('categoria')) } : {}),
+              ...(opts.get('plantilla') ? { nameTemplate: String(opts.get('plantilla')) } : {}),
+              ...(opts.has('limite') ? { defaultUserLimit: Math.max(0, Math.min(99, Number(opts.get('limite')))) } : {})
+            }
+          });
+          await this.replyEphemeral(
+            interactionId,
+            interactionToken,
+            `✅ Salas Temporales configuradas: Creador ${
+              saved.tempVoice.creatorChannelId ? `<#${saved.tempVoice.creatorChannelId}>` : 'sin asignar'
+            } · Plantilla \`${saved.tempVoice.nameTemplate}\`.`
+          );
+          return;
+        }
+        try {
+          const opMap: Record<string, 'rename' | 'set_limit' | 'lock' | 'unlock'> = {
+            renombrar: 'rename',
+            limite: 'set_limit',
+            bloquear: 'lock',
+            abrir: 'unlock'
+          };
+          const mapped = opMap[action];
+          if (!mapped) throw new Error(`Acción desconocida en /voz: ${action}`);
+          const res = await this.modifyTempVoiceChannel({
+            guildId,
+            userId,
+            isAuthorizedAdmin,
+            action: mapped,
+            name: opts.get('nombre') ? String(opts.get('nombre')) : undefined,
+            limit: opts.has('limite') ? Number(opts.get('limite')) : undefined
+          });
+          await this.replyEphemeral(interactionId, interactionToken, res.message);
+        } catch (err: unknown) {
+          await this.replyEphemeral(interactionId, interactionToken, `⚠️ ${err instanceof Error ? err.message : 'Error en /voz'}`);
+        }
+        return;
+      }
+
+      if (cmdName === 'bienvenida') {
+        if (!isAuthorizedAdmin) {
+          await this.replyEphemeral(interactionId, interactionToken, '🔒 Solo admins pueden configurar bienvenidas y despedidas.');
+          return;
+        }
+        const action = String(opts.get('accion') || 'estado').toLowerCase();
+        if (action === 'probar') {
+          await this.replyEphemeral(interactionId, interactionToken, '🧪 Enviando mensajes de prueba...');
+          if (cfg.welcomeEnabled && cfg.welcomeChannelId) {
+            await this.handleMemberJoin({ guild_id: guildId, user }, true);
+          }
+          if (cfg.goodbyeEnabled && cfg.goodbyeChannelId) {
+            await this.handleMemberLeave({ guild_id: guildId, user }, true);
+          }
+          return;
+        }
+        const patch: Partial<IDiscordGuildConfig> = {};
+        if (action === 'activar_entrada') {
+          patch.welcomeEnabled = true;
+          if (opts.get('canal_entrada')) patch.welcomeChannelId = String(opts.get('canal_entrada'));
+        } else if (action === 'desactivar_entrada') {
+          patch.welcomeEnabled = false;
+        } else if (action === 'activar_salida') {
+          patch.goodbyeEnabled = true;
+          if (opts.get('canal_salida')) patch.goodbyeChannelId = String(opts.get('canal_salida'));
+        } else if (action === 'desactivar_salida') {
+          patch.goodbyeEnabled = false;
+        } else if (action === 'banner') {
+          patch.welcomeSendBanner = opts.has('banner_activo') ? Boolean(opts.get('banner_activo')) : !cfg.welcomeSendBanner;
+        } else if (action === 'textos') {
+          if (opts.get('titulo')) patch.welcomeTitle = String(opts.get('titulo'));
+          if (opts.get('mensaje')) patch.welcomeMessage = String(opts.get('mensaje'));
+        }
+        const saved = Object.keys(patch).length > 0 ? discordGuildStore.updateGuildConfig(guildId, patch) : cfg;
+        await this.replyEphemeral(
+          interactionId,
+          interactionToken,
+          `👋 **Entradas:** ${saved.welcomeEnabled ? 'ON' : 'OFF'} (${saved.welcomeChannelId ? `<#${saved.welcomeChannelId}>` : 'sin canal'}) · Banner: ${
+            saved.welcomeSendBanner ? 'ON' : 'OFF'
+          }\n🚪 **Salidas:** ${saved.goodbyeEnabled ? 'ON' : 'OFF'} (${saved.goodbyeChannelId ? `<#${saved.goodbyeChannelId}>` : 'sin canal'})`
+        );
+        return;
+      }
+
+      if (cmdName === 'ayuda') {
+        const topic = opts.get('tema') ? String(opts.get('tema')) : 'todo';
+        await this.replyEphemeralPayload(interactionId, interactionToken, {
+          embeds: [this.buildPlayerHelpEmbed(isAuthorizedAdmin, topic)]
+        });
         return;
       }
     }
@@ -5646,6 +6737,24 @@ export class DiscordGatewayBotService {
         return;
       }
 
+      if (cid === 'alpha_tribe_open_manage') {
+        await this.replyEphemeralPayload(
+          interactionId,
+          interactionToken,
+          buildTribeManageEphemeralPayload({ cfg, userId, isAuthorizedAdmin })
+        );
+        return;
+      }
+
+      if (cid === 'alpha_tribe_open_alliances') {
+        await this.replyEphemeralPayload(
+          interactionId,
+          interactionToken,
+          buildAllianceManagerPayload({ cfg, userId, isAuthorizedAdmin })
+        );
+        return;
+      }
+
       if (cid === 'alpha_tribe_open_assign') {
         const isLeaderOfAny = (cfg.tribes?.entries || []).some((t) => t.leaderId === userId);
         if (!isAuthorizedAdmin && !isLeaderOfAny) {
@@ -5661,21 +6770,229 @@ export class DiscordGatewayBotService {
       }
 
       if (cid === 'alpha_tribe_list_public') {
-        const entries = cfg.tribes?.entries || [];
-        const txt =
-          entries.length === 0
-            ? 'ℹ️ Todavía no hay tribus registradas en este servidor. Pulsa **🛡️ Registrar Tribu** para crear la primera.'
-            : `📋 **Tribus registradas (${entries.length}):**\n` +
-              entries
-                .slice(0, 15)
-                .map(
-                  (t) =>
-                    `• **${t.name}** ${t.roleId ? `<@&${t.roleId}>` : ''} — ${t.memberIds.length} miembro(s): ${t.memberIds
-                      .map((m) => `<@${m}>`)
-                      .join(', ')}`
-                )
-                .join('\n');
+        const txt = formatTribesAndAlliancesSummary(cfg);
         await this.replyEphemeral(interactionId, interactionToken, txt.slice(0, 1950));
+        return;
+      }
+
+      if (cid.startsWith('alpha_tribe_open_color:')) {
+        const tribeId = cid.slice('alpha_tribe_open_color:'.length);
+        const tr = (cfg.tribes?.entries || []).find((t) => t.id === tribeId);
+        if (!tr) {
+          await this.replyEphemeral(interactionId, interactionToken, '⚠️ Tribu no encontrada.');
+          return;
+        }
+        if (!isAuthorizedAdmin && tr.leaderId !== userId) {
+          await this.replyEphemeral(interactionId, interactionToken, '🔒 Solo el líder o un admin puede cambiar el color.');
+          return;
+        }
+        await this.openDiscordModal(interactionId, interactionToken, buildTribeColorModalPayload(tribeId));
+        return;
+      }
+
+      if (cid.startsWith('alpha_tribe_user_add:')) {
+        const tribeId = cid.slice('alpha_tribe_user_add:'.length);
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const res = await assignMembersToTribe({
+            token: this.token,
+            guildId,
+            botId: this.status.botId,
+            actorUserId: userId,
+            tribeId,
+            memberList: vals,
+            createIfMissing: false,
+            isAuthorizedAdmin,
+            fetchOverride: this.customFetch || undefined
+          });
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            {
+              content:
+                `✅ Miembros añadidos a **${res.tribe.name}** (${res.tribe.memberIds.length}/${cfg.tribes?.maxMembers || 3}): ${res.assignedUserIds
+                  .map((m) => `<@${m}>`)
+                  .join(', ')}.` +
+                (res.failedAssignments.length
+                  ? `\n⚠️ Error de rol con: ${res.failedAssignments.map((f) => `<@${f.userId}>`).join(', ')}`
+                  : '')
+            },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ ${err instanceof Error ? err.message : 'No se pudo añadir miembros.'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cid.startsWith('alpha_tribe_user_remove:')) {
+        const tribeId = cid.slice('alpha_tribe_user_remove:'.length);
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const res = await removeMembersFromTribe({
+            token: this.token,
+            guildId,
+            actorUserId: userId,
+            tribeId,
+            memberList: vals,
+            isAuthorizedAdmin,
+            fetchOverride: this.customFetch || undefined
+          });
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            {
+              content: `➖ Retirados de **${res.tribe.name}**: ${res.removedUserIds.map((m) => `<@${m}>`).join(', ') || 'ninguno'}.`
+            },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ ${err instanceof Error ? err.message : 'No se pudo retirar miembros.'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cid.startsWith('alpha_tribe_disband:')) {
+        const tribeId = cid.slice('alpha_tribe_disband:'.length);
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const msg = await disbandGuildTribe({
+            token: this.token,
+            guildId,
+            actorUserId: userId,
+            tribeId,
+            isAuthorizedAdmin,
+            fetchOverride: this.customFetch || undefined
+          });
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: msg },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ ${err instanceof Error ? err.message : 'No se pudo disolver la tribu.'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cid.startsWith('alpha_alliance_propose_select:')) {
+        const fromTribeId = cid.slice('alpha_alliance_propose_select:'.length);
+        const toTribeId = vals[0] || '';
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const res = await proposeTribeAlliance({
+            token: this.token,
+            guildId,
+            channelId,
+            actorUserId: userId,
+            fromTribeQuery: fromTribeId,
+            toTribeQuery: toTribeId,
+            immediate: false,
+            isAuthorizedAdmin,
+            fetchOverride: this.customFetch || undefined
+          });
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            {
+              content: `📨 Propuesta de alianza enviada de **${res.fromTribe.name}** hacia **${res.toTribe.name}**.`
+            },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ ${err instanceof Error ? err.message : 'No se pudo proponer la alianza.'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cid.startsWith('alpha_alliance_break_select:')) {
+        const allianceId = vals[0] || '';
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const msg = await breakTribeAlliance({
+            token: this.token,
+            guildId,
+            actorUserId: userId,
+            allianceId,
+            isAuthorizedAdmin,
+            fetchOverride: this.customFetch || undefined
+          });
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: msg },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ ${err instanceof Error ? err.message : 'No se pudo romper la alianza.'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (cid.startsWith('alpha_alliance_accept:') || cid.startsWith('alpha_alliance_decline:')) {
+        const isAccept = cid.startsWith('alpha_alliance_accept:');
+        const proposalId = cid.split(':')[1] || '';
+        const msg = await respondTribeAllianceProposal({
+          token: this.token,
+          guildId,
+          clickerUserId: userId,
+          proposalId,
+          action: isAccept ? 'accept' : 'decline',
+          isAuthorizedAdmin,
+          fetchOverride: this.customFetch || undefined
+        });
+        await this.replyEphemeral(interactionId, interactionToken, msg);
         return;
       }
 
@@ -6016,7 +7333,7 @@ export class DiscordGatewayBotService {
                 {
                   type: 4,
                   custom_id: 'stream_message',
-                  label: 'Mensaje personalizado ({streamer} {platform} {url})',
+                  label: 'Mensaje personalizado ({streamer} {url})',
                   style: 2,
                   value: '🔴 **{streamer}** está en directo en **{platform}** {mention}\n**{title}**\n{url}',
                   required: false
@@ -6624,6 +7941,42 @@ export class DiscordGatewayBotService {
             this.status.botId || String(data.application_id || ''),
             interactionToken,
             { content: `⚠️ No se pudo asignar el rol: ${err instanceof Error ? err.message : 'Error'}` },
+            this.customFetch || undefined
+          );
+        }
+        return;
+      }
+
+      if (modalId.startsWith('alpha_tribe_modal_color:')) {
+        const tribeId = modalId.slice('alpha_tribe_modal_color:'.length);
+        const colorHex = (fields.get('tribe_color') || '').trim();
+        await DiscordExecutor.respondInteraction(
+          interactionId,
+          interactionToken,
+          { type: 5, data: { flags: 64 } },
+          this.customFetch || undefined
+        );
+        try {
+          const res = await updateGuildTribeColor({
+            token: this.token,
+            guildId,
+            actorUserId: userId,
+            tribeId,
+            colorHex,
+            isAuthorizedAdmin,
+            fetchOverride: this.customFetch || undefined
+          });
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `🎨 Color de **${res.tribe.name}** actualizado a \`${res.colorHex}\`.` },
+            this.customFetch || undefined
+          );
+        } catch (err: unknown) {
+          await DiscordExecutor.editOriginalInteractionResponse(
+            this.status.botId || String(data.application_id || ''),
+            interactionToken,
+            { content: `⚠️ ${err instanceof Error ? err.message : 'No se pudo cambiar el color.'}` },
             this.customFetch || undefined
           );
         }

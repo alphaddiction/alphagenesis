@@ -428,6 +428,123 @@ async function runTests() {
     );
     assert.ok(botReply);
 
+    // 5. Verificar /ayuda + lectura comunitaria para jugadores sin admin y bloqueo estricto de /automod y modales <= 45 chars
+    const repoRootDir = path.resolve(__dirname, '..', '..', '..');
+    const discordDir = path.join(repoRootDir, 'core', 'action-os', 'discord');
+    for (const fileName of fs.readdirSync(discordDir)) {
+      if (!fileName.endsWith('.ts')) continue;
+      const src = fs.readFileSync(path.join(discordDir, fileName), 'utf8');
+      const labelMatches = [...src.matchAll(/label:\s*'([^']+)'/g)];
+      for (const m of labelMatches) {
+        assert.ok(
+          m[1].length >= 1 && m[1].length <= 45,
+          `Label > 45 chars en ${fileName}: "${m[1]}" (${m[1].length})`
+        );
+      }
+    }
+
+    // Jugador normal puede usar /ayuda y /tablon listar pero NO /automod
+    const beforeHelpCalls = apiCalls.length;
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '980000000000000001',
+      token: 'tok_help_player',
+      type: 2,
+      guild_id: '333333333333333333',
+      channel_id: '444444444444444444',
+      member: { user: { id: '799000000000000001', username: 'PlayerTest' }, roles: [], permissions: '0' },
+      data: { name: 'ayuda', options: [] }
+    });
+    const helpReply = apiCalls
+      .slice(beforeHelpCalls)
+      .find((c) => c.url.includes('/interactions/980000000000000001/'));
+    const helpData = (helpReply?.body?.data || {}) as { embeds?: unknown[] };
+    assert.ok(Array.isArray(helpData.embeds) && helpData.embeds.length === 1);
+
+    const beforePlayerTablonCalls = apiCalls.length;
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '980000000000000002',
+      token: 'tok_tablon_list_player',
+      type: 2,
+      guild_id: '333333333333333333',
+      channel_id: '444444444444444444',
+      member: { user: { id: '799000000000000001', username: 'PlayerTest' }, roles: [], permissions: '0' },
+      data: { name: 'tablon', options: [{ name: 'accion', value: 'listar' }] }
+    });
+    const tablonListReply = apiCalls
+      .slice(beforePlayerTablonCalls)
+      .find((c) => c.url.includes('/interactions/980000000000000002/'));
+    const tablonData = (tablonListReply?.body?.data || {}) as { content?: string };
+    assert.strictEqual(String(tablonData.content || '').includes('🔒'), false);
+
+    const beforePlayerAutomodCalls = apiCalls.length;
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '980000000000000003',
+      token: 'tok_automod_blocked',
+      type: 2,
+      guild_id: '333333333333333333',
+      channel_id: '444444444444444444',
+      member: { user: { id: '799000000000000001', username: 'PlayerTest' }, roles: [], permissions: '0' },
+      data: { name: 'automod', options: [{ name: 'accion', value: 'activar' }] }
+    });
+    const automodBlockedReply = apiCalls
+      .slice(beforePlayerAutomodCalls)
+      .find((c) => c.url.includes('/interactions/980000000000000003/'));
+    const automodData = (automodBlockedReply?.body?.data || {}) as { content?: string };
+    assert.ok(String(automodData.content || '').includes('🔒'));
+
+    // Admin sí activa AutoMod por slash command /automod
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '980000000000000004',
+      token: 'tok_automod_admin',
+      type: 2,
+      guild_id: '333333333333333333',
+      channel_id: '444444444444444444',
+      member: { user: { id: '700000000000000007', username: 'ModConRol' }, roles: ['888111222333444555'], permissions: '0' },
+      data: { name: 'automod', options: [{ name: 'accion', value: 'antiscam' }, { name: 'activado', value: true }] }
+    });
+    assert.strictEqual(discordGuildStore.getGuildConfig('333333333333333333').autoMod.enabled, true);
+
+    // Jugador normal pidiendo por chat gestionar su tribu SÍ puede entrar sin admin (isSafePlayerToolIntent)
+    aiPromptInvoked = false;
+    await gateway.dispatchGatewayEvent('MESSAGE_CREATE', {
+      guild_id: '333333333333333333',
+      channel_id: '444444444444444444',
+      author: { id: '799000000000000001', username: 'PlayerTest' },
+      member: { roles: [], permissions: '0' },
+      content: '!alpha registra mi tribu Raptores'
+    });
+    assert.strictEqual(aiPromptInvoked, true);
+
+    // Las herramientas de chat de jugador permiten tribus/alianzas/comunidad pero bloquean herramientas admin
+    const { DISCORD_PLAYER_CHAT_TOOLS } = await import('../discord/discord-gateway-bot');
+    assert.deepStrictEqual(
+      DISCORD_PLAYER_CHAT_TOOLS.map((t) => t.name),
+      ['discord_player_tribes', 'discord_manage_alliances', 'discord_player_community']
+    );
+    await assert.rejects(
+      async () =>
+        await (gateway as any).executeScopedToolInDiscord({
+          guildId: '333333333333333333',
+          channelId: '444444444444444444',
+          moderatorId: '799000000000000001',
+          isAuthorizedAdmin: false,
+          toolName: 'discord_manage_channels',
+          args: { operation: 'create', name: 'ilegal' },
+          attachmentsOut: []
+        }),
+      /Permiso denegado/
+    );
+    const helpToolRes = (await (gateway as any).executeScopedToolInDiscord({
+      guildId: '333333333333333333',
+      channelId: '444444444444444444',
+      moderatorId: '799000000000000001',
+      isAuthorizedAdmin: false,
+      toolName: 'discord_player_community',
+      args: { operation: 'help' },
+      attachmentsOut: []
+    })) as { help?: { title?: string } };
+    assert.ok(String(helpToolRes?.help?.title || '').includes('Guía'));
+
     // Detección limpia de error 4014 Disallowed Intents
     mockSocket.onclose?.({ code: 4014, reason: 'Disallowed intent(s)' });
     assert.strictEqual(gateway.getStatus().intentsError, true);
@@ -435,7 +552,7 @@ async function runTests() {
 
     gateway.stop(true);
 
-    // 5. Verificar una vez más privacidad absoluta en README.md y HelpConsentsModal.tsx
+    // 6. Verificar una vez más privacidad absoluta en README.md y HelpConsentsModal.tsx
     const rootDir = path.resolve(__dirname, '..', '..', '..');
     assert.strictEqual(/discord/i.test(fs.readFileSync(path.join(rootDir, 'README.md'), 'utf8')), false);
     assert.strictEqual(

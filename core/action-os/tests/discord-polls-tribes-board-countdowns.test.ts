@@ -710,13 +710,199 @@ async function runTests(): Promise<void> {
       .find((c) => c.url.includes('/interactions/930000000000000004/'));
     assert.ok(String(listReplyCall?.body?.data?.content || '').includes('Sombras Tek'));
 
+    // --- Test v0.1.23: Botón Mi Tribu (User Select add / String Select remove / Color Modal) + Alianzas ---
+    const {
+      buildTribeRegistrationPanelPayload,
+      buildTribeRegisterModalPayload,
+      buildTribeAssignModalPayload,
+      buildTribeColorModalPayload,
+      createGuildTribe: createTribeFn
+    } = await import('../discord/discord-advanced-features');
+
+    // Validar que todos los modales de tribus tienen labels <= 45 chars (requisito estricto Discord API)
+    for (const modal of [
+      buildTribeRegisterModalPayload(),
+      buildTribeAssignModalPayload(),
+      buildTribeColorModalPayload(modalTribe!.id)
+    ]) {
+      const rows = (modal.components as Array<{ components: Array<{ label: string }> }>) || [];
+      for (const r of rows) {
+        for (const inp of r.components || []) {
+          assert.ok(inp.label.length >= 1 && inp.label.length <= 45, `Modal label too long (${inp.label.length}): ${inp.label}`);
+        }
+      }
+    }
+
+    const panel5 = buildTribeRegistrationPanelPayload(discordGuildStore.getGuildConfig(guildId));
+    const panelButtons = (panel5.components[0] as { components: Array<{ custom_id: string }> }).components;
+    assert.ok(panelButtons.some((b) => b.custom_id === 'alpha_tribe_open_manage'));
+    assert.ok(panelButtons.some((b) => b.custom_id === 'alpha_tribe_open_alliances'));
+
+    // Click en Mi Tribu devuelve User Select (type 5) + String Select (type 3) + botón Color
+    const beforeManageClick = apiCalls.length;
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '930000000000000010',
+      token: 'tok_tribe_manage',
+      type: 3,
+      guild_id: guildId,
+      channel_id: chId,
+      member: { user: { id: player1, username: 'Jugador1' }, roles: [], permissions: '0' },
+      data: { custom_id: 'alpha_tribe_open_manage' }
+    });
+    const manageReply = apiCalls
+      .slice(beforeManageClick)
+      .find((c) => c.url.includes('/interactions/930000000000000010/'));
+    const manageRows = (manageReply?.body?.data?.components as Array<{ components: Array<{ custom_id?: string; type: number }> }>) || [];
+    assert.ok(manageRows.some((r) => r.components.some((c) => c.type === 5 && c.custom_id === `alpha_tribe_user_add:${modalTribe!.id}`)));
+    assert.ok(manageRows.some((r) => r.components.some((c) => c.type === 3 && c.custom_id === `alpha_tribe_user_remove:${modalTribe!.id}`)));
+
+    // Líder añade tercer jugador mediante User Select y luego intenta añadir un cuarto (debe bloquear por maxMembers=3)
+    const player3 = '300000000000000033';
+    const player4 = '300000000000000044';
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '930000000000000011',
+      token: 'tok_user_add_ok',
+      type: 3,
+      guild_id: guildId,
+      channel_id: chId,
+      member: { user: { id: player1, username: 'Jugador1' }, roles: [], permissions: '0' },
+      data: { custom_id: `alpha_tribe_user_add:${modalTribe!.id}`, values: [player3] }
+    });
+    assert.ok(
+      discordGuildStore
+        .getGuildConfig(guildId)
+        .tribes.entries.find((t) => t.id === modalTribe!.id)!
+        .memberIds.includes(player3)
+    );
+    assert.ok(ensureMemberRoles(player3).has(modalTribe!.roleId!));
+
+    const beforeLimitExceed = apiCalls.length;
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '930000000000000012',
+      token: 'tok_user_add_limit',
+      type: 3,
+      guild_id: guildId,
+      channel_id: chId,
+      member: { user: { id: player1, username: 'Jugador1' }, roles: [], permissions: '0' },
+      data: { custom_id: `alpha_tribe_user_add:${modalTribe!.id}`, values: [player4] }
+    });
+    assert.strictEqual(
+      discordGuildStore
+        .getGuildConfig(guildId)
+        .tribes.entries.find((t) => t.id === modalTribe!.id)!
+        .memberIds.includes(player4),
+      false
+    );
+    assert.ok(
+      apiCalls
+        .slice(beforeLimitExceed)
+        .some((c) => c.method === 'PATCH' && c.url.includes('/webhooks/') && String(c.body?.content || '').includes('⚠️'))
+    );
+
+    // Líder cambia color de tribu por modal
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '930000000000000013',
+      token: 'tok_tribe_color',
+      type: 5,
+      guild_id: guildId,
+      channel_id: chId,
+      member: { user: { id: player1, username: 'Jugador1' }, roles: [], permissions: '0' },
+      data: {
+        custom_id: `alpha_tribe_modal_color:${modalTribe!.id}`,
+        components: [{ components: [{ custom_id: 'tribe_color', value: '#ef4444' }] }]
+      }
+    });
+    assert.strictEqual(
+      discordGuildStore.getGuildConfig(guildId).tribes.entries.find((t) => t.id === modalTribe!.id)?.colorHex,
+      '#ef4444'
+    );
+
+    // Crear segunda tribu para probar flujo completo de Alianzas (/alianza proponer -> aceptar -> romper)
+    const allyTribe = await createTribeFn({
+      token: 'test-token',
+      guildId,
+      founderUserId: player4,
+      name: 'Norte Tek',
+      memberList: [player4],
+      isAuthorizedAdmin: false,
+      fetchOverride: mockFetch as any
+    });
+
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '930000000000000014',
+      token: 'tok_ally_propose',
+      type: 2,
+      guild_id: guildId,
+      channel_id: chId,
+      member: { user: { id: player1, username: 'Jugador1' }, roles: [], permissions: '0' },
+      data: {
+        name: 'alianza',
+        options: [
+          { name: 'accion', value: 'proponer' },
+          { name: 'tribu_destino', value: 'Norte Tek' }
+        ]
+      }
+    });
+    const pendingProposals = discordGuildStore.getGuildConfig(guildId).tribes.allianceProposals || [];
+    assert.strictEqual(pendingProposals.length, 1);
+
+    // Líder de Norte Tek acepta por botón
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '930000000000000015',
+      token: 'tok_ally_accept',
+      type: 3,
+      guild_id: guildId,
+      channel_id: chId,
+      member: { user: { id: player4, username: 'Jugador4' }, roles: [], permissions: '0' },
+      data: { custom_id: `alpha_alliance_accept:${pendingProposals[0].id}` }
+    });
+    const activeAlliances = discordGuildStore.getGuildConfig(guildId).tribes.alliances || [];
+    assert.strictEqual(activeAlliances.length, 1);
+    assert.ok(activeAlliances[0].roleId);
+    assert.ok(ensureMemberRoles(player1).has(activeAlliances[0].roleId!));
+    assert.ok(ensureMemberRoles(player4).has(activeAlliances[0].roleId!));
+    assert.ok(allyTribe.id.length > 0);
+
+    // Romper alianza con /alianza
+    await gateway.dispatchGatewayEvent('INTERACTION_CREATE', {
+      id: '930000000000000016',
+      token: 'tok_ally_break',
+      type: 2,
+      guild_id: guildId,
+      channel_id: chId,
+      member: { user: { id: player4, username: 'Jugador4' }, roles: [], permissions: '0' },
+      data: {
+        name: 'alianza',
+        options: [
+          { name: 'accion', value: 'romper' },
+          { name: 'tribu_destino', value: 'Sombras Tek' }
+        ]
+      }
+    });
+    assert.strictEqual((discordGuildStore.getGuildConfig(guildId).tribes.alliances || []).length, 0);
+
     gateway.stop(true);
 
     const slashDefs = buildSlashCommandDefinitions();
-    assert.ok(slashDefs.some((c: { name: string }) => c.name === 'encuesta'));
-    assert.ok(slashDefs.some((c: { name: string }) => c.name === 'tribu'));
-    assert.ok(slashDefs.some((c: { name: string }) => c.name === 'tablon'));
-    assert.ok(slashDefs.some((c: { name: string }) => c.name === 'cuentatras'));
+    for (const cmdName of [
+      'encuesta',
+      'tribu',
+      'tablon',
+      'cuentatras',
+      'alianza',
+      'automod',
+      'voz',
+      'bienvenida',
+      'ayuda'
+    ]) {
+      assert.ok(slashDefs.some((c: { name: string }) => c.name === cmdName), `Missing slash command /${cmdName}`);
+    }
+    for (const def of slashDefs as Array<{ name: string; options?: Array<{ name: string }> }>) {
+      assert.match(def.name, /^[a-z0-9_-]{1,32}$/);
+      for (const opt of def.options || []) {
+        assert.match(opt.name, /^[a-z0-9_-]{1,32}$/, `Invalid option name /${def.name} ${opt.name}`);
+      }
+    }
 
     console.log('✅ ALL DISCORD POLLS + TEMP ROLES + TRIBES + BOARD + LIVE COUNTDOWN TESTS PASSED');
   } finally {

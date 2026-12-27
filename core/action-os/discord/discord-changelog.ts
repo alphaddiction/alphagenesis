@@ -17,6 +17,16 @@ export interface IDiscordReleaseChangelogEntry {
  */
 export const DISCORD_RELEASE_NOTES: IDiscordReleaseChangelogEntry[] = [
   {
+    version: '0.1.23',
+    date: '2026-12-27',
+    title: 'Tribus Interactivas v2, Alianzas y Paridad Total Comandos ↔ Chat',
+    highlights: [
+      '🛡️ **Panel de Tribus Renovado (`/tribu` y Botones):** Nuevo botón **🎛️ Mi Tribu / Miembros** con selector nativo de jugadores Discord para añadir o quitar compañeros al instante respetando el máximo por tribu, **🎨 Color** en modal, **🤝 Alianzas** y **📋 Ver Tribus**. Corregido el límite de 45 caracteres de Discord en todos los modales.',
+      '🤝 **Sistema Completo de Alianzas (`/alianza`, Botones y @Alpha):** Propón, acepta, rechaza o rompe alianzas entre tribus registradas con rol estético automático abajo en la jerarquía y límite configurable (`max_alianzas` y canal log opcional).',
+      '🗣️ **Paridad Total Comandos `/` ↔ Chat Natural + Acceso Jugadores:** Añadidos `/alianza`, `/automod`, `/voz`, `/bienvenida` y `/ayuda`; lectura habilitada en `/faq listar`, `/encuesta listar`, `/tablon listar` y `/cuentatras listar`; y herramientas seguras para que los jugadores gestionen sus propias tribus, alianzas, tablón y sala de voz desde el chat sin permisos admin.'
+    ]
+  },
+  {
     version: '0.1.19',
     date: '2026-12-26',
     title: 'Panel Interactivo de Tribus con Botones y Registro Directo',

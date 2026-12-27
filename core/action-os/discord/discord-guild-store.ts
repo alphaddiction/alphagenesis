@@ -179,6 +179,7 @@ export interface IDiscordTribeRecord {
   leaderId: string;
   memberIds: string[];
   roleId?: string;
+  colorHex?: string;
   cosmeticOnly?: boolean;
   textChannelId?: string;
   voiceChannelId?: string;
@@ -186,9 +187,32 @@ export interface IDiscordTribeRecord {
   createdAt: string;
 }
 
+export interface IDiscordAllianceRecord {
+  id: string;
+  name: string;
+  tribeIds: string[];
+  roleId?: string;
+  createdByUserId: string;
+  createdAt: string;
+}
+
+export interface IDiscordAllianceProposal {
+  id: string;
+  fromTribeId: string;
+  toTribeId: string;
+  proposerUserId: string;
+  proposedName?: string;
+  channelId?: string;
+  messageId?: string;
+  createdAt: string;
+}
+
 export interface IDiscordTribeSettings {
   enabled: boolean;
   maxMembers: number;
+  maxAlliances?: number;
+  createAllianceRoles?: boolean;
+  requireInviteAccept?: boolean;
   categoryId?: string;
   allowTextChannel: boolean;
   allowVoiceChannel: boolean;
@@ -198,6 +222,8 @@ export interface IDiscordTribeSettings {
   panelMessageId?: string;
   logChannelId?: string;
   entries: IDiscordTribeRecord[];
+  alliances?: IDiscordAllianceRecord[];
+  allianceProposals?: IDiscordAllianceProposal[];
 }
 
 export interface IDiscordBoardPost {
@@ -365,10 +391,15 @@ export function createDefaultTribeSettings(): IDiscordTribeSettings {
   return {
     enabled: true,
     maxMembers: 3,
+    maxAlliances: 1,
+    createAllianceRoles: true,
+    requireInviteAccept: false,
     allowTextChannel: false,
     allowVoiceChannel: false,
     cosmeticBottomRole: true,
-    entries: []
+    entries: [],
+    alliances: [],
+    allianceProposals: []
   };
 }
 
@@ -593,7 +624,13 @@ function mergeGuildConfig(
     ...(patch.tribes || {}),
     entries: Array.isArray(patch.tribes?.entries)
       ? patch.tribes.entries
-      : current.tribes?.entries || []
+      : current.tribes?.entries || [],
+    alliances: Array.isArray(patch.tribes?.alliances)
+      ? patch.tribes.alliances
+      : current.tribes?.alliances || [],
+    allianceProposals: Array.isArray(patch.tribes?.allianceProposals)
+      ? patch.tribes.allianceProposals
+      : current.tribes?.allianceProposals || []
   };
 
   const nextCommunityBoard: IDiscordCommunityBoardSettings = {

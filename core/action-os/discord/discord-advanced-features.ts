@@ -2,6 +2,8 @@ import { DiscordExecutor, DiscordFetchProvider } from '../executors/discord-exec
 import { DiscordBannerEngine, DiscordBannerTheme } from './discord-banner-engine';
 import {
   discordGuildStore,
+  IDiscordAllianceProposal,
+  IDiscordAllianceRecord,
   IDiscordBoardPost,
   IDiscordGuildConfig,
   IDiscordLiveCountdown,
@@ -1137,28 +1139,39 @@ export function buildTribeRegistrationPanelPayload(cfg: IDiscordGuildConfig): {
   components: unknown[];
 } {
   const maxMembers = Math.max(1, Number(cfg.tribes?.maxMembers || 3));
+  const maxAlliances = Math.max(0, Number(cfg.tribes?.maxAlliances ?? 1));
   const totalTribes = (cfg.tribes?.entries || []).length;
+  const totalAlliances = (cfg.tribes?.alliances || []).length;
   const usesChannels = Boolean(cfg.tribes?.allowTextChannel || cfg.tribes?.allowVoiceChannel);
 
   return {
     embeds: [
       {
-        title: `🛡️ Registro de Tribus · ${cfg.guildName || 'Servidor'}`,
+        title: `🛡️ Registro de Tribus y Alianzas · ${cfg.guildName || 'Servidor'}`,
         description:
-          'Pulsa **Registrar Tribu** para crear el **rol estético oficial** de tu tribu y recibirlo al instante.\n' +
-          `• Puedes registrarte solo (**1 jugador**) o indicar una lista de compañeros (**hasta ${maxMembers}** miembros).\n` +
-          '• Los administradores también pueden asignar o añadir jugadores a cualquier tribu desde los botones.',
+          'Pulsa **🛡️ Registrar Tribu** para crear el **rol estético oficial** de tu tribu y recibirlo al instante.\n' +
+          `• Usa **🎛️ Mi Tribu / Miembros** para añadir o quitar compañeros directamente desde la lista de Discord (**hasta ${maxMembers}**).\n` +
+          `• Usa **🤝 Alianzas** para proponer, aceptar o romper alianzas con otras tribus (**máx. ${maxAlliances}** por tribu).`,
         color: 0x10b981,
         fields: [
           { name: '👥 Límite por tribu', value: `Hasta **${maxMembers}** miembros`, inline: true },
           {
-            name: '🎨 Rol generado',
-            value: usesChannels ? 'Rol de tribu + canales privados' : 'Rol estético abajo en la jerarquía',
+            name: '🤝 Alianzas',
+            value: maxAlliances > 0 ? `Hasta **${maxAlliances}** por tribu` : 'Desactivadas',
             inline: true
           },
-          { name: '📋 Tribus registradas', value: `**${totalTribes}** tribus`, inline: true }
+          {
+            name: '📋 Registradas',
+            value: `**${totalTribes}** tribus · **${totalAlliances}** alianzas`,
+            inline: true
+          },
+          {
+            name: '🎨 Rol generado',
+            value: usesChannels ? 'Rol de tribu + canales privados' : 'Rol estético abajo en la jerarquía',
+            inline: false
+          }
         ],
-        footer: { text: 'Alpha Tribus · Pulsa un botón para empezar' }
+        footer: { text: 'Alpha Tribus & Alianzas · También disponible con /tribu, /alianza o mencionando a @Alpha' }
       }
     ],
     components: [
@@ -1174,8 +1187,20 @@ export function buildTribeRegistrationPanelPayload(cfg: IDiscordGuildConfig): {
           {
             type: 2,
             style: 1,
-            label: '👥 Añadir / Dar Rol a Tribu',
+            label: '🎛️ Mi Tribu / Miembros',
+            custom_id: 'alpha_tribe_open_manage'
+          },
+          {
+            type: 2,
+            style: 2,
+            label: '👥 Dar Rol (Lista)',
             custom_id: 'alpha_tribe_open_assign'
+          },
+          {
+            type: 2,
+            style: 1,
+            label: '🤝 Alianzas',
+            custom_id: 'alpha_tribe_open_alliances'
           },
           {
             type: 2,
@@ -1187,6 +1212,339 @@ export function buildTribeRegistrationPanelPayload(cfg: IDiscordGuildConfig): {
       }
     ]
   };
+}
+
+export function buildTribeManageEphemeralPayload(params: {
+  cfg: IDiscordGuildConfig;
+  userId: string;
+  isAuthorizedAdmin: boolean;
+  tribeIdOverride?: string;
+}): Record<string, unknown> {
+  const entries = params.cfg.tribes?.entries || [];
+  const alliances = params.cfg.tribes?.alliances || [];
+  const maxMembers = Math.max(1, Number(params.cfg.tribes?.maxMembers || 3));
+
+  const targetTribe = params.tribeIdOverride
+    ? entries.find((t) => t.id === params.tribeIdOverride)
+    : entries.find((t) => t.leaderId === params.userId) ||
+      entries.find((t) => t.memberIds.includes(params.userId));
+
+  if (!targetTribe) {
+    return {
+      embeds: [
+        {
+          title: '🛡️ No perteneces a ninguna tribu aún',
+          description:
+            'Pulsa **🛡️ Registrar Tribu** en el panel principal (o escribe `/tribu accion:Crear tribu / rol estético nombre:TuTribu`) para crear tu tribu al instante.',
+          color: 0xf59e0b
+        }
+      ],
+      components: [
+        {
+          type: 1,
+          components: [
+            {
+              type: 2,
+              style: 3,
+              label: '🛡️ Registrar Mi Tribu Ahora',
+              custom_id: 'alpha_tribe_open_register'
+            },
+            {
+              type: 2,
+              style: 2,
+              label: '📋 Ver Tribus',
+              custom_id: 'alpha_tribe_list_public'
+            }
+          ]
+        }
+      ]
+    };
+  }
+
+  const isLeaderOrAdmin = targetTribe.leaderId === params.userId || params.isAuthorizedAdmin;
+  const tribeAlliances = alliances.filter((a) => a.tribeIds.includes(targetTribe.id));
+  const alliedNames = tribeAlliances.map((a) => {
+    const otherId = a.tribeIds.find((id) => id !== targetTribe.id);
+    const other = entries.find((t) => t.id === otherId);
+    return `${other?.name || a.name}${a.roleId ? ` (<@&${a.roleId}>)` : ''}`;
+  });
+
+  const remainingSlots = Math.max(0, maxMembers - targetTribe.memberIds.length);
+  const removableIds = targetTribe.memberIds.filter(
+    (id) => params.isAuthorizedAdmin || id !== targetTribe.leaderId
+  );
+
+  const embed = {
+    title: `🛡️ Gestión de Tribu: ${targetTribe.name}`,
+    description:
+      `**Rol:** ${targetTribe.roleId ? `<@&${targetTribe.roleId}>` : 'Sin rol'}\n` +
+      `**👑 Líder:** <@${targetTribe.leaderId}>\n` +
+      `**👥 Miembros (${targetTribe.memberIds.length}/${maxMembers}):** ${
+        targetTribe.memberIds.map((id) => `<@${id}>`).join(', ') || 'Ninguno'
+      }\n` +
+      `**🤝 Alianzas:** ${alliedNames.length > 0 ? alliedNames.join(', ') : 'Sin alianzas'}`,
+    color: parseTribeColor(targetTribe.colorHex),
+    footer: { text: `Alpha Tribus · ID ${targetTribe.id}` }
+  };
+
+  const components: unknown[] = [];
+
+  if (isLeaderOrAdmin) {
+    if (params.isAuthorizedAdmin || remainingSlots > 0) {
+      components.push({
+        type: 1,
+        components: [
+          {
+            type: 5, // Discord User Select Menu
+            custom_id: `alpha_tribe_user_add:${targetTribe.id}`,
+            placeholder: params.isAuthorizedAdmin
+              ? `➕ Seleccionar jugadores para añadir a ${targetTribe.name}...`.slice(0, 100)
+              : `➕ Añadir compañeros (${remainingSlots} hueco(s) libre(s))...`.slice(0, 100),
+            min_values: 1,
+            max_values: params.isAuthorizedAdmin ? 25 : Math.min(25, remainingSlots)
+          }
+        ]
+      });
+    }
+
+    if (removableIds.length > 0) {
+      components.push({
+        type: 1,
+        components: [
+          {
+            type: 3, // String Select con miembros actuales
+            custom_id: `alpha_tribe_user_remove:${targetTribe.id}`,
+            placeholder: '➖ Quitar o expulsar un miembro de la tribu...',
+            min_values: 1,
+            max_values: Math.min(removableIds.length, 25),
+            options: removableIds.slice(0, 25).map((uid) => ({
+              label: `Quitar miembro (${uid.slice(-6)})`,
+              description: uid === targetTribe.leaderId ? 'Líder de tribu' : 'Miembro de tribu',
+              value: uid
+            }))
+          }
+        ]
+      });
+    }
+
+    components.push({
+      type: 1,
+      components: [
+        {
+          type: 2,
+          style: 1,
+          label: '🤝 Alianzas',
+          custom_id: 'alpha_tribe_open_alliances'
+        },
+        {
+          type: 2,
+          style: 2,
+          label: '🎨 Color',
+          custom_id: `alpha_tribe_open_color:${targetTribe.id}`
+        },
+        {
+          type: 2,
+          style: 2,
+          label: '📝 Dar Rol (Lista)',
+          custom_id: 'alpha_tribe_open_assign'
+        },
+        {
+          type: 2,
+          style: 4,
+          label: '🗑️ Disolver Tribu',
+          custom_id: `alpha_tribe_disband:${targetTribe.id}`
+        }
+      ]
+    });
+  } else {
+    components.push({
+      type: 1,
+      components: [
+        {
+          type: 2,
+          style: 1,
+          label: '🤝 Ver Alianzas',
+          custom_id: 'alpha_tribe_open_alliances'
+        },
+        {
+          type: 2,
+          style: 4,
+          label: '🚪 Salir de la Tribu',
+          custom_id: `alpha_tribe_leave:${targetTribe.id}`
+        }
+      ]
+    });
+  }
+
+  return { embeds: [embed], components };
+}
+
+export function buildAllianceManagerPayload(params: {
+  cfg: IDiscordGuildConfig;
+  userId: string;
+  isAuthorizedAdmin: boolean;
+}): Record<string, unknown> {
+  const entries = params.cfg.tribes?.entries || [];
+  const alliances = params.cfg.tribes?.alliances || [];
+  const proposals = params.cfg.tribes?.allianceProposals || [];
+  const maxAlliances = Math.max(0, Number(params.cfg.tribes?.maxAlliances ?? 1));
+
+  const myTribe =
+    entries.find((t) => t.leaderId === params.userId) ||
+    entries.find((t) => t.memberIds.includes(params.userId));
+
+  const activeText =
+    alliances.length === 0
+      ? 'Ninguna alianza activa todavía.'
+      : alliances
+          .slice(0, 12)
+          .map((a) => {
+            const names = a.tribeIds
+              .map((tid) => entries.find((t) => t.id === tid)?.name || tid)
+              .join(' 🤝 ');
+            return `• **${names}**${a.roleId ? ` — Rol: <@&${a.roleId}>` : ''}`;
+          })
+          .join('\n');
+
+  if (!myTribe) {
+    return {
+      embeds: [
+        {
+          title: '🤝 Alianzas entre Tribus',
+          description:
+            `Para proponer o aceptar alianzas primero debes pertenecer a una tribu registrada (usa **🛡️ Registrar Tribu**).\n\n**Alianzas activas (${alliances.length}):**\n${activeText}`,
+          color: 0x0ea5e9
+        }
+      ],
+      components: [
+        {
+          type: 1,
+          components: [
+            { type: 2, style: 3, label: '🛡️ Registrar Tribu', custom_id: 'alpha_tribe_open_register' }
+          ]
+        }
+      ]
+    };
+  }
+
+  const isLeaderOrAdmin = myTribe.leaderId === params.userId || params.isAuthorizedAdmin;
+  const myAlliances = alliances.filter((a) => a.tribeIds.includes(myTribe.id));
+  const incomingProposals = proposals.filter((p) => p.toTribeId === myTribe.id);
+  const outgoingProposals = proposals.filter((p) => p.fromTribeId === myTribe.id);
+
+  const alliedTribeIds = new Set<string>();
+  for (const a of myAlliances) {
+    for (const tid of a.tribeIds) alliedTribeIds.add(tid);
+  }
+  const eligibleTargets = entries.filter(
+    (t) =>
+      t.id !== myTribe.id &&
+      !alliedTribeIds.has(t.id) &&
+      !outgoingProposals.some((p) => p.toTribeId === t.id)
+  );
+
+  const embed = {
+    title: `🤝 Alianzas · ${myTribe.name}`,
+    description:
+      `**Tus alianzas (${myAlliances.length}/${maxAlliances}):** ${
+        myAlliances.length > 0
+          ? myAlliances
+              .map((a) => {
+                const otherId = a.tribeIds.find((id) => id !== myTribe.id);
+                const other = entries.find((t) => t.id === otherId);
+                return `**${other?.name || a.name}**${a.roleId ? ` (<@&${a.roleId}>)` : ''}`;
+              })
+              .join(', ')
+          : 'Ninguna'
+      }\n` +
+      (incomingProposals.length > 0
+        ? `\n📨 **Propuestas entrantes:** ${incomingProposals
+            .map((p) => `**${entries.find((t) => t.id === p.fromTribeId)?.name || 'Tribu'}**`)
+            .join(', ')}`
+        : '') +
+      `\n\n**Alianzas en el servidor (${alliances.length}):**\n${activeText}`,
+    color: 0x0ea5e9,
+    footer: {
+      text: isLeaderOrAdmin
+        ? 'Como líder puedes proponer, aceptar o romper alianzas'
+        : 'Solo el líder de tu tribu puede proponer o aceptar alianzas'
+    }
+  };
+
+  const components: unknown[] = [];
+
+  if (isLeaderOrAdmin && incomingProposals.length > 0) {
+    const first = incomingProposals[0];
+    const fromName = entries.find((t) => t.id === first.fromTribeId)?.name || 'Tribu';
+    components.push({
+      type: 1,
+      components: [
+        {
+          type: 2,
+          style: 3,
+          label: `✅ Aceptar: ${fromName}`.slice(0, 75),
+          custom_id: `alpha_alliance_accept:${first.id}`
+        },
+        {
+          type: 2,
+          style: 4,
+          label: `❌ Rechazar: ${fromName}`.slice(0, 75),
+          custom_id: `alpha_alliance_decline:${first.id}`
+        }
+      ]
+    });
+  }
+
+  if (
+    isLeaderOrAdmin &&
+    maxAlliances > 0 &&
+    (params.isAuthorizedAdmin || myAlliances.length < maxAlliances) &&
+    eligibleTargets.length > 0
+  ) {
+    components.push({
+      type: 1,
+      components: [
+        {
+          type: 3,
+          custom_id: `alpha_alliance_propose_select:${myTribe.id}`,
+          placeholder: '🤝 Elegir una tribu para proponer alianza...',
+          min_values: 1,
+          max_values: 1,
+          options: eligibleTargets.slice(0, 25).map((t) => ({
+            label: t.name.slice(0, 95),
+            description: `${t.memberIds.length} miembro(s)`,
+            value: t.id
+          }))
+        }
+      ]
+    });
+  }
+
+  if (isLeaderOrAdmin && myAlliances.length > 0) {
+    components.push({
+      type: 1,
+      components: [
+        {
+          type: 3,
+          custom_id: `alpha_alliance_break_select:${myTribe.id}`,
+          placeholder: '💔 Romper una alianza activa...',
+          min_values: 1,
+          max_values: 1,
+          options: myAlliances.slice(0, 25).map((a) => {
+            const otherId = a.tribeIds.find((id) => id !== myTribe.id);
+            const otherName = entries.find((t) => t.id === otherId)?.name || a.name;
+            return {
+              label: `Romper alianza con ${otherName}`.slice(0, 95),
+              description: `ID ${a.id}`,
+              value: a.id
+            };
+          })
+        }
+      ]
+    });
+  }
+
+  return { embeds: [embed], components };
 }
 
 export async function refreshGuildTribePanel(
@@ -1260,7 +1618,7 @@ export function buildTribeRegisterModalPayload(): Record<string, unknown> {
           {
             type: 4,
             custom_id: 'tribe_members',
-            label: 'Jugador(es) (opcional: nombres o IDs)',
+            label: 'Compañeros (opcional: @menciones o IDs)',
             style: 1,
             placeholder: 'Ej: Carlos, Maria (vacío = solo tú)',
             max_length: 300,
@@ -1274,7 +1632,7 @@ export function buildTribeRegisterModalPayload(): Record<string, unknown> {
           {
             type: 4,
             custom_id: 'tribe_color',
-            label: 'Color del rol (opcional: verde, azul, #HEX)',
+            label: 'Color opcional (verde, azul o #HEX)',
             style: 1,
             placeholder: 'Ej: verde, rojo, dorado o #10b981',
             max_length: 20,
@@ -1299,10 +1657,9 @@ export function buildTribeAssignModalPayload(): Record<string, unknown> {
             custom_id: 'tribe_name',
             label: 'Nombre de la tribu',
             style: 1,
-            placeholder: 'Ej: Los Raptores (si no existe y eres admin, se crea)',
-            min_length: 2,
+            placeholder: 'Ej: Los Raptores (opcional si ya tienes tribu)',
             max_length: 48,
-            required: true
+            required: false
           }
         ]
       },
@@ -1312,7 +1669,7 @@ export function buildTribeAssignModalPayload(): Record<string, unknown> {
           {
             type: 4,
             custom_id: 'tribe_members',
-            label: 'Jugadores a asignar (nombres, @menciones o IDs)',
+            label: 'Jugadores (nombres, @menciones o IDs)',
             style: 2,
             placeholder: 'Ej: Carlos, Maria, 300000000000000022',
             max_length: 400,
@@ -1331,6 +1688,30 @@ export function buildTribeAssignModalPayload(): Record<string, unknown> {
             placeholder: 'Ej: morado o #8b5cf6',
             max_length: 20,
             required: false
+          }
+        ]
+      }
+    ]
+  };
+}
+
+export function buildTribeColorModalPayload(tribeId: string): Record<string, unknown> {
+  return {
+    custom_id: `alpha_tribe_modal_color:${tribeId}`,
+    title: 'Cambiar Color de Tribu',
+    components: [
+      {
+        type: 1,
+        components: [
+          {
+            type: 4,
+            custom_id: 'tribe_color',
+            label: 'Color nuevo (verde, azul, rojo o #HEX)',
+            style: 1,
+            placeholder: 'Ej: rojo, dorado, morado o #06b6d4',
+            min_length: 2,
+            max_length: 20,
+            required: true
           }
         ]
       }
@@ -1613,6 +1994,7 @@ export async function createGuildTribe(params: {
     leaderId,
     memberIds: finalMemberIds,
     ...(roleId ? { roleId } : {}),
+    ...(params.colorHex ? { colorHex: String(params.colorHex).trim() } : {}),
     cosmeticOnly: !textChannelId && !voiceChannelId,
     ...(textChannelId ? { textChannelId } : {}),
     ...(voiceChannelId ? { voiceChannelId } : {}),
@@ -1644,6 +2026,14 @@ export async function createGuildTribe(params: {
     }
   });
   await refreshGuildTribePanel(params.token, params.guildId, params.fetchOverride);
+  await sendTribeLogMessage({
+    token: params.token,
+    cfg: discordGuildStore.getGuildConfig(params.guildId),
+    text: `🛡️ Tribu **${tribe.name}** registrada por <@${params.founderUserId}> · Miembros (${finalMemberIds.length}): ${finalMemberIds
+      .map((m) => `<@${m}>`)
+      .join(', ')}`,
+    fetchOverride: params.fetchOverride
+  });
 
   return {
     ...tribe,
@@ -1724,6 +2114,23 @@ export async function assignMembersToTribe(params: {
     );
   }
 
+  const maxM = Math.max(1, Number(cfg.tribes?.maxMembers || 3));
+  if (!params.isAuthorizedAdmin) {
+    const projectedMembers = Array.from(new Set([...targetTribe.memberIds, ...resolvedIds]));
+    if (projectedMembers.length > maxM) {
+      throw new Error(
+        `La tribu **${targetTribe.name}** tiene un límite máximo de **${maxM}** miembros (quedarían ${projectedMembers.length}).`
+      );
+    }
+    const conflictUid = resolvedIds.find((uid) =>
+      tribes.some((t) => t.id !== targetTribe.id && t.memberIds.includes(uid))
+    );
+    if (conflictUid) {
+      const conflictTribe = tribes.find((t) => t.id !== targetTribe.id && t.memberIds.includes(conflictUid));
+      throw new Error(`<@${conflictUid}> ya pertenece a otra tribu (**${conflictTribe?.name || 'otra'}**).`);
+    }
+  }
+
   let roleId = targetTribe.roleId;
   let rolePosition = 1;
   if (!roleId) {
@@ -1779,6 +2186,25 @@ export async function assignMembersToTribe(params: {
       ...cfg.tribes,
       entries: tribes.map((t) => (t.id === updatedTribe.id ? updatedTribe : t))
     }
+  });
+
+  await syncAllianceRolesForMembers({
+    token: params.token,
+    guildId: params.guildId,
+    cfg,
+    tribeId: updatedTribe.id,
+    userIds: assignedUserIds,
+    action: 'add',
+    fetchOverride: params.fetchOverride
+  });
+  await refreshGuildTribePanel(params.token, params.guildId, params.fetchOverride);
+  await sendTribeLogMessage({
+    token: params.token,
+    cfg: discordGuildStore.getGuildConfig(params.guildId),
+    text: `👥 Miembros añadidos a **${updatedTribe.name}** por <@${params.actorUserId}>: ${assignedUserIds
+      .map((m) => `<@${m}>`)
+      .join(', ')}`,
+    fetchOverride: params.fetchOverride
   });
 
   if (updatedTribe.textChannelId && updatedTribe.panelMessageId) {
@@ -1867,6 +2293,27 @@ export async function removeMembersFromTribe(params: {
       entries: tribes.map((t) => (t.id === updatedTribe.id ? updatedTribe : t))
     }
   });
+
+  await syncAllianceRolesForMembers({
+    token: params.token,
+    guildId: params.guildId,
+    cfg,
+    tribeId: updatedTribe.id,
+    userIds: removedUserIds,
+    action: 'remove',
+    fetchOverride: params.fetchOverride
+  });
+  await refreshGuildTribePanel(params.token, params.guildId, params.fetchOverride);
+  if (removedUserIds.length > 0) {
+    await sendTribeLogMessage({
+      token: params.token,
+      cfg: discordGuildStore.getGuildConfig(params.guildId),
+      text: `➖ Miembros retirados de **${updatedTribe.name}** por <@${params.actorUserId}>: ${removedUserIds
+        .map((m) => `<@${m}>`)
+        .join(', ')}`,
+      fetchOverride: params.fetchOverride
+    });
+  }
 
   return {
     tribe: updatedTribe,
@@ -2006,6 +2453,23 @@ export async function handleTribeInviteResponse(params: {
     }
   });
 
+  await syncAllianceRolesForMembers({
+    token: params.token,
+    guildId: params.guildId,
+    cfg,
+    tribeId: tribe.id,
+    userIds: [params.clickerUserId],
+    action: 'add',
+    fetchOverride: params.fetchOverride
+  });
+  await refreshGuildTribePanel(params.token, params.guildId, params.fetchOverride);
+  await sendTribeLogMessage({
+    token: params.token,
+    cfg: discordGuildStore.getGuildConfig(params.guildId),
+    text: `✅ <@${params.clickerUserId}> aceptó invitación y se unió a **${tribe.name}**.`,
+    fetchOverride: params.fetchOverride
+  });
+
   if (tribe.textChannelId) {
     try {
       await DiscordExecutor.apiRequest(
@@ -2097,6 +2561,25 @@ export async function leaveOrKickFromTribe(params: {
     }
   });
 
+  await syncAllianceRolesForMembers({
+    token: params.token,
+    guildId: params.guildId,
+    cfg,
+    tribeId: tribe.id,
+    userIds: [targetId],
+    action: 'remove',
+    fetchOverride: params.fetchOverride
+  });
+  await refreshGuildTribePanel(params.token, params.guildId, params.fetchOverride);
+  await sendTribeLogMessage({
+    token: params.token,
+    cfg: discordGuildStore.getGuildConfig(params.guildId),
+    text: isSelf
+      ? `🚪 <@${targetId}> salió de **${tribe.name}**.`
+      : `🥾 <@${targetId}> fue expulsado de **${tribe.name}** por <@${params.actorUserId}>.`,
+    fetchOverride: params.fetchOverride
+  });
+
   if (tribe.textChannelId && tribe.panelMessageId) {
     try {
       await DiscordExecutor.apiRequest(
@@ -2153,17 +2636,639 @@ export async function disbandGuildTribe(params: {
     } catch {}
   }
 
+  const affectedAlliances = (cfg.tribes?.alliances || []).filter((a) => a.tribeIds.includes(tribe.id));
+  for (const al of affectedAlliances) {
+    if (al.roleId) {
+      try {
+        await DiscordExecutor.apiRequest(
+          params.token,
+          `/guilds/${params.guildId}/roles/${al.roleId}`,
+          { method: 'DELETE' },
+          params.fetchOverride
+        );
+      } catch {}
+    }
+  }
+
   discordGuildStore.updateGuildConfig(params.guildId, {
     tribes: {
       ...cfg.tribes,
-      entries: tribes.filter((t) => t.id !== tribe.id)
+      entries: tribes.filter((t) => t.id !== tribe.id),
+      alliances: (cfg.tribes?.alliances || []).filter((a) => !a.tribeIds.includes(tribe.id)),
+      allianceProposals: (cfg.tribes?.allianceProposals || []).filter(
+        (p) => p.fromTribeId !== tribe.id && p.toTribeId !== tribe.id
+      )
     }
+  });
+  await refreshGuildTribePanel(params.token, params.guildId, params.fetchOverride);
+  await sendTribeLogMessage({
+    token: params.token,
+    cfg: discordGuildStore.getGuildConfig(params.guildId),
+    text: `🗑️ Tribu **${tribe.name}** disuelta por <@${params.actorUserId}>.`,
+    fetchOverride: params.fetchOverride
   });
 
   const hadChannels = Boolean(tribe.textChannelId || tribe.voiceChannelId);
   return hadChannels
     ? `🗑️ Tribu **${tribe.name}** disuelta (rol y canales privados eliminados).`
     : `🗑️ Tribu **${tribe.name}** disuelta (rol estético eliminado).`;
+}
+
+async function sendTribeLogMessage(params: {
+  token: string;
+  cfg: IDiscordGuildConfig;
+  text: string;
+  fetchOverride?: DiscordFetchProvider;
+}): Promise<void> {
+  const chId = params.cfg.tribes?.logChannelId || params.cfg.modLogChannelId;
+  if (!chId) return;
+  try {
+    await DiscordExecutor.apiRequest(
+      params.token,
+      `/channels/${chId}/messages`,
+      { method: 'POST', body: { content: params.text.slice(0, 1900), allowed_mentions: { parse: [] } } },
+      params.fetchOverride
+    );
+  } catch {}
+}
+
+async function syncAllianceRolesForMembers(params: {
+  token: string;
+  guildId: string;
+  cfg: IDiscordGuildConfig;
+  tribeId: string;
+  userIds: string[];
+  action: 'add' | 'remove';
+  fetchOverride?: DiscordFetchProvider;
+}): Promise<void> {
+  if (params.userIds.length === 0) return;
+  const alliances = (params.cfg.tribes?.alliances || []).filter(
+    (a) => a.tribeIds.includes(params.tribeId) && a.roleId
+  );
+  for (const al of alliances) {
+    if (!al.roleId) continue;
+    for (const uid of params.userIds) {
+      try {
+        if (params.action === 'add') {
+          await DiscordExecutor.assignMemberRole(
+            params.token,
+            params.guildId,
+            uid,
+            al.roleId,
+            `Miembro añadido a tribu aliada (${al.name})`,
+            params.fetchOverride
+          );
+        } else {
+          await DiscordExecutor.removeMemberRole(
+            params.token,
+            params.guildId,
+            uid,
+            al.roleId,
+            `Miembro retirado de tribu aliada (${al.name})`,
+            params.fetchOverride
+          );
+        }
+      } catch {}
+    }
+  }
+}
+
+function findTribeByQueryOrActor(
+  entries: IDiscordTribeRecord[],
+  query: string | undefined,
+  actorUserId?: string
+): IDiscordTribeRecord | undefined {
+  const clean = String(query || '').trim();
+  if (clean) {
+    const cleanLower = clean.toLowerCase();
+    const cleanSlug = slugifyName(clean);
+    return entries.find(
+      (t) => t.id === clean || t.name.toLowerCase() === cleanLower || t.slug === cleanSlug
+    );
+  }
+  if (actorUserId) {
+    return (
+      entries.find((t) => t.leaderId === actorUserId) ||
+      entries.find((t) => t.memberIds.includes(actorUserId))
+    );
+  }
+  return undefined;
+}
+
+export async function updateGuildTribeColor(params: {
+  token: string;
+  guildId: string;
+  actorUserId: string;
+  tribeId?: string;
+  tribeName?: string;
+  colorHex: string;
+  isAuthorizedAdmin: boolean;
+  fetchOverride?: DiscordFetchProvider;
+}): Promise<{ tribe: IDiscordTribeRecord; colorHex: string }> {
+  const cfg = discordGuildStore.getGuildConfig(params.guildId);
+  const tribes = cfg.tribes?.entries || [];
+  const target = findTribeByQueryOrActor(tribes, params.tribeId || params.tribeName, params.actorUserId);
+  if (!target) {
+    throw new Error('No encontré tu tribu para cambiar el color.');
+  }
+  if (!params.isAuthorizedAdmin && target.leaderId !== params.actorUserId) {
+    throw new Error('Solo el líder de la tribu o un administrador puede cambiar el color.');
+  }
+  const colorNum = parseTribeColor(params.colorHex);
+  if (target.roleId) {
+    await DiscordExecutor.apiRequest(
+      params.token,
+      `/guilds/${params.guildId}/roles/${target.roleId}`,
+      {
+        method: 'PATCH',
+        body: { color: colorNum },
+        reason: `Cambio de color de tribu "${target.name}"`
+      },
+      params.fetchOverride
+    );
+  }
+  const cleanColor = String(params.colorHex || '').trim();
+  const updated: IDiscordTribeRecord = { ...target, colorHex: cleanColor };
+  discordGuildStore.updateGuildConfig(params.guildId, {
+    tribes: {
+      ...cfg.tribes,
+      entries: tribes.map((t) => (t.id === updated.id ? updated : t))
+    }
+  });
+  await refreshGuildTribePanel(params.token, params.guildId, params.fetchOverride);
+  return { tribe: updated, colorHex: cleanColor };
+}
+
+async function finalizeAllianceCreation(params: {
+  token: string;
+  guildId: string;
+  cfg: IDiscordGuildConfig;
+  fromTribe: IDiscordTribeRecord;
+  toTribe: IDiscordTribeRecord;
+  actorUserId: string;
+  proposedName?: string;
+  proposalIdToRemove?: string;
+  fetchOverride?: DiscordFetchProvider;
+}): Promise<IDiscordAllianceRecord> {
+  const existingAlliances = params.cfg.tribes?.alliances || [];
+  const maxAlliances = Math.max(0, Number(params.cfg.tribes?.maxAlliances ?? 1));
+  const fromCount = existingAlliances.filter((a) => a.tribeIds.includes(params.fromTribe.id)).length;
+  const toCount = existingAlliances.filter((a) => a.tribeIds.includes(params.toTribe.id)).length;
+  if (maxAlliances <= 0) {
+    throw new Error('Las alianzas están desactivadas en este servidor (máximo 0).');
+  }
+  if (fromCount >= maxAlliances) {
+    throw new Error(`La tribu **${params.fromTribe.name}** ya alcanzó el límite de **${maxAlliances}** alianza(s).`);
+  }
+  if (toCount >= maxAlliances) {
+    throw new Error(`La tribu **${params.toTribe.name}** ya alcanzó el límite de **${maxAlliances}** alianza(s).`);
+  }
+  const duplicate = existingAlliances.find(
+    (a) => a.tribeIds.includes(params.fromTribe.id) && a.tribeIds.includes(params.toTribe.id)
+  );
+  if (duplicate) {
+    throw new Error(`**${params.fromTribe.name}** y **${params.toTribe.name}** ya están aliadas.`);
+  }
+
+  const allianceName = String(
+    params.proposedName || `${params.fromTribe.name} + ${params.toTribe.name}`
+  )
+    .trim()
+    .slice(0, 80);
+
+  let allianceRoleId: string | undefined;
+  if (params.cfg.tribes?.createAllianceRoles !== false) {
+    const roleRes = (await DiscordExecutor.apiRequest(
+      params.token,
+      `/guilds/${params.guildId}/roles`,
+      {
+        method: 'POST',
+        body: {
+          name: `Alianza ${allianceName}`.slice(0, 100),
+          color: 0x0ea5e9,
+          mentionable: false,
+          hoist: false,
+          permissions: '0'
+        },
+        reason: `Rol estético de alianza "${allianceName}"`
+      },
+      params.fetchOverride
+    )) as { id?: string };
+
+    allianceRoleId = roleRes?.id ? String(roleRes.id) : undefined;
+    if (allianceRoleId) {
+      await placeRoleAtBottomOfChain({
+        token: params.token,
+        guildId: params.guildId,
+        roleId: allianceRoleId,
+        anchorRoleIdOrName: params.cfg.tribes?.bottomAnchorRoleId,
+        fetchOverride: params.fetchOverride
+      });
+      const allUsers = Array.from(
+        new Set([...params.fromTribe.memberIds, ...params.toTribe.memberIds])
+      );
+      for (const uid of allUsers) {
+        try {
+          await DiscordExecutor.assignMemberRole(
+            params.token,
+            params.guildId,
+            uid,
+            allianceRoleId,
+            `Alianza "${allianceName}"`,
+            params.fetchOverride
+          );
+        } catch {}
+      }
+    }
+  }
+
+  const alliance: IDiscordAllianceRecord = {
+    id: makeId('ally'),
+    name: allianceName,
+    tribeIds: [params.fromTribe.id, params.toTribe.id],
+    ...(allianceRoleId ? { roleId: allianceRoleId } : {}),
+    createdByUserId: params.actorUserId,
+    createdAt: new Date().toISOString()
+  };
+
+  discordGuildStore.updateGuildConfig(params.guildId, {
+    tribes: {
+      ...params.cfg.tribes,
+      alliances: [...existingAlliances, alliance],
+      allianceProposals: (params.cfg.tribes?.allianceProposals || []).filter(
+        (p) =>
+          p.id !== params.proposalIdToRemove &&
+          !(
+            (p.fromTribeId === params.fromTribe.id && p.toTribeId === params.toTribe.id) ||
+            (p.fromTribeId === params.toTribe.id && p.toTribeId === params.fromTribe.id)
+          )
+      )
+    }
+  });
+
+  await refreshGuildTribePanel(params.token, params.guildId, params.fetchOverride);
+  await sendTribeLogMessage({
+    token: params.token,
+    cfg: discordGuildStore.getGuildConfig(params.guildId),
+    text: `🤝 Nueva alianza formada: **${params.fromTribe.name}** 🤝 **${params.toTribe.name}**${
+      allianceRoleId ? ` (Rol <@&${allianceRoleId}>)` : ''
+    }.`,
+    fetchOverride: params.fetchOverride
+  });
+
+  return alliance;
+}
+
+export async function proposeTribeAlliance(params: {
+  token: string;
+  guildId: string;
+  channelId: string;
+  actorUserId: string;
+  fromTribeQuery?: string;
+  toTribeQuery: string;
+  proposedName?: string;
+  immediate?: boolean;
+  isAuthorizedAdmin: boolean;
+  fetchOverride?: DiscordFetchProvider;
+}): Promise<{ immediate: boolean; alliance?: IDiscordAllianceRecord; proposal?: IDiscordAllianceProposal; fromTribe: IDiscordTribeRecord; toTribe: IDiscordTribeRecord }> {
+  const cfg = discordGuildStore.getGuildConfig(params.guildId);
+  const tribes = cfg.tribes?.entries || [];
+  const fromTribe = findTribeByQueryOrActor(tribes, params.fromTribeQuery, params.actorUserId);
+  const toTribe = findTribeByQueryOrActor(tribes, params.toTribeQuery);
+
+  if (!fromTribe) {
+    throw new Error('Debes tener una tribu registrada (o indicar la tribu origen) para formar una alianza.');
+  }
+  if (!toTribe) {
+    throw new Error(`No encontré la tribu "${params.toTribeQuery}".`);
+  }
+  if (fromTribe.id === toTribe.id) {
+    throw new Error('Una tribu no puede aliarse consigo misma.');
+  }
+  if (!params.isAuthorizedAdmin && fromTribe.leaderId !== params.actorUserId) {
+    throw new Error(`Solo el líder de **${fromTribe.name}** o un administrador puede proponer alianzas.`);
+  }
+
+  const maxAlliances = Math.max(0, Number(cfg.tribes?.maxAlliances ?? 1));
+  const alliances = cfg.tribes?.alliances || [];
+  if (!params.isAuthorizedAdmin) {
+    if (maxAlliances <= 0) {
+      throw new Error('Las alianzas están desactivadas en este servidor.');
+    }
+    if (alliances.filter((a) => a.tribeIds.includes(fromTribe.id)).length >= maxAlliances) {
+      throw new Error(`Tu tribu **${fromTribe.name}** ya alcanzó el máximo de **${maxAlliances}** alianza(s).`);
+    }
+    if (alliances.filter((a) => a.tribeIds.includes(toTribe.id)).length >= maxAlliances) {
+      throw new Error(`La tribu **${toTribe.name}** ya alcanzó el máximo de **${maxAlliances}** alianza(s).`);
+    }
+  } else if (params.immediate) {
+    const alliance = await finalizeAllianceCreation({
+      token: params.token,
+      guildId: params.guildId,
+      cfg,
+      fromTribe,
+      toTribe,
+      actorUserId: params.actorUserId,
+      proposedName: params.proposedName,
+      fetchOverride: params.fetchOverride
+    });
+    return { immediate: true, alliance, fromTribe, toTribe };
+  }
+
+  if (alliances.some((a) => a.tribeIds.includes(fromTribe.id) && a.tribeIds.includes(toTribe.id))) {
+    throw new Error(`**${fromTribe.name}** y **${toTribe.name}** ya están aliadas.`);
+  }
+
+  const proposals = cfg.tribes?.allianceProposals || [];
+  const existingProp = proposals.find(
+    (p) => p.fromTribeId === fromTribe.id && p.toTribeId === toTribe.id
+  );
+  if (existingProp) {
+    throw new Error(`Ya hay una propuesta de alianza pendiente hacia **${toTribe.name}**.`);
+  }
+
+  const proposal: IDiscordAllianceProposal = {
+    id: makeId('aprop'),
+    fromTribeId: fromTribe.id,
+    toTribeId: toTribe.id,
+    proposerUserId: params.actorUserId,
+    ...(params.proposedName ? { proposedName: String(params.proposedName).trim().slice(0, 80) } : {}),
+    channelId: params.channelId,
+    createdAt: new Date().toISOString()
+  };
+
+  const posted = (await DiscordExecutor.apiRequest(
+    params.token,
+    `/channels/${params.channelId}/messages`,
+    {
+      method: 'POST',
+      body: {
+        content: `<@${toTribe.leaderId}>`,
+        embeds: [
+          {
+            title: `🤝 Propuesta de Alianza: ${fromTribe.name} ➔ ${toTribe.name}`,
+            description:
+              `<@${params.actorUserId}> (líder de **${fromTribe.name}**) propone formar una alianza oficial con **${toTribe.name}**.\n` +
+              `Pulsa un botón o usa \`/alianza aceptar\`.`,
+            color: 0x0ea5e9,
+            footer: { text: `Alpha Alianzas · Propuesta ${proposal.id}` }
+          }
+        ],
+        components: [
+          {
+            type: 1,
+            components: [
+              {
+                type: 2,
+                style: 3,
+                label: '✅ Aceptar Alianza',
+                custom_id: `alpha_alliance_accept:${proposal.id}`
+              },
+              {
+                type: 2,
+                style: 4,
+                label: '❌ Rechazar',
+                custom_id: `alpha_alliance_decline:${proposal.id}`
+              }
+            ]
+          }
+        ]
+      }
+    },
+    params.fetchOverride
+  )) as { id?: string };
+
+  proposal.messageId = posted?.id;
+  discordGuildStore.updateGuildConfig(params.guildId, {
+    tribes: {
+      ...cfg.tribes,
+      allianceProposals: [...proposals, proposal]
+    }
+  });
+
+  return { immediate: false, proposal, fromTribe, toTribe };
+}
+
+export async function respondTribeAllianceProposal(params: {
+  token: string;
+  guildId: string;
+  clickerUserId: string;
+  proposalId?: string;
+  action: 'accept' | 'decline';
+  isAuthorizedAdmin: boolean;
+  fetchOverride?: DiscordFetchProvider;
+}): Promise<string> {
+  const cfg = discordGuildStore.getGuildConfig(params.guildId);
+  const tribes = cfg.tribes?.entries || [];
+  const proposals = cfg.tribes?.allianceProposals || [];
+
+  const proposal = params.proposalId
+    ? proposals.find((p) => p.id === params.proposalId)
+    : proposals.find((p) => {
+        const toTr = tribes.find((t) => t.id === p.toTribeId);
+        return toTr && (toTr.leaderId === params.clickerUserId || params.isAuthorizedAdmin);
+      });
+
+  if (!proposal) {
+    return '⚠️ No se encontró ninguna propuesta de alianza pendiente para tu tribu.';
+  }
+
+  const fromTribe = tribes.find((t) => t.id === proposal.fromTribeId);
+  const toTribe = tribes.find((t) => t.id === proposal.toTribeId);
+  if (!fromTribe || !toTribe) {
+    discordGuildStore.updateGuildConfig(params.guildId, {
+      tribes: {
+        ...cfg.tribes,
+        allianceProposals: proposals.filter((p) => p.id !== proposal.id)
+      }
+    });
+    return '⚠️ Una de las tribus de esta propuesta ya no existe.';
+  }
+
+  if (!params.isAuthorizedAdmin && toTribe.leaderId !== params.clickerUserId) {
+    return `🔒 Solo <@${toTribe.leaderId}> (líder de **${toTribe.name}**) puede aceptar o rechazar esta alianza.`;
+  }
+
+  if (params.action === 'decline') {
+    discordGuildStore.updateGuildConfig(params.guildId, {
+      tribes: {
+        ...cfg.tribes,
+        allianceProposals: proposals.filter((p) => p.id !== proposal.id)
+      }
+    });
+    if (proposal.channelId && proposal.messageId) {
+      try {
+        await DiscordExecutor.apiRequest(
+          params.token,
+          `/channels/${proposal.channelId}/messages/${proposal.messageId}`,
+          {
+            method: 'PATCH',
+            body: {
+              embeds: [
+                {
+                  title: `❌ Propuesta rechazada: ${fromTribe.name} ✕ ${toTribe.name}`,
+                  description: `Rechazada por <@${params.clickerUserId}>.`,
+                  color: 0xef4444
+                }
+              ],
+              components: []
+            }
+          },
+          params.fetchOverride
+        );
+      } catch {}
+    }
+    return `❌ Propuesta de alianza con **${fromTribe.name}** rechazada.`;
+  }
+
+  const alliance = await finalizeAllianceCreation({
+    token: params.token,
+    guildId: params.guildId,
+    cfg,
+    fromTribe,
+    toTribe,
+    actorUserId: params.clickerUserId,
+    proposedName: proposal.proposedName,
+    proposalIdToRemove: proposal.id,
+    fetchOverride: params.fetchOverride
+  });
+
+  if (proposal.channelId && proposal.messageId) {
+    try {
+      await DiscordExecutor.apiRequest(
+        params.token,
+        `/channels/${proposal.channelId}/messages/${proposal.messageId}`,
+        {
+          method: 'PATCH',
+          body: {
+            embeds: [
+              {
+                title: `🤝 ¡Alianza Sellada!: ${fromTribe.name} 🤝 ${toTribe.name}`,
+                description:
+                  `Alianza oficial aceptada por <@${params.clickerUserId}>.` +
+                  (alliance.roleId ? `\nRol asignado a ambas tribus: <@&${alliance.roleId}>` : ''),
+                color: 0x10b981
+              }
+            ],
+            components: []
+          }
+        },
+        params.fetchOverride
+      );
+    } catch {}
+  }
+
+  return `🤝 ¡Alianza formada entre **${fromTribe.name}** y **${toTribe.name}**!${
+    alliance.roleId ? ` Rol asignado: <@&${alliance.roleId}>.` : ''
+  }`;
+}
+
+export async function breakTribeAlliance(params: {
+  token: string;
+  guildId: string;
+  actorUserId: string;
+  allianceId?: string;
+  targetTribeQuery?: string;
+  isAuthorizedAdmin: boolean;
+  fetchOverride?: DiscordFetchProvider;
+}): Promise<string> {
+  const cfg = discordGuildStore.getGuildConfig(params.guildId);
+  const tribes = cfg.tribes?.entries || [];
+  const alliances = cfg.tribes?.alliances || [];
+
+  const actorTribe = findTribeByQueryOrActor(tribes, undefined, params.actorUserId);
+  const otherTribe = params.targetTribeQuery
+    ? findTribeByQueryOrActor(tribes, params.targetTribeQuery)
+    : undefined;
+
+  const targetAlliance = params.allianceId
+    ? alliances.find((a) => a.id === params.allianceId)
+    : otherTribe && actorTribe
+      ? alliances.find((a) => a.tribeIds.includes(actorTribe.id) && a.tribeIds.includes(otherTribe.id))
+      : otherTribe
+        ? alliances.find((a) => a.tribeIds.includes(otherTribe.id))
+        : actorTribe
+          ? alliances.find((a) => a.tribeIds.includes(actorTribe.id))
+          : undefined;
+
+  if (!targetAlliance) {
+    throw new Error('No encontré la alianza indicada.');
+  }
+
+  const involvesActorLeader = targetAlliance.tribeIds.some((tid) => {
+    const tr = tribes.find((t) => t.id === tid);
+    return tr && tr.leaderId === params.actorUserId;
+  });
+
+  if (!params.isAuthorizedAdmin && !involvesActorLeader) {
+    throw new Error('Solo el líder de una de las tribus aliadas o un administrador puede romper la alianza.');
+  }
+
+  if (targetAlliance.roleId) {
+    try {
+      await DiscordExecutor.apiRequest(
+        params.token,
+        `/guilds/${params.guildId}/roles/${targetAlliance.roleId}`,
+        { method: 'DELETE' },
+        params.fetchOverride
+      );
+    } catch {}
+  }
+
+  discordGuildStore.updateGuildConfig(params.guildId, {
+    tribes: {
+      ...cfg.tribes,
+      alliances: alliances.filter((a) => a.id !== targetAlliance.id)
+    }
+  });
+  await refreshGuildTribePanel(params.token, params.guildId, params.fetchOverride);
+  await sendTribeLogMessage({
+    token: params.token,
+    cfg: discordGuildStore.getGuildConfig(params.guildId),
+    text: `💔 Alianza **${targetAlliance.name}** disuelta por <@${params.actorUserId}>.`,
+    fetchOverride: params.fetchOverride
+  });
+
+  return `💔 Alianza **${targetAlliance.name}** rota correctamente.`;
+}
+
+export function formatTribesAndAlliancesSummary(cfg: IDiscordGuildConfig): string {
+  const entries = cfg.tribes?.entries || [];
+  const alliances = cfg.tribes?.alliances || [];
+  const maxMembers = Math.max(1, Number(cfg.tribes?.maxMembers || 3));
+  if (entries.length === 0) {
+    return 'ℹ️ Todavía no hay tribus registradas en este servidor. Pulsa **🛡️ Registrar Tribu** o usa `/tribu accion:Crear tribu`.';
+  }
+  const tribeLines = entries
+    .slice(0, 15)
+    .map((t) => {
+      const alliedNames = alliances
+        .filter((a) => a.tribeIds.includes(t.id))
+        .map((a) => {
+          const otherId = a.tribeIds.find((id) => id !== t.id);
+          return entries.find((x) => x.id === otherId)?.name || a.name;
+        });
+      return (
+        `• **${t.name}** ${t.roleId ? `<@&${t.roleId}>` : ''} — ${t.memberIds.length}/${maxMembers}: ${
+          t.memberIds.map((m) => `<@${m}>`).join(', ') || 'sin miembros'
+        }` + (alliedNames.length ? ` · 🤝 Aliada con: **${alliedNames.join(', ')}**` : '')
+      );
+    })
+    .join('\n');
+
+  const allianceSummary =
+    alliances.length > 0
+      ? `\n\n🤝 **Alianzas activas (${alliances.length}):**\n` +
+        alliances
+          .slice(0, 10)
+          .map((a) => {
+            const names = a.tribeIds.map((id) => entries.find((t) => t.id === id)?.name || id).join(' 🤝 ');
+            return `• **${names}**${a.roleId ? ` (<@&${a.roleId}>)` : ''}`;
+          })
+          .join('\n')
+      : '';
+
+  return `📋 **Tribus registradas (${entries.length}):**\n${tribeLines}${allianceSummary}`.slice(0, 1950);
 }
 
 // ===========================================================================
