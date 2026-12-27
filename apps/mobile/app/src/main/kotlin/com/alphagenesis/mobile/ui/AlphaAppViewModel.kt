@@ -126,7 +126,7 @@ class AlphaAppViewModel(
   private val voice: VoiceController = NoopVoiceController(),
   private val updater: UpdateController = NoopUpdateController(),
   private val deviceModelLabel: String = "Android Mobile",
-  private val appVersion: String = "0.2.0",
+  private val appVersion: String = "0.2.1",
   private val splashDelayMs: Long = 1200L,
   private val startVoiceImmediately: Boolean = false,
 ) : ViewModel() {
@@ -400,6 +400,7 @@ class AlphaAppViewModel(
   }
 
   private fun onHubEntered(session: SessionConfig) {
+    syncCloudSttConfig(session)
     if (session.voicePrefs.backgroundListeningConsent) {
       _effects.tryEmit(MobileUiEffect.SetBackgroundService(true))
     }
@@ -433,6 +434,7 @@ class AlphaAppViewModel(
               hubBannerSuccess = if (silent) it.hubBannerSuccess else "Memoria sincronizada (${remoteItems.size} recuerdos).",
             )
           }
+          syncCloudSttConfig()
         },
         onFailure = { err ->
           _uiState.update {
@@ -1946,6 +1948,46 @@ class AlphaAppViewModel(
     val nextSession = current.copy(voicePrefs = nextPrefs)
     storage.save(nextSession)
     _uiState.update { it.copy(session = nextSession) }
+    syncCloudSttConfig(nextSession)
+  }
+
+  private fun syncCloudSttConfig(session: SessionConfig = _uiState.value.session) {
+    val active = session
+    val enabled = active.hasToken && active.voicePrefs.highPrecisionCloudStt
+    if (!enabled) {
+      voice.configureCloudStt(enabled = false, glossaryPrompt = "", transcriber = null)
+      return
+    }
+    val glossaryTerms = buildList {
+      add("Alpha")
+      add("Notion")
+      add("Gmail")
+      add("Google Calendar")
+      add("Groq")
+      add("workspace")
+      if (active.username.isNotBlank()) add(active.username.trim())
+      _uiState.value.sharedMemories.take(6).forEach { m ->
+        val t = m.title.trim()
+        if (t.isNotBlank() && t.length <= 32) add(t)
+      }
+    }
+    val glossaryPrompt = "Vocabulario frecuente: ${glossaryTerms.distinct().joinToString(", ")}."
+    voice.configureCloudStt(
+      enabled = true,
+      glossaryPrompt = glossaryPrompt,
+      transcriber = { audioBase64, mimeType, prompt, isolateSpeaker ->
+        gateway.transcribeCloudStt(
+          gatewayUrl = active.gatewayUrl,
+          token = active.token,
+          deviceId = active.deviceId,
+          audioBase64 = audioBase64,
+          mimeType = mimeType,
+          language = "es-ES",
+          prompt = prompt,
+          isolatePrimarySpeaker = isolateSpeaker,
+        )
+      },
+    )
   }
 
   fun setTelemetryEnabled(enabled: Boolean) {

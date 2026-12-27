@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/alphaddiction/alphagenesis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.2.0%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.2.0" />
+    <img src="https://img.shields.io/badge/Release-v0.2.1%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.2.1" />
   </a>
   <img src="https://img.shields.io/badge/Android-Modo%20Voz%20%2B%20Dual%20SIM-8b5cf6?style=for-the-badge" alt="Android Modo Voz y Dual SIM" />
   <img src="https://img.shields.io/badge/Voz-Streaming%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
@@ -36,12 +36,13 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 ---
 
-## 🚀 Lo que Alpha hace por ti hoy (`v0.2.0`)
+## 🚀 Lo que Alpha hace por ti hoy (`v0.2.1`)
 
-> **Novedad en `v0.2.0` — Productividad Visual en Vivo, Modo Reuniones y Briefing Diario (Windows + Android):**  
-> Visualiza Excel, Word y PDFs lado a lado junto al chat con edición quirúrgica de celdas en vivo, graba o dicta reuniones para extraer decisiones/tareas y exportarlas en 1 clic a Word, PDF, Notion y Google Calendar, y programa tu Briefing Diario matinal en PC y móvil *(junto al puente en vivo WebSocket `v0.1.24` y al auto-actualizador incremental Windows)*.
+> **Novedad en `v0.2.1` — Dictado Vocal de Alta Precisión con Glosario y Respaldo Automático (Windows + Android):**  
+> Alpha entiende prácticamente palabra por palabra gracias a **Whisper Large v3 Turbo en Groq**, un **glosario personal configurable** para tus nombres propios y herramientas, protección de cuota manteniendo el detector *«Oye Alpha»* en local y rotación instantánea ante límites hacia **Gemini Audio** o **Whisper Local** sin conexión *(junto a la Vista Office en vivo, Modo Reuniones y Briefing Diario de `v0.2.0`)*.
 
 ### 📱 Alpha Móvil (Android · Voz Principal, Reuniones, Briefing y Manos Libres)
+- **Dictado de alta precisión opcional con pre-búfer (`v0.2.1`):** activa *Dictado Alta Precisión* en *Control y Privacidad* para capturar cada sílaba inicial y transcribir en la nube español, anglicismos y vocabulario propio con tus recuerdos compartidos.
 - **Modo Reuniones y Briefing Diario en el bolsillo (`v0.2.0`):** apunta o dicta ideas de una reunión sobre la marcha, genera resumen con decisiones y tareas accionables (recordatorios/calendario en 1 toque o acta `.docx` directa en tu PC vía puente remoto) y lanza tu **Briefing Diario** para escucharlo al instante.
 - **Control y consulta en vivo de tu PC Windows (`v0.1.24`):** al compartir el mismo token entre PC y móvil, aparece el indicador **`PC`** arriba para ver archivos, ventanas y chats activos con respuesta en *streaming* WebSocket, consultas rápidas instantáneas y confirmación de 1 toque.
 - **Conversación adaptativa, pausas de pensamiento y blindaje vocal (`v0.1.12`):** tolera pausas naturales de ~3 segundos mientras piensas una frase sin interrumpirte, adapta el tono y longitud de respuesta si activas la adaptación emocional discreta y analiza el tono y energía vocal localmente (solo en RAM) para evitar responder a ruido o voces ajenas cercanas.
@@ -57,6 +58,7 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 - **Privacidad en el bolsillo:** historial guardado cifrado en disco con **Android KeyStore (AES-256-GCM)**, desbloqueo opcional por **huella/biometría**, mosaico rápido en barra de notificaciones (*Hablar con Alpha*) y servicio en segundo plano siempre visible con controles **Pausar / Detener**.
 
 ### 🎙️ Voz Bidireccional Natural en Escritorio (y a tu manera)
+- **Dictado inteligente con Groq Whisper + glosario + failover automático (`v0.2.1`):** transcribe en décimas de segundo usando **Groq `whisper-large-v3-turbo`**, refuerza nombres propios y términos técnicos desde tu glosario en *Ajustes*, ahorra cuota procesando la palabra clave *«oye alpha»* en local y salta al instante a **Gemini Audio** o **Whisper Local** si se alcanza algún límite o te quedas sin internet.
 - **Manos libres sin interrupciones ni voces intrusas (`v0.1.12`):** respeta pausas naturales mientras piensas tu frase (~3,3 s), incluye escucha activa configurable (`"oye alpha"` / `"para alpha"`), interrupción limpia (`barge-in`) y blindaje opcional frente a terceras voces en el entorno.
 - **Voz neural lista desde el primer segundo:** voces naturales en streaming sin obligarte a instalar servidores externos, con respaldo opcional **Whisper local (offline)** y compatibilidad con **Voice Studio** para voces clonadas.
 - **Reglas de pronunciación en caliente:** desde *Ajustes* (sin recompilar ni tocar código) puedes decidir si quieres que Alpha omita aclaraciones entre paréntesis `(...)`, cómo lee las barras `/`, limpieza de Markdown y un **diccionario propio de sustituciones** para palabras o siglas.
@@ -162,13 +164,13 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 > Las nuevas actualizaciones se publican de forma continua desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 
 ### En Windows (PC)
-1. Descarga **`Alpha-Setup-0.2.0.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Descarga **`Alpha-Setup-0.2.1.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Ejecuta el instalador inteligente **Alpha Genesis**.
 3. Introduce tu token de acceso, crea tu cuenta y **guarda a buen recaudo tu frase de recuperación de 12 palabras**.
 4. Ajusta tus **consentimientos de privacidad** (puedes activar o apagar cuando quieras el puente remoto PC ↔ Móvil), elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
 
 ### En Android (Móvil)
-1. Si ya tienes `v0.1.8` o superior instalada, abre **Control y Privacidad -> Buscar actualización -> Descargar e instalar `0.2.0`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.2.0.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Si ya tienes `v0.1.8` o superior instalada, abre **Control y Privacidad -> Buscar actualización -> Descargar e instalar `0.2.1`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.2.1.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Autoriza la instalación si Android te lo pide la primera vez.
 3. Escribe tu nombre y activa la aplicación con tu **token Alpha** *(al compartir el mismo token entre PC y móvil en planes multidispositivo se habilita automáticamente el puente en vivo PC ↔ Móvil)*.
 4. Empieza hablando directamente con el orbe en **Modo Voz**, activa si lo deseas la escucha en segundo plano diciendo **«Alpha…»**, y revisa la opción de **Batería sin restricciones** y **Memoria compartida** en *Control y Privacidad*.
@@ -177,5 +179,5 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 
 <p align="center">
   <strong>Alpha Genesis</strong> · Tecnología cercana, productividad real y control en tus manos.<br />
-  <sub>Alpha Genesis Lab · Versión actual v0.2.0</sub>
+  <sub>Alpha Genesis Lab · Versión actual v0.2.1</sub>
 </p>

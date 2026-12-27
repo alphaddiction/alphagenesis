@@ -13,6 +13,8 @@ export interface ITranscribeAudioRequest {
   mimeType: string;
   language?: string;
   isolatePrimarySpeaker?: boolean;
+  prompt?: string;
+  preferLocalOnly?: boolean;
 }
 
 export interface ITranscribeAudioResponse {

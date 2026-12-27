@@ -2130,7 +2130,7 @@ ipcMain.handle('voice-sanitize-text', async (event, text) => {
   return voiceService.sanitizeTextForSpeech(text);
 });
 
-ipcMain.handle('voice-transcribe-audio', async (event, { audioBuffer, audioBase64, mimeType, language, isolatePrimarySpeaker }) => {
+ipcMain.handle('voice-transcribe-audio', async (event, { audioBuffer, audioBase64, mimeType, language, isolatePrimarySpeaker, prompt, preferLocalOnly }) => {
   const cfg = configManager.getConfig();
   const consents = cfg.userConsents || {};
   if (consents.voiceCapture === false) {
@@ -2146,7 +2146,9 @@ ipcMain.handle('voice-transcribe-audio', async (event, { audioBuffer, audioBase6
     audioBase64,
     mimeType,
     language,
-    isolatePrimarySpeaker: isolate
+    isolatePrimarySpeaker: isolate,
+    ...(typeof prompt === 'string' ? { prompt } : {}),
+    ...(preferLocalOnly !== undefined ? { preferLocalOnly: Boolean(preferLocalOnly) } : {})
   });
 });
 

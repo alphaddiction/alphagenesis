@@ -2944,6 +2944,185 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
     });
   }
 
+  // 6b. Transcripción STT de alta precisión (/v1/stt/transcribe: Groq Whisper Large v3 Turbo -> Gemini Audio)
+  if (request.method === 'POST' && pathname === '/v1/stt/transcribe') {
+    const deviceCheck = assertAuthorizedDevice(request, tokenCtx, planSpec, true);
+    if (!deviceCheck.allowed && deviceCheck.response) {
+      return deviceCheck.response;
+    }
+
+    const contentLength = Number(request.headers.get('Content-Length') || '0');
+    if (contentLength > MAX_PAYLOAD_BYTES) {
+      return jsonResponse({ error: 'Audio demasiado grande para el Gateway.' }, 413);
+    }
+
+    const body = await safeParseJsonBody(request);
+    const rawBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    if (!rawBase64) {
+      return jsonResponse({ error: 'Falta audioBase64 para transcribir.' }, 400);
+    }
+    const cleanBase64 = rawBase64.includes('base64,') ? rawBase64.split('base64,').pop()!.trim() : rawBase64;
+    if (cleanBase64.length > MAX_PAYLOAD_BYTES) {
+      return jsonResponse({ error: 'Audio codificado excede el tamaño máximo permitido.' }, 413);
+    }
+
+    let remainingTodayHeader = 'unlimited';
+    if (!planSpec.unlimited && effectiveLimit !== null) {
+      const quota = await consumeDailyQuotaPersistent(
+        tokenCtx.usageKey,
+        effectiveLimit,
+        env.ALPHA_TOKENS_KV
+      );
+      if (!quota.allowed) {
+        return jsonResponse({ error: 'Límite diario de peticiones alcanzado para este token.' }, 429);
+      }
+      remainingTodayHeader = String(quota.remaining);
+    }
+
+    const mimeType =
+      typeof body.mimeType === 'string' && body.mimeType.trim()
+        ? body.mimeType.split(';')[0].trim().toLowerCase()
+        : 'audio/webm';
+    const language = typeof body.language === 'string' && body.language.trim() ? body.language.trim() : 'es-ES';
+    const langCode = language.slice(0, 2).toLowerCase() || 'es';
+    const promptHint = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 520) : '';
+    const isolatePrimary = body.isolatePrimarySpeaker === true;
+    const ext = mimeType.includes('wav')
+      ? 'wav'
+      : mimeType.includes('mp4') || mimeType.includes('m4a')
+        ? 'm4a'
+        : mimeType.includes('ogg')
+          ? 'ogg'
+          : mimeType.includes('mpeg') || mimeType.includes('mp3')
+            ? 'mp3'
+            : 'webm';
+    const startedAtMs = Date.now();
+
+    // 1) Groq Whisper Large v3 Turbo (rápido y preciso)
+    if (env.GROQ_API_KEY && env.GROQ_API_KEY.trim()) {
+      let audioBytes: Uint8Array;
+      try {
+        const binaryStr = atob(cleanBase64);
+        audioBytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i++) {
+          audioBytes[i] = binaryStr.charCodeAt(i);
+        }
+      } catch {
+        return jsonResponse({ error: 'audioBase64 inválido.' }, 400);
+      }
+      const arrayBuf = audioBytes.buffer.slice(
+        audioBytes.byteOffset,
+        audioBytes.byteOffset + audioBytes.byteLength
+      ) as ArrayBuffer;
+      for (const sttModel of ['whisper-large-v3-turbo', 'whisper-large-v3']) {
+        const form = new FormData();
+        form.append('file', new Blob([arrayBuf], { type: mimeType }), `audio.${ext}`);
+        form.append('model', sttModel);
+        form.append('language', langCode);
+        form.append('temperature', '0');
+        form.append('response_format', 'verbose_json');
+        if (promptHint) {
+          form.append('prompt', promptHint);
+        }
+
+        const groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${env.GROQ_API_KEY.trim()}` },
+          body: form
+        });
+
+        if (groqRes.ok) {
+          const data = (await groqRes.json()) as {
+            text?: string;
+            segments?: Array<{ no_speech_prob?: number; text?: string }>;
+          };
+          const transcript = String(data?.text || '').trim();
+          return jsonResponse(
+            {
+              ok: true,
+              transcript,
+              segments: Array.isArray(data?.segments) ? data.segments : undefined,
+              provider: 'groq_whisper',
+              model: sttModel,
+              latencyMs: Date.now() - startedAtMs
+            },
+            200,
+            {
+              'X-Alpha-Plan': planSpec.displayName,
+              'X-Alpha-Remaining-Today': remainingTodayHeader,
+              'X-Alpha-Served-Provider': 'groq_whisper',
+              'X-Alpha-Served-Model': sttModel
+            }
+          );
+        }
+
+        const errStatus = groqRes.status;
+        try {
+          await groqRes.body?.cancel?.();
+        } catch {}
+        if (errStatus === 429 || errStatus === 401 || errStatus === 403) {
+          break;
+        }
+      }
+    }
+
+    // 2) Respaldo automático en Gemini Audio si Groq alcanzó límite o no está disponible
+    if (env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim()) {
+      const langLabel = langCode === 'en' ? 'inglés' : 'español';
+      const glossarySuffix = promptHint ? ` Glosario probable: ${promptHint}.` : '';
+      const geminiPrompt = isolatePrimary
+        ? `Transcribe exactamente el mensaje principal de voz en ${langLabel}. Ignora murmullos o voces secundarias de fondo. Devuelve únicamente el texto transcrito sin comentarios ni comillas.${glossarySuffix}`
+        : `Transcribe exactamente el audio a texto en ${langLabel}. Devuelve únicamente el texto transcrito sin comentarios ni comillas.${glossarySuffix}`;
+
+      const gRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY.trim())}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { text: geminiPrompt },
+                  { inlineData: { mimeType, data: cleanBase64 } }
+                ]
+              }
+            ]
+          })
+        }
+      );
+
+      if (gRes.ok) {
+        const gJson = (await gRes.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const transcript = String(gJson?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+        return jsonResponse(
+          {
+            ok: true,
+            transcript,
+            provider: 'google_ai_studio',
+            model: 'gemini-2.5-flash',
+            latencyMs: Date.now() - startedAtMs
+          },
+          200,
+          {
+            'X-Alpha-Plan': planSpec.displayName,
+            'X-Alpha-Remaining-Today': remainingTodayHeader,
+            'X-Alpha-Served-Provider': 'google_ai_studio',
+            'X-Alpha-Served-Model': 'gemini-2.5-flash'
+          }
+        );
+      }
+      try {
+        await gRes.body?.cancel?.();
+      } catch {}
+    }
+
+    return jsonResponse({ error: 'No se pudo transcribir el audio en ningún proveedor de voz cloud.' }, 502);
+  }
+
   return jsonResponse({ error: 'Endpoint no encontrado en Alpha Cloud Gateway.' }, 404);
 }
 

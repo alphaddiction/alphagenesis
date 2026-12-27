@@ -3,21 +3,29 @@ import { serviceRegistry } from '../../genesis-core/service-registry';
 import { ISTTPreferences, ISTTProvider, ISTTRequest, ISTTResult, STTProviderId, WhisperModelId } from './types';
 import { WhisperLocalSTTProvider } from './providers/whisper-local-provider';
 import { GoogleSTTProvider } from './providers/google-stt-provider';
+import { GroqSTTProvider } from './providers/groq-stt-provider';
 import { whisperInstaller } from './whisper-installer';
+import { buildSTTVocabularyPrompt } from './vocabulary-priming';
 
 export class STTOrchestrator {
   private static instance: STTOrchestrator;
   private providers: Map<STTProviderId, ISTTProvider> = new Map();
   private defaultPrefs: ISTTPreferences = {
-    primaryProvider: 'whisper_local',
+    primaryProvider: 'groq_whisper',
     allowCloudFallback: true,
     whisperModel: 'base-q5_1',
-    maxRetries: 3
+    maxRetries: 3,
+    vocabularyHints: ''
   };
 
   private constructor() {
-    this.providers.set('whisper_local', new WhisperLocalSTTProvider());
+    this.providers.set('groq_whisper', new GroqSTTProvider());
     this.providers.set('google_ai_studio', new GoogleSTTProvider());
+    this.providers.set('whisper_local', new WhisperLocalSTTProvider());
+  }
+
+  public getGroqProvider(): GroqSTTProvider {
+    return this.providers.get('groq_whisper') as GroqSTTProvider;
   }
 
   public static getInstance(): STTOrchestrator {
@@ -96,15 +104,32 @@ export class STTOrchestrator {
     }
 
     const cloudAllowed = Boolean(prefs.allowCloudFallback && consents.cloudTransmissionAllowed);
+    const localProvider = this.providers.get('whisper_local') as WhisperLocalSTTProvider | undefined;
+    const localAvailable = localProvider
+      ? await localProvider.isAvailable(prefs.whisperModel)
+      : false;
+
     let order: STTProviderId[];
-    if (!cloudAllowed) {
+    if (request.preferLocalOnly) {
+      // Detección pasiva de palabra clave ("oye alpha"): prioriza local (0 cuota Groq/Nube)
+      order = localAvailable || !cloudAllowed
+        ? ['whisper_local']
+        : ['google_ai_studio', 'groq_whisper', 'whisper_local'];
+    } else if (!cloudAllowed) {
       // Nunca enviar audio a la nube si el usuario desactivó la transmisión cloud
       order = ['whisper_local'];
-    } else if (prefs.primaryProvider === 'google_ai_studio') {
-      order = ['google_ai_studio', 'whisper_local'];
     } else {
-      order = ['whisper_local', 'google_ai_studio'];
+      const allOrdered: STTProviderId[] = ['groq_whisper', 'google_ai_studio', 'whisper_local'];
+      order = [
+        prefs.primaryProvider,
+        ...allOrdered.filter((id) => id !== prefs.primaryProvider)
+      ];
     }
+
+    const effectivePrompt =
+      request.prompt !== undefined
+        ? request.prompt
+        : buildSTTVocabularyPrompt({ customHints: prefs.vocabularyHints });
 
     eventBus.publish('voice:transcription-started', {
       mimeType: request.mimeType,
@@ -128,7 +153,9 @@ export class STTOrchestrator {
         const reason =
           providerId === 'whisper_local'
             ? 'Whisper local o su modelo aún no está instalado.'
-            : 'API Key de Google AI Studio no configurada.';
+            : providerId === 'groq_whisper'
+              ? 'Groq STT no configurado o en enfriamiento temporal por cuota.'
+              : 'API Key de Google AI Studio o Gateway no configurada.';
         errors.push({ provider: providerId, message: reason });
         console.warn(`[STTOrchestrator] Proveedor ${providerId} no disponible: ${reason}`);
         continue;
@@ -137,6 +164,7 @@ export class STTOrchestrator {
       try {
         const result = await provider.transcribe({
           ...request,
+          prompt: effectivePrompt,
           model: providerId === 'whisper_local' ? prefs.whisperModel : request.model
         });
         result.fallbackUsed = i > 0;

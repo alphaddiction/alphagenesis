@@ -1,4 +1,4 @@
-export type STTProviderId = 'whisper_local' | 'google_ai_studio';
+export type STTProviderId = 'groq_whisper' | 'google_ai_studio' | 'whisper_local';
 
 export type WhisperModelId = 'base-q5_1' | 'small-q5_1' | 'base' | 'small';
 
@@ -9,6 +9,8 @@ export interface ISTTRequest {
   language?: string;
   model?: string;
   isolatePrimarySpeaker?: boolean;
+  prompt?: string;
+  preferLocalOnly?: boolean;
 }
 
 export interface ISTTResult {
@@ -26,6 +28,7 @@ export interface ISTTPreferences {
   allowCloudFallback: boolean;
   whisperModel: WhisperModelId;
   maxRetries: number;
+  vocabularyHints?: string;
 }
 
 export interface ISTTProvider {

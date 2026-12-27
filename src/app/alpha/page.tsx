@@ -255,15 +255,17 @@ export default function AlphaStandalonePage() {
   const [hasFailedRecording, setHasFailedRecording] = useState<boolean>(false);
   const [sttStatus, setSttStatus] = useState<any>(null);
   const [sttPrefs, setSttPrefs] = useState<{
-    primaryProvider: 'whisper_local' | 'google_ai_studio';
+    primaryProvider: 'groq_whisper' | 'google_ai_studio' | 'whisper_local';
     allowCloudFallback: boolean;
     whisperModel: 'base-q5_1' | 'small-q5_1' | 'base' | 'small';
     maxRetries: number;
+    vocabularyHints?: string;
   }>({
-    primaryProvider: 'whisper_local',
+    primaryProvider: 'groq_whisper',
     allowCloudFallback: true,
     whisperModel: 'base-q5_1',
-    maxRetries: 3
+    maxRetries: 3,
+    vocabularyHints: ''
   });
   const [isInstallingWhisper, setIsInstallingWhisper] = useState<boolean>(false);
   const [ttsCatalog, setTtsCatalog] = useState<Array<{
@@ -8210,10 +8212,9 @@ export default function AlphaStandalonePage() {
                   </span>
                 </div>
 
-                {uiPlan.isOwnerCore && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">Proveedor Principal STT</label>
+                    <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">Proveedor Principal STT (Dictado)</label>
                     <AlphaSelect
                       value={sttPrefs.primaryProvider}
                       onChange={async (val) => {
@@ -8224,13 +8225,14 @@ export default function AlphaStandalonePage() {
                         }
                       }}
                       options={[
-                        { value: 'whisper_local', label: 'Whisper.cpp Local (Gratis / Offline)' },
-                        { value: 'google_ai_studio', label: 'Google AI Studio (Nube)' }
+                        { value: 'groq_whisper', label: 'Groq Whisper Large v3 Turbo (Alta precisión)' },
+                        { value: 'google_ai_studio', label: 'Google AI Studio (Gemini Audio · Nube)' },
+                        { value: 'whisper_local', label: 'Whisper.cpp Local (Gratis / Offline)' }
                       ]}
                     />
                   </div>
                   <div>
-                    <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">Modelo Whisper Cuantizado</label>
+                    <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">Modelo Whisper Local (Offline / Respaldo)</label>
                     <AlphaSelect
                       value={sttPrefs.whisperModel}
                       onChange={async (val) => {
@@ -8243,18 +8245,48 @@ export default function AlphaStandalonePage() {
                         if (s) setSttStatus(s);
                       }}
                       options={[
-                        { value: 'base-q5_1', label: 'Base Q5_1 (~60 MB · Rápido Ryzen)' },
-                        { value: 'small-q5_1', label: 'Small Q5_1 (~190 MB · Mayor precisión)' }
+                        { value: 'base-q5_1', label: 'Base Q5_1 (~60 MB · Rápido CPU)' },
+                        { value: 'small-q5_1', label: 'Small Q5_1 (~190 MB · Mayor precisión offline)' }
                       ]}
                     />
                   </div>
                 </div>
-                )}
+
+                <div>
+                  <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">
+                    Glosario de Dictado (nombres propios o palabras técnicas)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={sttPrefs.vocabularyHints || ''}
+                      onChange={(e) => setSttPrefs({ ...sttPrefs, vocabularyHints: e.target.value })}
+                      placeholder="Ej: Alberto, Notion, Primal, Docker, Next.js..."
+                      className="flex-1 bg-[#05050a] border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-purple-500/50"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const hints = String(sttPrefs.vocabularyHints || '').trim();
+                        if (window.alphaAPI?.voiceSttUpdatePreferences) {
+                          await window.alphaAPI.voiceSttUpdatePreferences({ vocabularyHints: hints });
+                          addLog('STT: Glosario personal de dictado guardado.');
+                        }
+                      }}
+                      className="px-3 py-2 rounded-xl bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-[10px] font-mono font-bold uppercase text-purple-200 transition-all shrink-0"
+                    >
+                      Guardar glosario
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-gray-500 mt-1">
+                    Cascada inteligente activa: Groq Whisper Large v3 Turbo → Gemini Flash Audio → Whisper Local (y detección «oye alpha» en local para ahorrar cuota).
+                  </p>
+                </div>
 
                 <div className="flex justify-between items-center">
                   <div>
-                    <h4 className="text-xs font-bold text-white font-mono">Respaldo Automático en la Nube</h4>
-                    <p className="text-[10px] text-gray-500">Si falla Whisper local, usar Google AI Studio. Desactívalo para privacidad 100% offline.</p>
+                    <h4 className="text-xs font-bold text-white font-mono">Transmisión y Respaldo en la Nube</h4>
+                    <p className="text-[10px] text-gray-500">Usa Groq / Gemini online para entender cada palabra y cae a Whisper local si no hay red. Desactívalo para modo 100% offline.</p>
                   </div>
                   <button
                     type="button"

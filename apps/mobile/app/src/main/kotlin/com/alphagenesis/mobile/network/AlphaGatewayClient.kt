@@ -119,6 +119,18 @@ interface GatewayService {
   ): Result<CloudTtsAudio> =
     Result.failure(UnsupportedOperationException("TTS nube no disponible"))
 
+  suspend fun transcribeCloudStt(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    audioBase64: String,
+    mimeType: String,
+    language: String = "es-ES",
+    prompt: String = "",
+    isolatePrimarySpeaker: Boolean = true,
+  ): Result<String> =
+    Result.failure(UnsupportedOperationException("STT nube no disponible"))
+
   suspend fun selfRevoke(
     gatewayUrl: String,
     token: String,
@@ -759,6 +771,66 @@ class AlphaGatewayClient(
             .addHeader("X-Alpha-Platform", "android")
             .build()
         executeJsonAllowingMissingRoute(request) { obj -> parseSharedMemoryList(obj) }
+      }
+    }
+
+  override suspend fun transcribeCloudStt(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    audioBase64: String,
+    mimeType: String,
+    language: String,
+    prompt: String,
+    isolatePrimarySpeaker: Boolean,
+  ): Result<String> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        require(token.isNotBlank()) { "Sesión incompleta." }
+        val payload =
+          buildJsonObject {
+            put("audioBase64", JsonPrimitive(audioBase64))
+            put("mimeType", JsonPrimitive(mimeType))
+            put("language", JsonPrimitive(language))
+            if (prompt.isNotBlank()) {
+              put("prompt", JsonPrimitive(prompt.take(520)))
+            }
+            put("isolatePrimarySpeaker", JsonPrimitive(isolatePrimarySpeaker))
+          }
+        val request =
+          Request.Builder()
+            .url("$baseUrl/v1/stt/transcribe")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+
+        val response =
+          try {
+            httpClient.newCall(request).execute()
+          } catch (io: IOException) {
+            throw GatewayException(0, "NETWORK_ERROR", "Sin conexión con el servidor (${io.message ?: "red"}).")
+          }
+
+        response.use { res ->
+          val raw = res.body?.string().orEmpty()
+          val parsed =
+            try {
+              if (raw.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(raw).jsonObject
+            } catch (_: Exception) {
+              JsonObject(emptyMap())
+            }
+          if (!res.isSuccessful) {
+            val msg =
+              parsed["error"]?.jsonPrimitive?.contentOrNull
+                ?: parsed["message"]?.jsonPrimitive?.contentOrNull
+                ?: "Error STT nube (HTTP ${res.code})."
+            throw GatewayException(res.code, null, msg, res.code == 401 || res.code == 403)
+          }
+          parsed["transcript"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        }
       }
     }
 

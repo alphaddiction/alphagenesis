@@ -1034,6 +1034,84 @@ async function runTests() {
   assert.strictEqual(doAprRes.status, 200);
   assert.ok(pcSock.sent.some((s) => s.includes('"bridge_approval"') && s.includes('apr_do_9')));
 
+  // 8. Ruta /v1/stt/transcribe: Groq Whisper Turbo primario + rotación a Gemini si Groq da 429
+  const origGatewayFetch = globalThis.fetch;
+  try {
+    let sttStep = 0;
+    globalThis.fetch = (async (url: RequestInfo | URL) => {
+      sttStep += 1;
+      const u = String(url);
+      if (u.includes('api.groq.com/openai/v1/audio/transcriptions')) {
+        if (sttStep === 1) {
+          return new Response(
+            JSON.stringify({ text: 'Hola Alpha desde Groq Cloud Gateway' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ error: { message: 'rate limit' } }), { status: 429 });
+      }
+      if (u.includes('generativelanguage.googleapis.com')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'Fallback Gemini Audio en Gateway' }] } }]
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return origGatewayFetch(url);
+    }) as typeof fetch;
+
+    const sttEnv = {
+      ...envWithDo,
+      GEMINI_API_KEY: 'AIzaTestGatewayKey',
+      GROQ_API_KEY: 'gsk_test_gateway_groq_key'
+    };
+    const sttRes1 = await handleGatewayRequest(
+      new Request('https://gateway.local/v1/stt/transcribe', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${hmacCreateJson.token}`,
+          'X-Alpha-Device-Id': 'andr_do_1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          audioBase64: Buffer.from('wav-mock').toString('base64'),
+          mimeType: 'audio/wav',
+          language: 'es-ES',
+          prompt: 'Vocabulario frecuente: Alpha, Notion.'
+        })
+      }),
+      sttEnv
+    );
+    assert.strictEqual(sttRes1.status, 200);
+    const sttJson1 = (await sttRes1.json()) as any;
+    assert.strictEqual(sttJson1.provider, 'groq_whisper');
+    assert.strictEqual(sttJson1.transcript, 'Hola Alpha desde Groq Cloud Gateway');
+
+    const sttRes2 = await handleGatewayRequest(
+      new Request('https://gateway.local/v1/stt/transcribe', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${hmacCreateJson.token}`,
+          'X-Alpha-Device-Id': 'andr_do_1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          audioBase64: Buffer.from('wav-mock-2').toString('base64'),
+          mimeType: 'audio/wav',
+          language: 'es-ES'
+        })
+      }),
+      sttEnv
+    );
+    assert.strictEqual(sttRes2.status, 200);
+    const sttJson2 = (await sttRes2.json()) as any;
+    assert.strictEqual(sttJson2.provider, 'google_ai_studio');
+    assert.strictEqual(sttJson2.transcript, 'Fallback Gemini Audio en Gateway');
+  } finally {
+    globalThis.fetch = origGatewayFetch;
+  }
+
   console.log('ALL CLOUD GATEWAY ADMIN & TOKEN TESTS PASSED');
 }
 

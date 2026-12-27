@@ -4,6 +4,7 @@ import * as os from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { ISTTProvider, ISTTRequest, ISTTResult, WhisperModelId } from '../types';
+import { sanitizeSTTTranscript } from '../vocabulary-priming';
 import { whisperInstaller } from '../whisper-installer';
 
 const execFileAsync = promisify(execFile);
@@ -13,15 +14,35 @@ export class WhisperLocalSTTProvider implements ISTTProvider {
   public name = 'Whisper.cpp Local';
   public isLocal = true;
 
+  private resolveEffectiveModel(preferred: WhisperModelId): {
+    modelName: WhisperModelId;
+    status: ReturnType<typeof whisperInstaller.getStatus>;
+  } {
+    const first = whisperInstaller.getStatus(preferred);
+    if (first.installed) {
+      return { modelName: preferred, status: first };
+    }
+    const fallbacks: WhisperModelId[] = ['small-q5_1', 'base-q5_1', 'small', 'base'];
+    for (const candidate of fallbacks) {
+      if (candidate === preferred) continue;
+      const candidateStatus = whisperInstaller.getStatus(candidate);
+      if (candidateStatus.installed) {
+        return { modelName: candidate, status: candidateStatus };
+      }
+    }
+    return { modelName: preferred, status: first };
+  }
+
   public async isAvailable(modelName: WhisperModelId = 'base-q5_1'): Promise<boolean> {
-    const status = whisperInstaller.getStatus(modelName);
-    return status.installed;
+    return this.resolveEffectiveModel(modelName).status.installed;
   }
 
   public async transcribe(request: ISTTRequest): Promise<ISTTResult> {
     const start = Date.now();
-    const modelName = (request.model as WhisperModelId) || 'base-q5_1';
-    const status = whisperInstaller.getStatus(modelName);
+    const requestedModel = (request.model as WhisperModelId) || 'base-q5_1';
+    const resolved = this.resolveEffectiveModel(requestedModel);
+    const modelName = resolved.modelName;
+    const status = resolved.status;
 
     if (!status.binaryPath) {
       throw new Error('Whisper.cpp no está instalado localmente (falta whisper-cli.exe).');
@@ -74,6 +95,9 @@ export class WhisperLocalSTTProvider implements ISTTProvider {
         '--no-timestamps',
         '-nt'
       ];
+      if (request.prompt && request.prompt.trim()) {
+        args.push('--prompt', request.prompt.trim().slice(0, 500));
+      }
 
       const { stdout } = await execFileAsync(status.binaryPath, args, {
         cwd: path.dirname(status.binaryPath),
@@ -81,12 +105,7 @@ export class WhisperLocalSTTProvider implements ISTTProvider {
         maxBuffer: 4 * 1024 * 1024
       });
 
-      const transcript = (stdout || '')
-        .replace(/\[BLANK_AUDIO\]/gi, '')
-        .replace(/\[(?:m[úu]sica|music|silencio|ruido|sonido|aplausos|risas|noise|silence)\]/gi, '')
-        .replace(/\((?:m[úu]sica|music|silencio|ruido|sonido|aplausos|risas)\)/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim();
+      const transcript = sanitizeSTTTranscript(stdout || '');
 
       return {
         transcript,

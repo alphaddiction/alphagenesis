@@ -353,6 +353,8 @@ export interface AlphaAPI {
     mimeType: string;
     language?: string;
     isolatePrimarySpeaker?: boolean;
+    prompt?: string;
+    preferLocalOnly?: boolean;
   }): Promise<{
     transcript: string;
     confidence: number;
@@ -375,10 +377,11 @@ export interface AlphaAPI {
   }>;
   voiceSttInstallWhisper(modelName?: 'base-q5_1' | 'small-q5_1' | 'base' | 'small'): Promise<any>;
   voiceSttGetPreferences(): Promise<{
-    primaryProvider: 'whisper_local' | 'google_ai_studio';
+    primaryProvider: 'groq_whisper' | 'google_ai_studio' | 'whisper_local';
     allowCloudFallback: boolean;
     whisperModel: 'base-q5_1' | 'small-q5_1' | 'base' | 'small';
     maxRetries: number;
+    vocabularyHints?: string;
   }>;
   voiceSttUpdatePreferences(updates: any): Promise<any>;
   voiceIdentityStatus(username: string): Promise<{

@@ -526,7 +526,8 @@ export class VoiceManager {
                     audio: {
                         echoCancellation: true,
                         noiseSuppression: true,
-                        autoGainControl: true
+                        autoGainControl: true,
+                        channelCount: 1
                     }
                 });
 
@@ -1305,6 +1306,11 @@ return await this.startListening();
     if (result && result.transcript && result.transcript.trim()) {
       const cleanTranscript = result.transcript.trim();
       this.lastFailedRecording = null;
+      if (result.provider) {
+        console.log(
+          `[VoiceManager] STT ${result.provider} (${result.model || 'auto'}) en ${result.latencyMs ?? 0}ms${result.fallbackUsed ? ' [respaldo]' : ''}`
+        );
+      }
       const voiceSignals =
         this.prosodyEnabled && turnAnalysis
           ? buildVoiceProsodySignalsFromAnalysis(turnAnalysis, cleanTranscript)
@@ -1364,8 +1370,8 @@ return await this.startListening();
         source.connect(analyser);
 
         const buffer = new Uint8Array(new ArrayBuffer(analyser.fftSize));
-        const pollMs = 70;
-        const wakeRmsThreshold = 0.014;
+        const pollMs = 60;
+        const wakeRmsThreshold = 0.012;
         let consecutiveVoicedFrames = 0;
 
         this.wakeWordTimer = setInterval(() => {
@@ -1388,7 +1394,7 @@ return await this.startListening();
 
           if (rms >= wakeRmsThreshold) {
             consecutiveVoicedFrames += 1;
-            if (consecutiveVoicedFrames >= 2) {
+            if (consecutiveVoicedFrames >= 1) {
               consecutiveVoicedFrames = 0;
               this.captureWakePhraseBurst(stream, analyser, buffer);
             }
@@ -1468,7 +1474,8 @@ return await this.startListening();
               audioBase64,
               mimeType: effectiveMime,
               language: this.language,
-              isolatePrimarySpeaker: this.proximityFilterEnabled
+              isolatePrimarySpeaker: this.proximityFilterEnabled,
+              preferLocalOnly: true
             });
 
             if (res?.transcript) {

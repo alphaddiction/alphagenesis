@@ -39,6 +39,7 @@ data class VoicePreferences(
   val saveHistoryLocally: Boolean = true,
   val biometricLockEnabled: Boolean = false,
   val callsModuleEnabled: Boolean = false,
+  val highPrecisionCloudStt: Boolean = false,
 )
 
 @Serializable

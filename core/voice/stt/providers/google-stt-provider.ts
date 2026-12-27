@@ -1,4 +1,5 @@
 import { ISTTProvider, ISTTRequest, ISTTResult } from '../types';
+import { sanitizeSTTTranscript } from '../vocabulary-priming';
 import { GoogleAuthentication } from '../../../ai-provider-os/providers/google/client/google-authentication';
 
 const GOOGLE_STT_MODELS = ['gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-flash-latest', 'gemini-2.0-flash'];
@@ -33,9 +34,13 @@ export class GoogleSTTProvider implements ISTTProvider {
 
     const cleanMimeType = (request.mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
     const langLabel = (request.language || 'es-ES').startsWith('en') ? 'inglés' : 'español';
+    const glossaryNote =
+      request.prompt && request.prompt.trim()
+        ? ` Referencia de términos/nombres probables (úsalos solo si realmente se pronuncian): ${request.prompt.trim().slice(0, 420)}.`
+        : '';
     const prompt = request.isolatePrimarySpeaker
-      ? `Transcribe exactamente el mensaje principal de voz en ${langLabel}. Si escuchas una voz cercana principal y voces secundarias, murmullos o televisión de fondo, transcribe ÚNICAMENTE la voz principal cercana e ignora comentarios ajenos o de fondo. Si solo se escuchan voces lejanas de fondo sin hablante principal claro, devuelve una cadena vacía. Devuelve únicamente el texto transcrito sin comentarios ni comillas.`
-      : `Transcribe exactamente el siguiente mensaje de voz a texto en ${langLabel}. Devuelve únicamente la transcripción literal sin comentarios ni comillas.`;
+      ? `Transcribe exactamente el mensaje principal de voz en ${langLabel}. Si escuchas una voz cercana principal y voces secundarias, murmullos o televisión de fondo, transcribe ÚNICAMENTE la voz principal cercana e ignora comentarios ajenos o de fondo. Si solo se escuchan voces lejanas de fondo sin hablante principal claro, devuelve una cadena vacía. Devuelve únicamente el texto transcrito sin comentarios ni comillas.${glossaryNote}`
+      : `Transcribe exactamente el siguiente mensaje de voz a texto en ${langLabel}. Devuelve únicamente la transcripción literal sin comentarios ni comillas.${glossaryNote}`;
 
     const modelsToTry = request.model
       ? [request.model, ...GOOGLE_STT_MODELS.filter((m) => m !== request.model)]
@@ -63,7 +68,7 @@ export class GoogleSTTProvider implements ISTTProvider {
           { model, maxRetries: 2 }
         );
 
-        const transcript = response.response.trim();
+        const transcript = sanitizeSTTTranscript(response.response);
         return {
           transcript,
           confidence: transcript ? 0.95 : 0.0,

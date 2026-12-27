@@ -319,6 +319,13 @@ fun ControlSheet(
           }
         }
 
+        SheetToggleRow(
+          title = "Dictado Alta Precisión (Groq Whisper · Nube)",
+          subtitle = "Máxima fidelidad en español, anglicismos y nombres propios vía tu Gateway (usa cuota)",
+          checked = session.voicePrefs.highPrecisionCloudStt,
+          onCheckedChange = { checked -> onUpdateVoicePrefs { it.copy(highPrecisionCloudStt = checked) } },
+        )
+
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Text(
             text = "Extensión de respuestas",

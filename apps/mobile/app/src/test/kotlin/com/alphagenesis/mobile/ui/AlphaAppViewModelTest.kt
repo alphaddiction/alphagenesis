@@ -800,6 +800,40 @@ class AlphaAppViewModelTest {
     assertTrue(voice.spokenTexts.any { it.contains("Buenos días Marta") })
   }
 
+  @Test
+  fun enablingHighPrecisionCloudSttConfiguresGlossaryAndDisablesCleanly() = runTest {
+    val storage =
+      InMemorySessionStorage(
+        SessionConfig(
+          gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+          token = "ALPHA-STT-01",
+          username = "Alberto",
+          deviceId = "andr_stt_1",
+          planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse"),
+        ),
+      )
+    val seeded = SharedMemoryItem(id = "m1", title = "Primal Evolved", content = "Servidor juego")
+    storage.saveSharedMemories(listOf(seeded))
+    val voice = FakeControllableVoiceController()
+    val vm =
+      AlphaAppViewModel(
+        storage,
+        FakeGatewayService(initialMemories = mutableListOf(seeded)),
+        voice,
+        splashDelayMs = 0L,
+      )
+    advanceUntilIdle()
+
+    assertEquals(false, voice.lastCloudSttEnabled)
+    vm.updateVoicePreferences { it.copy(highPrecisionCloudStt = true) }
+    assertEquals(true, voice.lastCloudSttEnabled)
+    assertTrue(voice.lastCloudSttGlossary.contains("Alberto"))
+    assertTrue(voice.lastCloudSttGlossary.contains("Primal Evolved"))
+
+    vm.updateVoicePreferences { it.copy(highPrecisionCloudStt = false) }
+    assertEquals(false, voice.lastCloudSttEnabled)
+  }
+
   private class FakeControllableVoiceController : VoiceController {
     private val _speaking = MutableStateFlow<String?>(null)
     private val _listening = MutableStateFlow(false)
@@ -819,8 +853,19 @@ class AlphaAppViewModelTest {
     var lastPauseDelayMs: Long = 0L
     var lastFilterBackgroundVoices: Boolean = false
     var nextTurnVoiceSignals: VoiceProsodySignals? = null
+    var lastCloudSttEnabled: Boolean? = null
+    var lastCloudSttGlossary: String = ""
     private var lastOnResult: ((String) -> Unit)? = null
     private var lastOnSilence: (() -> Unit)? = null
+
+    override fun configureCloudStt(
+      enabled: Boolean,
+      glossaryPrompt: String,
+      transcriber: (suspend (audioBase64: String, mimeType: String, prompt: String, isolateSpeaker: Boolean) -> Result<String>)?,
+    ) {
+      lastCloudSttEnabled = enabled
+      lastCloudSttGlossary = glossaryPrompt
+    }
 
     override fun consumeLastTurnVoiceSignals(): VoiceProsodySignals? {
       val s = nextTurnVoiceSignals

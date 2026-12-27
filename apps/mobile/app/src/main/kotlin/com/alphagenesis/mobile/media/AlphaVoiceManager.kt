@@ -1,12 +1,15 @@
 package com.alphagenesis.mobile.media
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.MediaRecorder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,12 +18,16 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Base64
 import com.alphagenesis.mobile.core.SpeechSanitizer
 import com.alphagenesis.mobile.core.VoicePreferences
 import com.alphagenesis.mobile.core.VoiceProsodySignals
+import java.io.ByteArrayOutputStream
 import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.log10
+import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,7 +39,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 interface VoiceController {
   val speakingMessageId: StateFlow<String?>
@@ -53,6 +62,11 @@ interface VoiceController {
     filterBackgroundVoices: Boolean = true,
   )
   fun consumeLastTurnVoiceSignals(): VoiceProsodySignals? = null
+  fun configureCloudStt(
+    enabled: Boolean,
+    glossaryPrompt: String,
+    transcriber: (suspend (audioBase64: String, mimeType: String, prompt: String, isolateSpeaker: Boolean) -> Result<String>)?,
+  ) {}
   fun stopListening()
   fun clearExternalPause()
   fun clearNotice()
@@ -149,6 +163,22 @@ class AndroidVoiceController(context: Context) : VoiceController {
   private var activePcmJob: Job? = null
   private var activeTrack: AudioTrack? = null
   private val pcmStopFlag = AtomicBoolean(false)
+  private var cloudSttEnabled = false
+  private var cloudSttGlossary = ""
+  private var cloudSttTranscriber:
+    (suspend (audioBase64: String, mimeType: String, prompt: String, isolateSpeaker: Boolean) -> Result<String>)? =
+    null
+  private var activeCloudSttJob: Job? = null
+
+  override fun configureCloudStt(
+    enabled: Boolean,
+    glossaryPrompt: String,
+    transcriber: (suspend (audioBase64: String, mimeType: String, prompt: String, isolateSpeaker: Boolean) -> Result<String>)?,
+  ) {
+    cloudSttEnabled = enabled && transcriber != null
+    cloudSttGlossary = glossaryPrompt
+    cloudSttTranscriber = transcriber
+  }
 
   private val focusListener =
     AudioManager.OnAudioFocusChangeListener { change ->
@@ -384,10 +414,24 @@ class AndroidVoiceController(context: Context) : VoiceController {
       pendingListenRunnable?.let { mainHandler.removeCallbacks(it) }
       pendingListenRunnable = null
       pendingTurnVoiceSignals = null
+      activeCloudSttJob?.cancel()
+      activeCloudSttJob = null
       val generation = ++listeningGeneration
 
       _pausedByExternalCall.value = false
       stopSpeakingInternal(emitTurnComplete = false)
+
+      if (cloudSttEnabled && cloudSttTranscriber != null) {
+        startCloudSttRecording(
+          generation = generation,
+          pauseDelayMs = pauseDelayMs,
+          filterBackgroundVoices = filterBackgroundVoices,
+          onResult = onResult,
+          onError = onError,
+          onSilenceTimeout = onSilenceTimeout,
+        )
+        return@post
+      }
 
       startRecognizerAttempt(
         generation = generation,
@@ -401,6 +445,243 @@ class AndroidVoiceController(context: Context) : VoiceController {
       )
     }
   }
+
+  @SuppressLint("MissingPermission")
+  private fun startCloudSttRecording(
+    generation: Long,
+    pauseDelayMs: Long,
+    filterBackgroundVoices: Boolean,
+    onResult: (String) -> Unit,
+    onError: (String) -> Unit,
+    onSilenceTimeout: () -> Unit,
+  ) {
+    val transcriber = cloudSttTranscriber
+    if (transcriber == null) {
+      startRecognizerAttempt(
+        generation = generation,
+        retryAttempt = 0,
+        languageTag = "es-ES",
+        pauseDelayMs = pauseDelayMs,
+        filterBackgroundVoices = filterBackgroundVoices,
+        onResult = onResult,
+        onError = onError,
+        onSilenceTimeout = onSilenceTimeout,
+      )
+      return
+    }
+
+    activeCloudSttJob =
+      audioScope.launch {
+        val sampleRate = 16000
+        val frameShorts = 1600 // 100 ms por bloque con pre-roll sin pérdida de sílaba inicial
+        val minBufBytes =
+          AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+          ).coerceAtLeast(frameShorts * 4)
+
+        val audioRecord =
+          runCatching {
+            AudioRecord(
+              MediaRecorder.AudioSource.VOICE_RECOGNITION,
+              sampleRate,
+              AudioFormat.CHANNEL_IN_MONO,
+              AudioFormat.ENCODING_PCM_16BIT,
+              minBufBytes,
+            )
+          }.getOrNull()
+
+        if (audioRecord == null || audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+          runCatching { audioRecord?.release() }
+          withContext(Dispatchers.Main) {
+            if (generation == listeningGeneration) {
+              startRecognizerAttempt(
+                generation = generation,
+                retryAttempt = 0,
+                languageTag = "es-ES",
+                pauseDelayMs = pauseDelayMs,
+                filterBackgroundVoices = filterBackgroundVoices,
+                onResult = onResult,
+                onError = onError,
+                onSilenceTimeout = onSilenceTimeout,
+              )
+            }
+          }
+          return@launch
+        }
+
+        val pcmStream = ByteArrayOutputStream()
+        val preRoll = ArrayDeque<ByteArray>(5)
+        val noiseFloorDb = mutableListOf<Float>()
+        val speechRmsDb = mutableListOf<Float>()
+        val boundedPauseMs = pauseDelayMs.coerceIn(1500L, 6000L)
+        val readyAtMs = System.currentTimeMillis()
+        var speechStartedAtMs = 0L
+        var lastVoicedAtMs = 0L
+        var ambientFloorNorm = 0.008f
+        val readBuf = ShortArray(frameShorts)
+
+        try {
+          audioRecord.startRecording()
+          _isListening.value = true
+
+          while (isActive && generation == listeningGeneration) {
+            val readCount = audioRecord.read(readBuf, 0, readBuf.size)
+            if (readCount <= 0) continue
+
+            var sumSq = 0.0
+            val chunkBytes = ByteArray(readCount * 2)
+            for (i in 0 until readCount) {
+              val s = readBuf[i]
+              chunkBytes[i * 2] = (s.toInt() and 0xFF).toByte()
+              chunkBytes[i * 2 + 1] = ((s.toInt() shr 8) and 0xFF).toByte()
+              val norm = s / 32768.0
+              sumSq += norm * norm
+            }
+
+            val rmsNorm = sqrt(sumSq / readCount).toFloat().coerceAtLeast(1e-5f)
+            val rmsDb = (20.0 * log10(rmsNorm.toDouble())).toFloat()
+            val now = System.currentTimeMillis()
+
+            if (speechStartedAtMs == 0L) {
+              if (noiseFloorDb.size < 3) {
+                noiseFloorDb.add(rmsDb)
+                ambientFloorNorm = (ambientFloorNorm + rmsNorm) / 2f
+              }
+              if (preRoll.size >= 4) preRoll.removeFirst()
+              preRoll.addLast(chunkBytes)
+
+              val speechThreshold =
+                if (filterBackgroundVoices) (ambientFloorNorm * 2.2f).coerceAtLeast(0.018f)
+                else 0.012f
+
+              if (rmsNorm >= speechThreshold && noiseFloorDb.size >= 2) {
+                speechStartedAtMs = now
+                lastVoicedAtMs = now
+                while (preRoll.isNotEmpty()) {
+                  pcmStream.write(preRoll.removeFirst())
+                }
+                speechRmsDb.add(rmsDb)
+              } else if (now - readyAtMs >= 7500L) {
+                _isListening.value = false
+                withContext(Dispatchers.Main) {
+                  if (generation == listeningGeneration) onSilenceTimeout()
+                }
+                return@launch
+              }
+            } else {
+              pcmStream.write(chunkBytes)
+              if (speechRmsDb.size < 240) speechRmsDb.add(rmsDb)
+              val sustainThreshold =
+                if (filterBackgroundVoices) (ambientFloorNorm * 1.9f).coerceAtLeast(0.015f)
+                else 0.011f
+              if (rmsNorm >= sustainThreshold) {
+                lastVoicedAtMs = now
+              }
+              if (now - lastVoicedAtMs >= boundedPauseMs || now - speechStartedAtMs >= 25_000L) {
+                break
+              }
+            }
+          }
+
+          val speechEndedAtMs = System.currentTimeMillis()
+          _isListening.value = false
+          if (generation != listeningGeneration || speechStartedAtMs == 0L || pcmStream.size() < 3200) {
+            if (generation == listeningGeneration) {
+              withContext(Dispatchers.Main) { onSilenceTimeout() }
+            }
+            return@launch
+          }
+
+          val wavBytes = wrapPcm16AsWav(pcmStream.toByteArray(), sampleRate = sampleRate, channels = 1)
+          val audioBase64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+          val transcribeRes =
+            transcriber(audioBase64, "audio/wav", cloudSttGlossary, filterBackgroundVoices)
+
+          withContext(Dispatchers.Main) {
+            if (generation != listeningGeneration) return@withContext
+            transcribeRes.fold(
+              onSuccess = { cleanText ->
+                val trimmed = cleanText.trim()
+                if (trimmed.isBlank()) {
+                  onSilenceTimeout()
+                  return@fold
+                }
+                val acoustic =
+                  buildTurnProsodyAndShieldCheck(
+                    transcriptText = trimmed,
+                    readyAtMs = readyAtMs,
+                    speechStartedAtMs = speechStartedAtMs,
+                    speechEndedAtMs = speechEndedAtMs,
+                    noiseFloorSamplesDb = noiseFloorDb,
+                    speechRmsSamplesDb = speechRmsDb,
+                    filterBackgroundVoices = filterBackgroundVoices,
+                    isBluetoothScoActive = audioManager?.isBluetoothScoOn == true,
+                  )
+                if (acoustic.blockedAsBackgroundNoise) {
+                  _voiceNotice.value = "Voz de fondo lejana ignorada (modo proximidad activo)."
+                  onSilenceTimeout()
+                  return@fold
+                }
+                pendingTurnVoiceSignals = acoustic.voiceSignals
+                onResult(trimmed)
+              },
+              onFailure = { err ->
+                if ((err.message ?: "").contains("404")) {
+                  cloudSttEnabled = false
+                  _voiceNotice.value = "STT nube aún no activo en servidor; usando dictado nativo."
+                }
+                onError(err.message ?: "No se pudo transcribir el audio en la nube.")
+              },
+            )
+          }
+        } finally {
+          _isListening.value = false
+          runCatching {
+            if (audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+              audioRecord.stop()
+            }
+          }
+          runCatching { audioRecord.release() }
+        }
+      }
+  }
+
+  private fun wrapPcm16AsWav(pcm: ByteArray, sampleRate: Int, channels: Int): ByteArray {
+    val byteRate = sampleRate * channels * 2
+    val totalDataLen = pcm.size + 36
+    val out = ByteArrayOutputStream(pcm.size + 44)
+    out.write("RIFF".toByteArray(Charsets.US_ASCII))
+    out.write(intToLittleEndian(totalDataLen))
+    out.write("WAVE".toByteArray(Charsets.US_ASCII))
+    out.write("fmt ".toByteArray(Charsets.US_ASCII))
+    out.write(intToLittleEndian(16))
+    out.write(shortToLittleEndian(1))
+    out.write(shortToLittleEndian(channels.toShort()))
+    out.write(intToLittleEndian(sampleRate))
+    out.write(intToLittleEndian(byteRate))
+    out.write(shortToLittleEndian((channels * 2).toShort()))
+    out.write(shortToLittleEndian(16))
+    out.write("data".toByteArray(Charsets.US_ASCII))
+    out.write(intToLittleEndian(pcm.size))
+    out.write(pcm)
+    return out.toByteArray()
+  }
+
+  private fun intToLittleEndian(v: Int): ByteArray =
+    byteArrayOf(
+      (v and 0xFF).toByte(),
+      ((v shr 8) and 0xFF).toByte(),
+      ((v shr 16) and 0xFF).toByte(),
+      ((v shr 24) and 0xFF).toByte(),
+    )
+
+  private fun shortToLittleEndian(v: Short): ByteArray =
+    byteArrayOf(
+      (v.toInt() and 0xFF).toByte(),
+      ((v.toInt() shr 8) and 0xFF).toByte(),
+    )
 
   private fun startRecognizerAttempt(
     generation: Long,
@@ -656,6 +937,8 @@ class AndroidVoiceController(context: Context) : VoiceController {
   override fun stopListening() {
     mainHandler.post {
       listeningGeneration += 1
+      activeCloudSttJob?.cancel()
+      activeCloudSttJob = null
       pendingListenRunnable?.let { mainHandler.removeCallbacks(it) }
       pendingListenRunnable = null
       _isListening.value = false
@@ -683,6 +966,8 @@ class AndroidVoiceController(context: Context) : VoiceController {
 
   override fun release() {
     stopSpeakingInternal(emitTurnComplete = false)
+    activeCloudSttJob?.cancel()
+    activeCloudSttJob = null
     tts?.shutdown()
     tts = null
     audioScope.cancel()
