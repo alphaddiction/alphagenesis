@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/alphaddiction/alphagenesis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.2.2%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.2.2" />
+    <img src="https://img.shields.io/badge/Release-v0.2.3%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.2.3" />
   </a>
   <img src="https://img.shields.io/badge/Android-Modo%20Voz%20%2B%20Dual%20SIM-8b5cf6?style=for-the-badge" alt="Android Modo Voz y Dual SIM" />
   <img src="https://img.shields.io/badge/Voz-Streaming%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
@@ -36,15 +36,16 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 ---
 
-## 🚀 Lo que Alpha hace por ti hoy (`v0.2.2`)
+## 🚀 Lo que Alpha hace por ti hoy (`v0.2.3`)
 
-> **Novedad en `v0.2.2` — Envío Seguro de PDFs y Documentos del PC al Móvil para Abrir y Compartir:**  
-> Pídele a Alpha desde el teléfono que busque o cree un PDF, Word o Excel en tu ordenador y te lo pase al móvil (**hasta 20 MB** por envío efímero cifrado). Con un toque en **«Abrir»** o **«Compartir»**, el documento baja a tu Android y se borra al instante del puente en la nube para abrirlo con tu visor o enviarlo por WhatsApp, correo o Drive — manteniendo tu confirmación en 1 toque cuando salga de tu workspace y bloqueando archivos privados o ejecutables *(junto al dictado de alta precisión `v0.2.1`, Vista Office, Modo Reuniones y Briefing Diario de `v0.2.0`)*.
+> **Novedad en `v0.2.3` — Nuevo HUD Móvil Despejado, Holograma del PC en Vivo y Ajustes Esenciales por Plan:**  
+> La app Android estrena una **cabecera de doble nivel** sin botones aplastados, un **botón protagonista `Hablar`**, buscador rápido en el panel `PC Remoto`, el mismo **holograma levitante con partículas del PC** (visible también muy tenue detrás del chat abierto) y etiquetas 100 % en español (**`Resumen del día`**). Además, tanto en Windows como en Android, **Alpha Seed y Alpha Pulse muestran únicamente ajustes esenciales** para no complicarte, dejando la calibración técnica completa para **Alpha Enterprise**, junto a un **Centro de Ayuda** actualizado al detalle *(sumado al envío seguro de PDFs/documentos hasta 20 MB de `v0.2.2`, dictado `v0.2.1` y Vista Office `v0.2.0`)*.
 
-### 📱 Alpha Móvil (Android · Voz Principal, Reuniones, Briefing y Manos Libres)
+### 📱 Alpha Móvil (Android · Voz Principal, Reuniones, Resumen del día y Manos Libres)
+- **Nuevo HUD despejado y presencia holográfica (`v0.2.3`):** cabecera limpia en 2 niveles (`ALPHA + Plan` arriba y conmutador `Voz | Chat + Audio` centrado debajo), botón destacado `Hablar`, burbujas translúcidas sobre el orbe levitante del PC, buscador instantáneo en `PC Remoto`, pestañas de ajustes (`Esencial`, `Móvil y App`, `Ayuda y Plan`) y textos en español natural (`Resumen del día`).
 - **Documentos del PC directo a tu mano (`v0.2.2`):** pide un documento o pulsa **Abrir / Compartir** en el panel **`PC`** para descargar de forma temporal y segura archivos de hasta **20 MB** (`.pdf`, `.docx`, `.xlsx`, imágenes) al caché privado del móvil, abrirlos al vuelo o compartirlos con WhatsApp/Gmail mientras la copia temporal de la nube se elimina automáticamente.
-- **Dictado de alta precisión opcional con pre-búfer (`v0.2.1`):** activa *Dictado Alta Precisión* en *Control y Privacidad* para capturar cada sílaba inicial y transcribir en la nube español, anglicismos y vocabulario propio con tus recuerdos compartidos.
-- **Modo Reuniones y Briefing Diario en el bolsillo (`v0.2.0`):** apunta o dicta ideas de una reunión sobre la marcha, genera resumen con decisiones y tareas accionables (recordatorios/calendario en 1 toque o acta `.docx` directa en tu PC vía puente remoto) y lanza tu **Briefing Diario** para escucharlo al instante.
+- **Dictado de alta precisión opcional con pre-búfer (`v0.2.1`):** activa *Dictado Alta Precisión* en *Ajustes* para capturar cada sílaba inicial y transcribir en la nube español, anglicismos y vocabulario propio con tus recuerdos compartidos.
+- **Modo Reuniones y Resumen del día en el bolsillo (`v0.2.0`):** apunta o dicta ideas de una reunión sobre la marcha, genera resumen con decisiones y tareas accionables (recordatorios/calendario en 1 toque o acta `.docx` directa en tu PC vía puente remoto) y lanza tu **Resumen del día** para escucharlo al instante.
 - **Control y consulta en vivo de tu PC Windows (`v0.1.24`):** al compartir el mismo token entre PC y móvil, aparece el indicador **`PC`** arriba para ver archivos, ventanas y chats activos con respuesta en *streaming* WebSocket, consultas rápidas instantáneas y confirmación de 1 toque.
 - **Conversación adaptativa, pausas de pensamiento y blindaje vocal (`v0.1.12`):** tolera pausas naturales de ~3 segundos mientras piensas una frase sin interrumpirte, adapta el tono y longitud de respuesta si activas la adaptación emocional discreta y analiza el tono y energía vocal localmente (solo en RAM) para evitar responder a ruido o voces ajenas cercanas.
 - **Recordatorios hablados en voz alta (`v0.1.11`):** al saltar un aviso, Alpha baja suavemente la música/radio del coche si hace falta y te avisa por voz con tu nombre; si el móvil está en silencio respeta el altavoz pero sí te avisa si llevas auriculares o Bluetooth puestos.
@@ -76,7 +77,7 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 - **Conexión en vivo con VS Code (`v0.1.12` · Windows):** vincula Visual Studio Code en 1 clic desde Marketplace para que Alpha vea qué archivo y pestañas tienes abiertas, revise errores del panel *Problems* y aplique cambios quirúrgicos directamente en tu editor (incluso en carpetas o scripts sueltos fuera del workspace, siempre con tu confirmación).
 - **Google Calendar & Gmail (OAuth 2.0 en 1 clic):** consulta eventos, crea o actualiza citas con lenguaje natural (*"apúntame mañana a las 17 reunión"*), busca correos y prepara borradores bajo tu supervisión.
 - **Modo Reuniones inteligente (`v0.2.0` · Windows + Android):** captura fragmentos o dictados durante cualquier reunión, marca decisiones, extrae resumen ejecutivo + tareas + citas de seguimiento y exporta el acta en 1 clic a **Word / PDF**, **Notion** y **Google Calendar / Recordatorios**.
-- **Rutinas automáticas y Briefing Diario (`v0.2.0` · Windows + Android):** configura tu hora matinal o pulsa **Briefing / Ejecutar Ahora** para recibir en chat y en un guion hablado de ~30 s tus citas de Calendar, correos sin leer, pendientes de Notion y recordatorios.
+- **Rutinas automáticas y Resumen del día (`v0.2.0` · Windows + Android):** configura tu hora matinal o pulsa **Resumen del día / Generar resumen** para recibir en chat y en un guion hablado de ~30 s tus citas de Calendar, correos sin leer, pendientes de Notion y recordatorios.
 - **Avisos inteligentes por voz y notificación:** vigilante de agenda y temporizadores persistentes que te recuerdan compromisos antes de que empiece tu reunión.
 - **Notion Sync integrado:** busca páginas, consulta bases de datos, crea registros y actualiza propiedades directamente desde el chat.
 - **Asistencia en escritorio y web:** lectura de portapapeles, consulta segura de páginas web con protección anti-SSRF y análisis visual de pantalla bajo demanda explícita.
@@ -129,9 +130,9 @@ Alpha está diseñado para acompañarte desde tus primeras pruebas hasta flujos 
 
 | Plan | Orientación | Dispositivos y qué te ofrece |
 | :--- | :--- | :--- |
-| **Alpha Seed** *(0 €)* | Primer contacto y tareas diarias | **1 dispositivo activo** (PC o Android). Acceso inicial gratuito para conversar por voz/texto, probar las herramientas esenciales y validar Alpha en tu día a día. |
-| **Alpha Pulse** | Profesionales, autónomos y uso diario continuo | **Hasta 2 dispositivos vinculados (PC + Móvil Android)** compartiendo cuota y **puente remoto en vivo PC ↔ Móvil**, con mayor capacidad diaria para documentos largos, calendario, Gmail, Notion y movilidad completa. |
-| **Alpha Enterprise** | Empresas, despachos y equipos | **Hasta 5 dispositivos** (con puente remoto PC ↔ Móvil) y máxima capacidad operativa para flujos continuos de facturación, informes, soporte interno y seguridad corporativa reforzada. |
+| **Alpha Seed** *(0 €)* | Primer contacto y tareas diarias | **1 dispositivo activo** (PC o Android). Acceso inicial gratuito con voz/chat esenciales, documentos reales y **panel de ajustes simplificado** sin opciones técnicas innecesarias. |
+| **Alpha Pulse** | Profesionales, autónomos y uso diario continuo | **Hasta 2 dispositivos vinculados (PC + Móvil Android)** compartiendo cuota y **puente remoto en vivo PC ↔ Móvil** (incluyendo envío de PDFs hasta 20 MB), con **ajustes esenciales limpios** orientados al día a día. |
+| **Alpha Enterprise** | Empresas, despachos y equipos | **Hasta 5 dispositivos** (con puente remoto PC ↔ Móvil), máxima capacidad operativa y **suite completa de ajustes avanzados** (pronunciación personalizada, calibración acústica, filtros vocales y respaldos multi-API). |
 
 > *Nota sobre capacidades visuales:* la arquitectura para **generación de imágenes** ya forma parte del ecosistema Alpha, pero permanece temporalmente deshabilitada hasta su lanzamiento general.
 
@@ -165,20 +166,20 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 > Las nuevas actualizaciones se publican de forma continua desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 
 ### En Windows (PC)
-1. Descarga **`Alpha-Setup-0.2.2.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Descarga **`Alpha-Setup-0.2.3.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Ejecuta el instalador inteligente **Alpha Genesis**.
 3. Introduce tu token de acceso, crea tu cuenta y **guarda a buen recaudo tu frase de recuperación de 12 palabras**.
 4. Ajusta tus **consentimientos de privacidad** (puedes activar o apagar cuando quieras el puente remoto PC ↔ Móvil), elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
 
 ### En Android (Móvil)
-1. Si ya tienes `v0.1.8` o superior instalada, abre **Control y Privacidad -> Buscar actualización -> Descargar e instalar `0.2.2`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.2.2.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Si ya tienes `v0.1.8` o superior instalada, abre **Ajustes -> Móvil y App -> Buscar actualización -> Descargar e instalar `0.2.3`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.2.3.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Autoriza la instalación si Android te lo pide la primera vez.
 3. Escribe tu nombre y activa la aplicación con tu **token Alpha** *(al compartir el mismo token entre PC y móvil en planes multidispositivo se habilita automáticamente el puente en vivo PC ↔ Móvil)*.
-4. Empieza hablando directamente con el orbe en **Modo Voz**, activa si lo deseas la escucha en segundo plano diciendo **«Alpha…»**, y revisa la opción de **Batería sin restricciones** y **Memoria compartida** en *Control y Privacidad*.
+4. Empieza hablando directamente con el orbe en **Modo Voz**, activa si lo deseas la escucha en segundo plano diciendo **«Alpha…»**, y revisa la opción de **Batería sin restricciones** y **Memoria compartida** en *Ajustes*.
 
 ---
 
 <p align="center">
   <strong>Alpha Genesis</strong> · Tecnología cercana, productividad real y control en tus manos.<br />
-  <sub>Alpha Genesis Lab · Versión actual v0.2.2</sub>
+  <sub>Alpha Genesis Lab · Versión actual v0.2.3</sub>
 </p>

@@ -64,6 +64,11 @@ data class CloudPlanSnapshot(
       plan.equals("owner", ignoreCase = true) ||
       planId.equals("owner", ignoreCase = true)
 
+  fun isEnterpriseOrCore(): Boolean =
+    isCreatorCore() ||
+      plan.equals("enterprise", ignoreCase = true) ||
+      planId.equals("enterprise", ignoreCase = true)
+
   fun preferredChatModel(): String =
     allowedModels.firstOrNull {
       !it.contains("-image", ignoreCase = true) && !it.contains("-tts", ignoreCase = true)
@@ -84,17 +89,17 @@ object AlphaPlanCatalog {
     listOf(
       PublicPlanSummary(
         name = "Alpha Seed",
-        summary = "Uso cotidiano esencial con cuota diaria base.",
+        summary = "Uso esencial (50/día): voz manos libres, PDFs, recordatorios y ajustes simples.",
         devicesLabel = "1 dispositivo activo",
       ),
       PublicPlanSummary(
         name = "Alpha Pulse",
-        summary = "Capacidad ampliada y sincronización en tu día a día.",
+        summary = "Uso diario (250/día): puente PC ↔ Móvil (docs 20 MB), Reuniones, Resumen del día y Voz HD.",
         devicesLabel = "Hasta 2 dispositivos (PC + Móvil)",
       ),
       PublicPlanSummary(
         name = "Alpha Enterprise",
-        summary = "Alta capacidad operativa para equipos y múltiples terminales.",
+        summary = "Empresas (1.000/día): máxima capacidad y todos los ajustes avanzados desbloqueados.",
         devicesLabel = "Hasta 5 dispositivos",
       ),
     )

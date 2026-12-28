@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -83,6 +84,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -99,6 +101,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
@@ -297,7 +300,6 @@ fun AlphaMobileScreen(
         onToggleAutoSpeak = onToggleAutoSpeak,
         onOpenControls = onOpenControls,
         onOpenPcSheet = onOpenPcSheet,
-        onOpenMeetingsBriefing = { onOpenMeetingsBriefing(0) },
       )
 
       HorizontalDivider(color = ObsidianBorderSoft, thickness = 1.dp)
@@ -453,23 +455,38 @@ fun AlphaMobileScreen(
               onOpenMeetingsBriefing = onOpenMeetingsBriefing,
             )
           } else {
-            LazyColumn(
-              state = listState,
+            Box(
               modifier = Modifier.fillMaxSize(),
-              contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
-              verticalArrangement = Arrangement.spacedBy(10.dp),
+              contentAlignment = Alignment.Center,
             ) {
-              items(uiState.messages, key = { it.id }) { msg ->
-                MessageBubbleRow(
-                  message = msg,
-                  maxBubbleWidth = maxBubbleWidth,
-                  isSpeaking = speakingMessageId == msg.id,
-                  isStreamingMsg = uiState.isSending && msg.id == uiState.messages.lastOrNull()?.id,
-                  onToggleSpeak = { onToggleSpeakMessage(msg) },
-                  onCopy = { clipboard.setText(AnnotatedString(msg.text)) },
-                  onExecuteAction = onExecuteMobileAction,
-                  onPcFileAction = { file, share -> onPcFileAction(msg.id, file, share) },
+              if (!isLandscapeShort) {
+                AlphaOrbHologram(
+                  stageSize = (shortestSide * 0.54f).coerceIn(170f, 240f).dp,
+                  showRipples = true,
+                  showParticles = true,
+                  enableLevitation = true,
+                  stageState = voiceStageState,
+                  modifier = Modifier.graphicsLayer { alpha = 0.085f },
                 )
+              }
+              LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                items(uiState.messages, key = { it.id }) { msg ->
+                  MessageBubbleRow(
+                    message = msg,
+                    maxBubbleWidth = maxBubbleWidth,
+                    isSpeaking = speakingMessageId == msg.id,
+                    isStreamingMsg = uiState.isSending && msg.id == uiState.messages.lastOrNull()?.id,
+                    onToggleSpeak = { onToggleSpeakMessage(msg) },
+                    onCopy = { clipboard.setText(AnnotatedString(msg.text)) },
+                    onExecuteAction = onExecuteMobileAction,
+                    onPcFileAction = { file, share -> onPcFileAction(msg.id, file, share) },
+                  )
+                }
               }
             }
           }
@@ -568,7 +585,6 @@ private fun MobileTopBar(
   onToggleAutoSpeak: () -> Unit,
   onOpenControls: () -> Unit,
   onOpenPcSheet: () -> Unit,
-  onOpenMeetingsBriefing: () -> Unit,
 ) {
   val plan = uiState.session.planSnapshot
   val shortPlanName =
@@ -583,171 +599,211 @@ private fun MobileTopBar(
       plan.remainingToday != null -> "${plan.remainingToday}"
       else -> ""
     }
+  val pcActive = uiState.pcBridgeStatus.pcOnline && uiState.pcBridgeStatus.remoteEnabled
+  val pcDotColor =
+    when {
+      uiState.pcBridgeBusy || uiState.pcBridgeStatusBusy -> AlphaGold
+      pcActive -> AlphaEmerald
+      else -> TextMuted.copy(alpha = 0.6f)
+    }
+  val autoSpeakOn = uiState.session.voicePrefs.speakReplies
 
-  Row(
+  Column(
     modifier =
       Modifier.fillMaxWidth()
         .widthIn(max = 720.dp)
-        .padding(horizontal = if (isCompactWidth) 10.dp else 14.dp, vertical = 9.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween,
+        .padding(horizontal = if (isCompactWidth) 12.dp else 16.dp, vertical = 8.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
+    // Fila 1 · Identidad + Plan debajo de ALPHA a la izquierda, PC + Ajustes a la derecha
     Row(
+      modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(7.dp),
-      modifier = Modifier.weight(1f),
+      horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      SmallAlphaAvatar(size = if (isCompactWidth) 28.dp else 32.dp)
-      if (!isCompactWidth) {
-        Text(
-          text = "ALPHA",
-          color = TextPrimary,
-          fontFamily = FontFamily.Monospace,
-          fontWeight = FontWeight.ExtraBold,
-          fontSize = 14.sp,
-          letterSpacing = 2.sp,
-        )
-      }
-
-      // Píldora del Plan
       Row(
         modifier =
-          Modifier.clip(RoundedCornerShape(999.dp))
-            .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(999.dp))
+          Modifier.clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onOpenControls)
-            .padding(horizontal = if (isCompactWidth) 7.dp else 8.dp, vertical = 4.dp),
+            .padding(end = 6.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(AlphaEmerald))
-        Text(
-          text = if (quotaTag.isNotBlank()) "$shortPlanName · $quotaTag" else shortPlanName,
-          color = AlphaPurpleSoft,
-          fontSize = 11.sp,
-          fontWeight = FontWeight.SemiBold,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-
-      // Píldora PC Remoto (mismo token)
-      val pcActive = uiState.pcBridgeStatus.pcOnline && uiState.pcBridgeStatus.remoteEnabled
-      val pcDotColor =
-        when {
-          uiState.pcBridgeBusy || uiState.pcBridgeStatusBusy -> AlphaGold
-          pcActive -> AlphaEmerald
-          else -> TextMuted.copy(alpha = 0.6f)
-        }
-      Row(
-        modifier =
-          Modifier.clip(RoundedCornerShape(999.dp))
-            .background(if (pcActive) AlphaCyan.copy(alpha = 0.14f) else ObsidianCard)
-            .border(
-              1.dp,
-              if (pcActive) AlphaCyan.copy(alpha = 0.55f) else ObsidianBorder,
-              RoundedCornerShape(999.dp),
+        SmallAlphaAvatar(size = if (isCompactWidth) 30.dp else 34.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+          Text(
+            text = "ALPHA",
+            color = TextPrimary,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = if (isCompactWidth) 14.sp else 15.5.sp,
+            letterSpacing = 2.sp,
+          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+          ) {
+            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(AlphaEmerald))
+            Text(
+              text = if (quotaTag.isNotBlank()) "$shortPlanName · $quotaTag" else shortPlanName,
+              color = AlphaPurpleSoft,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.SemiBold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
-            .clickable(onClick = onOpenPcSheet)
-            .padding(horizontal = if (isCompactWidth) 6.dp else 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(pcDotColor))
-        Icon(
-          imageVector = Icons.Rounded.DesktopWindows,
-          contentDescription = "PC Remoto",
-          tint = if (pcActive) AlphaCyan else TextMuted,
-          modifier = Modifier.size(12.dp),
-        )
-        Text(
-          text = "PC",
-          color = if (pcActive) TextPrimary else TextMuted,
-          fontFamily = FontFamily.Monospace,
-          fontSize = 10.5.sp,
-          fontWeight = FontWeight.Bold,
-          maxLines = 1,
-        )
+          }
+        }
       }
 
-      // Botón Modo Chat / Modo Voz justo al lado del plan (como en PC)
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Row(
+          modifier =
+            Modifier.clip(RoundedCornerShape(999.dp))
+              .background(if (pcActive) AlphaCyan.copy(alpha = 0.14f) else ObsidianCard)
+              .border(
+                1.dp,
+                if (pcActive) AlphaCyan.copy(alpha = 0.58f) else ObsidianBorder,
+                RoundedCornerShape(999.dp),
+              )
+              .clickable(onClick = onOpenPcSheet)
+              .padding(horizontal = 11.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.DesktopWindows,
+            contentDescription = "PC Remoto",
+            tint = if (pcActive) AlphaCyan else TextMuted,
+            modifier = Modifier.size(14.dp),
+          )
+          Text(
+            text = "PC",
+            color = if (pcActive) TextPrimary else TextMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+          )
+          Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(pcDotColor))
+        }
+
+        IconButton(
+          onClick = onOpenControls,
+          modifier =
+            Modifier.size(36.dp)
+              .clip(CircleShape)
+              .background(ObsidianCard)
+              .border(1.dp, ObsidianBorder, CircleShape),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Tune,
+            contentDescription = "Control y privacidad",
+            tint = TextPrimary,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+    }
+
+    // Fila 2 · Selector centrado Voz | Chat + Audio
+    Row(
+      modifier =
+        Modifier.clip(RoundedCornerShape(999.dp))
+          .background(ObsidianCard.copy(alpha = 0.92f))
+          .border(1.dp, ObsidianBorder, RoundedCornerShape(999.dp))
+          .padding(4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
       Row(
         modifier =
           Modifier.clip(RoundedCornerShape(999.dp))
             .background(
               if (uiState.isVoiceMode)
-                Brush.horizontalGradient(listOf(AlphaIndigo.copy(alpha = 0.25f), AlphaCyan.copy(alpha = 0.22f)))
-              else Brush.horizontalGradient(listOf(ObsidianCard, ObsidianElevated)),
+                Brush.horizontalGradient(listOf(AlphaCyan.copy(alpha = 0.30f), AlphaIndigo.copy(alpha = 0.48f)))
+              else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)),
             )
             .border(
               1.dp,
-              if (uiState.isVoiceMode) AlphaCyan.copy(alpha = 0.65f) else AlphaViolet.copy(alpha = 0.55f),
+              if (uiState.isVoiceMode) AlphaCyan.copy(alpha = 0.70f) else Color.Transparent,
               RoundedCornerShape(999.dp),
             )
-            .clickable(onClick = onToggleVoiceChatMode)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .clickable {
+              if (!uiState.isVoiceMode) onToggleVoiceChatMode()
+            }
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
       ) {
         Icon(
-          imageVector =
-            if (uiState.isVoiceMode) Icons.AutoMirrored.Rounded.Chat else Icons.Rounded.GraphicEq,
+          imageVector = Icons.Rounded.GraphicEq,
           contentDescription = null,
-          tint = if (uiState.isVoiceMode) AlphaCyan else AlphaPurpleSoft,
-          modifier = Modifier.size(13.dp),
+          tint = if (uiState.isVoiceMode) AlphaCyan else TextMuted,
+          modifier = Modifier.size(14.dp),
         )
         Text(
-          text = if (uiState.isVoiceMode) "Modo Chat" else "Modo Voz",
-          color = TextPrimary,
+          text = "Voz",
+          color = if (uiState.isVoiceMode) TextPrimary else TextMuted,
           fontFamily = FontFamily.Monospace,
           fontWeight = FontWeight.Bold,
-          fontSize = 10.5.sp,
-          maxLines = 1,
+          fontSize = 11.5.sp,
         )
       }
-    }
 
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-      val autoSpeakOn = uiState.session.voicePrefs.speakReplies
-      IconButton(onClick = onToggleAutoSpeak, modifier = Modifier.size(36.dp)) {
+      Row(
+        modifier =
+          Modifier.clip(RoundedCornerShape(999.dp))
+            .background(
+              if (!uiState.isVoiceMode)
+                Brush.horizontalGradient(listOf(AlphaIndigo.copy(alpha = 0.48f), AlphaViolet.copy(alpha = 0.38f)))
+              else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)),
+            )
+            .border(
+              1.dp,
+              if (!uiState.isVoiceMode) AlphaViolet.copy(alpha = 0.70f) else Color.Transparent,
+              RoundedCornerShape(999.dp),
+            )
+            .clickable {
+              if (uiState.isVoiceMode) onToggleVoiceChatMode()
+            }
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+      ) {
+        Icon(
+          imageVector = Icons.AutoMirrored.Rounded.Chat,
+          contentDescription = null,
+          tint = if (!uiState.isVoiceMode) AlphaPurpleSoft else TextMuted,
+          modifier = Modifier.size(14.dp),
+        )
+        Text(
+          text = "Chat",
+          color = if (!uiState.isVoiceMode) TextPrimary else TextMuted,
+          fontFamily = FontFamily.Monospace,
+          fontWeight = FontWeight.Bold,
+          fontSize = 11.5.sp,
+        )
+      }
+
+      Box(
+        modifier = Modifier.padding(horizontal = 2.dp).width(1.dp).height(18.dp).background(ObsidianBorder),
+      )
+
+      IconButton(
+        onClick = onToggleAutoSpeak,
+        modifier = Modifier.size(30.dp).clip(CircleShape),
+      ) {
         Icon(
           imageVector =
             if (autoSpeakOn || isSpeaking) Icons.AutoMirrored.Rounded.VolumeUp
             else Icons.AutoMirrored.Rounded.VolumeOff,
           contentDescription = "Audio de respuesta",
           tint = if (autoSpeakOn || isSpeaking) AlphaBlue else TextMuted,
-          modifier = Modifier.size(19.dp),
-        )
-      }
-
-      IconButton(
-        onClick = onOpenMeetingsBriefing,
-        modifier = Modifier.size(34.dp),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Groups,
-          contentDescription = "Reuniones y Briefing Diario",
-          tint = AlphaGold,
-          modifier = Modifier.size(19.dp),
-        )
-      }
-
-      IconButton(
-        onClick = onOpenControls,
-        modifier =
-          Modifier.size(36.dp)
-            .clip(CircleShape)
-            .background(ObsidianCard)
-            .border(1.dp, ObsidianBorder, CircleShape),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Tune,
-          contentDescription = "Control y privacidad",
-          tint = TextPrimary,
-          modifier = Modifier.size(18.dp),
+          modifier = Modifier.size(17.dp),
         )
       }
     }
@@ -890,108 +946,142 @@ private fun VoiceModeStage(
       Spacer(modifier = Modifier.height(8.dp))
     }
 
-    // Barra mínima de controles vocales
-    FlowRow(
+    // Barra de controles vocales con botón protagonista Hablar
+    Column(
       modifier =
         Modifier.fillMaxWidth()
           .widthIn(max = 480.dp)
-          .clip(RoundedCornerShape(22.dp))
-          .background(ObsidianSurface)
-          .border(1.dp, ObsidianBorder, RoundedCornerShape(22.dp))
-          .padding(horizontal = 10.dp, vertical = 8.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
+          .clip(RoundedCornerShape(24.dp))
+          .background(ObsidianSurface.copy(alpha = 0.94f))
+          .border(1.dp, ObsidianBorder, RoundedCornerShape(24.dp))
+          .padding(horizontal = 12.dp, vertical = 10.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Box {
-        VoiceControlChip(
-          icon = Icons.Rounded.CameraAlt,
-          label = "Foto / PDF",
-          active = uiState.pendingAttachment != null,
-          activeColor = AlphaBlue,
-          onClick = { showMediaMenu = true },
-        )
-        DropdownMenu(
-          expanded = showMediaMenu,
-          onDismissRequest = { showMediaMenu = false },
-          containerColor = ObsidianCard,
+      val isListening = voiceStageState == VoiceStageState.LISTENING
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Box {
+          VoiceControlChip(
+            icon = Icons.Rounded.CameraAlt,
+            label = "Foto/PDF",
+            active = uiState.pendingAttachment != null,
+            activeColor = AlphaBlue,
+            onClick = { showMediaMenu = true },
+          )
+          DropdownMenu(
+            expanded = showMediaMenu,
+            onDismissRequest = { showMediaMenu = false },
+            containerColor = ObsidianCard,
+          ) {
+            DropdownMenuItem(
+              text = { Text("Hacer foto con cámara", color = TextPrimary, fontSize = 13.5.sp) },
+              leadingIcon = { Icon(Icons.Rounded.CameraAlt, null, tint = AlphaBlue) },
+              onClick = {
+                showMediaMenu = false
+                onTakePhoto()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Imagen de galería", color = TextPrimary, fontSize = 13.5.sp) },
+              leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null, tint = AlphaPurpleSoft) },
+              onClick = {
+                showMediaMenu = false
+                onPickGallery()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Documento PDF", color = TextPrimary, fontSize = 13.5.sp) },
+              leadingIcon = { Icon(Icons.Rounded.Description, null, tint = AlphaGold) },
+              onClick = {
+                showMediaMenu = false
+                onPickPdf()
+              },
+            )
+          }
+        }
+
+        Row(
+          modifier =
+            Modifier.clip(RoundedCornerShape(999.dp))
+              .background(
+                if (isListening) Brush.horizontalGradient(listOf(AlphaCoral, AlphaViolet))
+                else Brush.horizontalGradient(listOf(AlphaCyan, AlphaIndigo)),
+              )
+              .border(
+                1.dp,
+                if (isListening) AlphaCoral.copy(alpha = 0.85f) else AlphaCyan.copy(alpha = 0.85f),
+                RoundedCornerShape(999.dp),
+              )
+              .clickable(onClick = onOrbTapped)
+              .padding(horizontal = if (isCompactWidth) 18.dp else 24.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-          DropdownMenuItem(
-            text = { Text("Hacer foto con cámara", color = TextPrimary, fontSize = 13.5.sp) },
-            leadingIcon = { Icon(Icons.Rounded.CameraAlt, null, tint = AlphaBlue) },
-            onClick = {
-              showMediaMenu = false
-              onTakePhoto()
-            },
+          Icon(
+            imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+            contentDescription = if (isListening) "Detener" else "Hablar",
+            tint = TextPrimary,
+            modifier = Modifier.size(18.dp),
           )
-          DropdownMenuItem(
-            text = { Text("Imagen de galería", color = TextPrimary, fontSize = 13.5.sp) },
-            leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null, tint = AlphaPurpleSoft) },
-            onClick = {
-              showMediaMenu = false
-              onPickGallery()
-            },
-          )
-          DropdownMenuItem(
-            text = { Text("Documento PDF", color = TextPrimary, fontSize = 13.5.sp) },
-            leadingIcon = { Icon(Icons.Rounded.Description, null, tint = AlphaGold) },
-            onClick = {
-              showMediaMenu = false
-              onPickPdf()
-            },
+          Text(
+            text = if (isListening) "Detener" else "Hablar",
+            color = TextPrimary,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Bold,
           )
         }
-      }
 
-      val isListening = voiceStageState == VoiceStageState.LISTENING
-      VoiceControlChip(
-        icon = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-        label = if (isListening) "Detener" else "Hablar",
-        active = isListening,
-        activeColor = AlphaCoral,
-        onClick = onOrbTapped,
-      )
-
-      if (voiceStageState == VoiceStageState.SPEAKING) {
         VoiceControlChip(
-          icon = Icons.Rounded.Stop,
-          label = "Silenciar",
-          active = true,
-          activeColor = AlphaViolet,
-          onClick = onStopSpeaking,
+          icon = Icons.Rounded.AllInclusive,
+          label = "Continuo",
+          active = uiState.session.voicePrefs.continuousLoop,
+          activeColor = AlphaEmerald,
+          onClick = onToggleContinuous,
         )
       }
 
-      VoiceControlChip(
-        icon = Icons.Rounded.AllInclusive,
-        label = "Continuo",
-        active = uiState.session.voicePrefs.continuousLoop,
-        activeColor = AlphaEmerald,
-        onClick = onToggleContinuous,
-      )
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        if (voiceStageState == VoiceStageState.SPEAKING) {
+          VoiceControlChip(
+            icon = Icons.Rounded.Stop,
+            label = "Silenciar",
+            active = true,
+            activeColor = AlphaViolet,
+            onClick = onStopSpeaking,
+          )
+        }
 
-      VoiceControlChip(
-        icon = Icons.Rounded.Subtitles,
-        label = "Texto",
-        active = uiState.session.voicePrefs.showLiveSubtitles,
-        activeColor = AlphaPurpleSoft,
-        onClick = onToggleSubtitles,
-      )
+        VoiceControlChip(
+          icon = Icons.Rounded.Subtitles,
+          label = "Texto",
+          active = uiState.session.voicePrefs.showLiveSubtitles,
+          activeColor = AlphaPurpleSoft,
+          onClick = onToggleSubtitles,
+        )
 
-      VoiceControlChip(
-        icon = Icons.Rounded.Groups,
-        label = "Reunión",
-        active = false,
-        activeColor = AlphaCoral,
-        onClick = { onOpenMeetingsBriefing(0) },
-      )
+        VoiceControlChip(
+          icon = Icons.Rounded.Groups,
+          label = "Reunión",
+          active = false,
+          activeColor = AlphaCoral,
+          onClick = { onOpenMeetingsBriefing(0) },
+        )
 
-      VoiceControlChip(
-        icon = Icons.Rounded.WbSunny,
-        label = "Briefing",
-        active = false,
-        activeColor = AlphaGold,
-        onClick = { onOpenMeetingsBriefing(1) },
-      )
+        VoiceControlChip(
+          icon = Icons.Rounded.WbSunny,
+          label = "Resumen día",
+          active = false,
+          activeColor = AlphaGold,
+          onClick = { onOpenMeetingsBriefing(1) },
+        )
+      }
     }
   }
 }
@@ -1229,7 +1319,7 @@ private fun ChatEmptyStage(
       PocketActionChip("Modo Reunión") {
         onOpenMeetingsBriefing(0)
       }
-      PocketActionChip("Briefing Diario") {
+      PocketActionChip("Resumen del día") {
         onOpenMeetingsBriefing(1)
       }
       PocketActionChip("Redactar WhatsApp rápido") {
@@ -1289,9 +1379,9 @@ private fun MessageBubbleRow(
           )
           .background(
             when {
-              message.isError -> AlphaCoralContainer
-              isUser -> ObsidianElevated
-              else -> ObsidianSurface
+              message.isError -> AlphaCoralContainer.copy(alpha = 0.90f)
+              isUser -> ObsidianElevated.copy(alpha = 0.84f)
+              else -> ObsidianSurface.copy(alpha = 0.84f)
             },
           )
           .border(
@@ -2165,14 +2255,86 @@ private fun PcRemoteSheet(
               fontSize = 11.sp,
             )
           }
+          var fileSearchQuery by remember { mutableStateOf("") }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedTextField(
+              value = fileSearchQuery,
+              onValueChange = { fileSearchQuery = it },
+              enabled = canExecute,
+              singleLine = true,
+              placeholder = {
+                Text(
+                  text = "Buscar PDF o archivo en tu PC...",
+                  color = TextMuted,
+                  fontSize = 11.5.sp,
+                )
+              },
+              leadingIcon = {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = AlphaCyan, modifier = Modifier.size(16.dp))
+              },
+              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+              keyboardActions =
+                KeyboardActions(
+                  onSearch = {
+                    val q = fileSearchQuery.trim()
+                    if (canExecute && q.isNotBlank()) {
+                      fileSearchQuery = ""
+                      onDismiss()
+                      onSendCommand(
+                        "Busca '$q' en mi workspace, Documentos, Escritorio o Descargas y dime las rutas encontradas (o envíamelo con send_file_to_mobile si te lo pedí).",
+                        "chat_task",
+                      )
+                    }
+                  },
+                ),
+              modifier = Modifier.weight(1f),
+              colors =
+                OutlinedTextFieldDefaults.colors(
+                  focusedBorderColor = AlphaCyan,
+                  unfocusedBorderColor = ObsidianBorder,
+                  focusedTextColor = TextPrimary,
+                  unfocusedTextColor = TextPrimary,
+                ),
+            )
+            OutlinedButton(
+              enabled = canExecute && fileSearchQuery.isNotBlank(),
+              onClick = {
+                val q = fileSearchQuery.trim()
+                fileSearchQuery = ""
+                onDismiss()
+                onSendCommand(
+                  "Busca '$q' en mi workspace, Documentos, Escritorio o Descargas y dime las rutas encontradas (o envíamelo con send_file_to_mobile si te lo pedí).",
+                  "chat_task",
+                )
+              },
+              shape = RoundedCornerShape(10.dp),
+              border = androidx.compose.foundation.BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.55f)),
+            ) {
+              Text("Buscar", color = AlphaCyan, fontSize = 11.5.sp)
+            }
+          }
+          val trimmedSearch = fileSearchQuery.trim()
+          val visibleFiles =
+            if (trimmedSearch.isBlank()) pcStatus.recentFiles.take(12)
+            else pcStatus.recentFiles.filter { it.relPath.contains(trimmedSearch, ignoreCase = true) }.take(12)
           if (pcStatus.recentFiles.isEmpty()) {
             Text(
               text = "Sin archivos indexados aún. Pulsa Actualizar cuando Alpha PC esté abierto.",
               color = TextMuted,
               fontSize = 12.sp,
             )
+          } else if (visibleFiles.isEmpty()) {
+            Text(
+              text = "No aparece en recientes. Pulsa Buscar para buscar «$trimmedSearch» en todo el PC.",
+              color = TextMuted,
+              fontSize = 12.sp,
+            )
           } else {
-            pcStatus.recentFiles.take(12).forEach { file ->
+            visibleFiles.forEach { file ->
               Row(
                 modifier =
                   Modifier.fillMaxWidth()
@@ -2405,7 +2567,7 @@ private fun MeetingsBriefingModalSheet(
             modifier = Modifier.size(22.dp),
           )
           Text(
-            text = "Reuniones & Briefing Diario",
+            text = "Reuniones y Resumen del día",
             color = TextPrimary,
             fontSize = 17.sp,
             fontWeight = FontWeight.Bold,
@@ -2463,7 +2625,7 @@ private fun MeetingsBriefingModalSheet(
           contentAlignment = Alignment.Center,
         ) {
           Text(
-            text = "Briefing Diario",
+            text = "Resumen del día",
             color = if (selectBriefing) TextPrimary else TextMuted,
             fontSize = 12.5.sp,
             fontWeight = FontWeight.Bold,
@@ -2662,7 +2824,7 @@ private fun MeetingsBriefingModalSheet(
             Text(
               text =
                 if (pcOnline)
-                  "Tu PC está conectado: Alpha recopilará Google Calendar, Gmail sin leer, Notion y recordatorios en tu briefing."
+                  "Tu PC está conectado: Alpha recopilará Google Calendar, Gmail sin leer, Notion y recordatorios en tu resumen del día."
                 else
                   "Modo bolsillo: Alpha usará tus recuerdos compartidos y prioridades del día, y lo leerá en voz alta (~30s).",
               color = TextSecondary,
@@ -2707,7 +2869,7 @@ private fun MeetingsBriefingModalSheet(
               Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = ObsidianVoid, modifier = Modifier.size(18.dp))
               Spacer(modifier = Modifier.size(6.dp))
               Text(
-                text = "Ejecutar Briefing ahora",
+                text = "Generar resumen ahora",
                 color = ObsidianVoid,
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp,

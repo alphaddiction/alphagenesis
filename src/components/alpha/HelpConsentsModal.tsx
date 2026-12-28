@@ -45,6 +45,7 @@ export interface HelpPlanSummary {
   planDesc: string;
   roleLabel: string;
   isOwnerCore: boolean;
+  isEnterpriseOrCore: boolean;
   hasVerifiedCloudPlan: boolean;
   quotaLine?: string;
   imagesRemainingThisWeek?: number | null;
@@ -137,12 +138,15 @@ export function resolveUiPlanSummary(input: {
         ? 'Valida tu acceso en Configuración para ver el estado de tu plan'
         : 'Usando tu propio proveedor';
 
+  const isEnterpriseOrCore = Boolean(isOwnerCore || planId === 'enterprise');
+
   return {
     planId,
     planName,
     planDesc,
-    roleLabel: isOwnerCore ? 'Propietario' : 'Cuenta activa',
+    roleLabel: isOwnerCore ? 'Propietario' : isEnterpriseOrCore ? 'Empresa' : 'Cuenta activa',
     isOwnerCore,
+    isEnterpriseOrCore,
     hasVerifiedCloudPlan,
     quotaLine,
     imagesRemainingThisWeek: remainingImg,
@@ -385,28 +389,28 @@ export function HelpConsentsModal({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {[
                     {
-                      title: 'Preparar documentos y hojas de cálculo',
-                      desc: 'Crea archivos nuevos de Excel (con sumas y cuentas automáticas), documentos Word y PDF dentro de su carpeta de trabajo sin interrumpirte en cada paso.'
+                      title: 'Suite Office real y clonación visual PDF',
+                      desc: 'Crea Excel (con fórmulas reales), Word y PDF nuevos, edita celdas en el panel lateral en vivo y clona el diseño exacto de tus facturas o presupuestos con logotipo.'
                     },
                     {
-                      title: 'Leer tus archivos sin escribir rutas',
-                      desc: 'Arrastra un documento al chat, usa el botón del clip o pídele que busque por nombre en tu carpeta de Documentos, Escritorio o Descargas.'
+                      title: 'Puente en vivo PC ↔ Móvil Android (Pulse / Enterprise)',
+                      desc: 'Consulta tu workspace y ventanas del PC desde Android, aprueba acciones delicadas en 1 toque y recibe PDFs o documentos de hasta 20 MB en el móvil listos para abrir o compartir.'
                     },
                     {
-                      title: 'Hablar contigo por voz o texto',
-                      desc: 'Puedes escribir o hablar pulsando el micrófono, activar el envío automático al hacer una pausa o usar el modo de voz a pantalla completa.'
+                      title: 'Modo Reuniones y Resumen del día',
+                      desc: 'Dicta o pega notas de reunión para extraer decisiones y tareas (exportables a Word, PDF, Notion o Calendar) y escucha tu Resumen del día con agenda, correos y avisos.'
                     },
                     {
-                      title: 'Recordatorios, citas y correo',
-                      desc: 'Programa avisos con alarma y, si conectas Google o Notion en Marketplace, puede consultar tus citas, apuntar eventos y ayudarte con correos.'
+                      title: 'Conexión en vivo con VS Code',
+                      desc: 'Vincula tu editor desde Marketplace para que Alpha vea tu archivo activo, pestañas y errores del panel Problems, y aplique cambios confirmados directamente en el código.'
                     },
                     {
-                      title: 'Recordar lo importante si quieres',
-                      desc: 'Si activas la memoria, recuerda tus preferencias para no repetirlo todo cada día. Siempre puedes entrar en Privacidad para ver o borrar lo que recuerda.'
+                      title: 'Voz natural y Dictado Alta Precisión',
+                      desc: 'Habla por micrófono o Modo Voz con respuesta en streaming, glosario propio, respaldo sin conexión y cambio automático entre modelos si se alcanza un límite temporal.'
                     },
                     {
-                      title: 'Cuidar tus archivos con permisos claros',
-                      desc: 'Si te pide cambiar algo existente, borrar un archivo o lanzar una acción delicada, siempre se detiene y espera tu confirmación.'
+                      title: 'Leer archivos, agenda, llamadas y control humano',
+                      desc: 'Arrastra PDFs/fotos o búscalos por nombre, programa recordatorios, llamadas Dual-SIM en móvil y cuenta siempre con confirmación previa antes de modificar, borrar o enviar.'
                     }
                   ].map((item) => (
                     <div key={item.title} className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 space-y-1">
@@ -458,8 +462,8 @@ export function HelpConsentsModal({
                 <div className="space-y-2.5">
                   {[
                     {
-                      title: 'No puede curiosear carpetas privadas del sistema ni contraseñas',
-                      desc: 'Alpha tiene prohibido entrar en archivos internos de Windows, configuraciones ocultas de otros programas, claves personales o abrir archivos ejecutables peligrosos.'
+                      title: 'No puede curiosear carpetas privadas del sistema ni enviar ejecutables',
+                      desc: 'Alpha tiene prohibido entrar en archivos internos de Windows, claves (.env*), contraseñas o abrir/enviar programas ejecutables (.exe, .apk, scripts) por el puente móvil.'
                     },
                     {
                       title: 'No modifica ni borra archivos tuyos ya existentes sin preguntar',
@@ -603,17 +607,18 @@ export function HelpConsentsModal({
                 <div className="p-3.5 rounded-xl bg-[#05050a] border border-emerald-500/20 space-y-1.5">
                   <div className="text-xs font-bold text-emerald-300">Qué incluye este plan</div>
                   <ul className="list-disc pl-4 space-y-1 text-[11px] text-gray-300">
-                    <li>Chat completo con Alpha y conversación por voz.</li>
-                    <li>Lectura de documentos tuyos y creación de Excel, Word y PDF nuevos.</li>
-                    <li>Recordatorios locales y conexión con Google Calendar, Gmail o Notion.</li>
+                    <li>1 dispositivo activo (Windows o Android) con hasta 50 consultas al día.</li>
+                    <li>Chat completo, Modo Voz, lectura de documentos y creación de Excel, Word y PDF nuevos.</li>
+                    <li>Panel de ajustes simplificado con solo lo esencial para empezar rápido sin configuraciones técnicas.</li>
+                    <li>Recordatorios locales y conexión con Google Calendar, Gmail o Notion desde Marketplace.</li>
                   </ul>
                 </div>
                 <div className="p-3.5 rounded-xl bg-[#05050a] border border-amber-500/20 space-y-1.5">
                   <div className="text-xs font-bold text-amber-300">Limitaciones propias de Alpha Seed</div>
                   <ul className="list-disc pl-4 space-y-1 text-[11px] text-gray-300">
-                    <li>Tiene un cupo básico diario de consultas para un uso moderado.</li>
+                    <li>Solo permite 1 dispositivo activo a la vez (sin puente remoto PC ↔ Móvil simultáneo).</li>
                     <li>El envío y generación de imágenes está integrado en Alpha pero deshabilitado por el momento.</li>
-                    <li>No está pensado para jornadas de trabajo intensivo continuo ni uso corporativo multi-equipo.</li>
+                    <li>No incluye el panel completo de calibración técnica ni múltiples terminales de Empresa.</li>
                   </ul>
                 </div>
               </div>
@@ -631,17 +636,18 @@ export function HelpConsentsModal({
                 <div className="p-3.5 rounded-xl bg-[#05050a] border border-purple-500/25 space-y-1.5">
                   <div className="text-xs font-bold text-purple-300">Qué añade de forma exclusiva Alpha Pulse</div>
                   <ul className="list-disc pl-4 space-y-1 text-[11px] text-gray-300">
-                    <li>Margen diario muy amplio para trabajar de forma continua con documentos largos y múltiples tareas seguidas.</li>
-                    <li>Fluidez superior para usar automatizaciones diarias de calendario, correos y resúmenes de forma habitual.</li>
-                    <li>Preparado para habilitar funciones visuales ampliadas cuando se active el envío de imágenes.</li>
+                    <li>Hasta 2 dispositivos vinculados con tu mismo token (Windows + Móvil Android) y 250 consultas diarias.</li>
+                    <li>Puente remoto en vivo PC ↔ Móvil: consulta archivos/ventanas del PC, envía PDFs hasta 20 MB al móvil y aprueba acciones en 1 toque.</li>
+                    <li>Vista Office interactiva, clonación visual de PDFs, VS Code en vivo, Modo Reuniones, Resumen del día y Voz HD opcional.</li>
+                    <li>Configuración limpia enfocada solo en lo esencial del día a día sin abrumarte con menús técnicos.</li>
                   </ul>
                 </div>
                 <div className="p-3.5 rounded-xl bg-[#05050a] border border-amber-500/20 space-y-1.5">
                   <div className="text-xs font-bold text-amber-300">Limitaciones propias de Alpha Pulse</div>
                   <ul className="list-disc pl-4 space-y-1 text-[11px] text-gray-300">
-                    <li>Licencia orientada a uso individual en tu puesto de trabajo, sujeto a un tope máximo razonable de consumo personal.</li>
+                    <li>Licencia individual (hasta 2 dispositivos) sujeta al cupo diario personal.</li>
                     <li>El envío y creación de imágenes sigue temporalmente deshabilitado hasta su activación.</li>
-                    <li>No incluye capacidades dedicadas para flujos de alto volumen de empresa o equipos grandes.</li>
+                    <li>Los ajustes avanzados de calibración acústica, pronunciación y respaldos multi-API se reservan a Alpha Enterprise.</li>
                   </ul>
                 </div>
               </div>
@@ -659,8 +665,9 @@ export function HelpConsentsModal({
                 <div className="p-3.5 rounded-xl bg-[#05050a] border border-cyan-500/25 space-y-1.5">
                   <div className="text-xs font-bold text-cyan-300">Qué incluye de forma exclusiva Alpha Enterprise</div>
                   <ul className="list-disc pl-4 space-y-1 text-[11px] text-gray-300">
-                    <li>Capacidad operativa máxima para flujos continuos de facturación, informes Office y soporte interno diario.</li>
-                    <li>Preparado para gestión centralizada de accesos, seguridad empresarial, atención prioritaria y futuras funciones visuales de equipo.</li>
+                    <li>Hasta 5 dispositivos y 1.000 consultas/día para flujos continuos de facturación, informes Office y soporte interno.</li>
+                    <li>Todos los ajustes avanzados desbloqueados en PC y Móvil: diccionario de pronunciación, calibración de pausas, prosodia vocal, filtros acústicos, selección de motor TTS/STT y claves de respaldo multi-API.</li>
+                    <li>Puente remoto completo PC ↔ Móvil y flujos integrados de Reuniones, Resumen del día, VS Code y Marketplace.</li>
                   </ul>
                 </div>
                 <div className="p-3.5 rounded-xl bg-[#05050a] border border-amber-500/20 space-y-1.5">

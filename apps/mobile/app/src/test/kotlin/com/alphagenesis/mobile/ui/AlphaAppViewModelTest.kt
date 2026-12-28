@@ -802,6 +802,19 @@ class AlphaAppViewModelTest {
   }
 
   @Test
+  fun planSnapshotIdentifiesEnterpriseOrCoreForFullSettingsVsEssentialSeedPulse() {
+    val seed = CloudPlanSnapshot(plan = "free", planId = "free", planName = "Alpha Seed", role = "user")
+    val pulse = CloudPlanSnapshot(plan = "pro", planId = "pro", planName = "Alpha Pulse", role = "user")
+    val enterprise = CloudPlanSnapshot(plan = "enterprise", planId = "enterprise", planName = "Alpha Enterprise", role = "user")
+    val owner = CloudPlanSnapshot(plan = "owner", planId = "owner", planName = "Alpha Core", role = "admin")
+
+    assertFalse(seed.isEnterpriseOrCore())
+    assertFalse(pulse.isEnterpriseOrCore())
+    assertTrue(enterprise.isEnterpriseOrCore())
+    assertTrue(owner.isEnterpriseOrCore())
+  }
+
+  @Test
   fun pcBridgeCreatedFileWithFileIdAutoCachesLocallyDeletesCloudCopyAndOpensOrShares() = runTest {
     val tmpCacheDir = kotlin.io.path.createTempDirectory("alpha_pc_docs_test_").toFile()
     try {

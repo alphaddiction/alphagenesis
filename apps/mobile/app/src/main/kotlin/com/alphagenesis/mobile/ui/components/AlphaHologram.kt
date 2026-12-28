@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -80,6 +81,8 @@ fun AlphaOrbHologram(
   stageSize: Dp,
   modifier: Modifier = Modifier,
   showRipples: Boolean = true,
+  showParticles: Boolean = true,
+  enableLevitation: Boolean = true,
   isEnergized: Boolean = false,
   stageState: VoiceStageState = VoiceStageState.IDLE,
   onClick: (() -> Unit)? = null,
@@ -133,16 +136,60 @@ fun AlphaOrbHologram(
     )
   val auraPulse by
     transition.animateFloat(
-      initialValue = 0.88f,
-      targetValue = if (activeEnergized) 1.12f else 1.06f,
-      animationSpec = infiniteRepeatable(tween(if (activeEnergized) 1600 else 2800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+      initialValue = 0.90f,
+      targetValue = if (activeEnergized) 1.12f else 1.08f,
+      animationSpec = infiniteRepeatable(tween(if (activeEnergized) 1700 else 3400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
       label = "auraPulse",
     )
+  val levitationDp by
+    transition.animateFloat(
+      initialValue = -6.5f,
+      targetValue = 6.5f,
+      animationSpec = infiniteRepeatable(tween(4400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+      label = "levitation",
+    )
+  val coreGlowBreath by
+    transition.animateFloat(
+      initialValue = 0.72f,
+      targetValue = 1.0f,
+      animationSpec = infiniteRepeatable(tween(3000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+      label = "coreGlow",
+    )
+  val orbitParticlesTick by
+    transition.animateFloat(
+      initialValue = 0f,
+      targetValue = 360f,
+      animationSpec = infiniteRepeatable(tween(24000, easing = LinearEasing)),
+      label = "orbParticles",
+    )
+
+  val orbParticles =
+    remember(showParticles) {
+      if (!showParticles) {
+        emptyList()
+      } else {
+        val palette = listOf(AlphaBlue, AlphaViolet, AlphaGold)
+        List(26) { idx ->
+          HologramParticle(
+            startAngle = (idx * 360f) / 26f,
+            radiusFraction = 0.56f + ((idx * 19) % 44) / 100f,
+            speedFactor = if (idx % 2 == 0) 1f else -0.75f,
+            sizeDp = 1.2f + (idx % 3) * 0.55f,
+            alpha = 0.34f + ((idx * 11) % 52) / 100f,
+            color = palette[idx % palette.size],
+          )
+        }
+      }
+    }
 
   val logoDiameter = stageSize * 0.43f
   val containerModifier =
     modifier
       .size(stageSize)
+      .then(
+        if (enableLevitation) Modifier.graphicsLayer { translationY = levitationDp.dp.toPx() }
+        else Modifier,
+      )
       .then(
         if (onClick != null) Modifier.clip(CircleShape).clickable(onClick = onClick) else Modifier,
       )
@@ -171,6 +218,20 @@ fun AlphaOrbHologram(
         radius = maxRadius * auraPulse,
         center = center,
       )
+
+      if (orbParticles.isNotEmpty()) {
+        for (p in orbParticles) {
+          val deg = p.startAngle + orbitParticlesTick * p.speedFactor
+          val rad = deg * (PI / 180.0)
+          val px = center.x + cos(rad).toFloat() * maxRadius * p.radiusFraction
+          val py = center.y + sin(rad).toFloat() * maxRadius * p.radiusFraction * 0.92f
+          drawCircle(
+            color = p.color.copy(alpha = p.alpha * coreGlowBreath),
+            radius = p.sizeDp.dp.toPx(),
+            center = Offset(px, py),
+          )
+        }
+      }
 
       if (showRipples) {
         val wave1Frac = rippleProgress
@@ -261,7 +322,13 @@ fun AlphaOrbHologram(
           .clip(CircleShape)
           .background(
             Brush.sweepGradient(
-              colors = listOf(primaryRingColor, secondaryRingColor, AlphaGold, primaryRingColor),
+              colors =
+                listOf(
+                  primaryRingColor.copy(alpha = coreGlowBreath),
+                  secondaryRingColor.copy(alpha = coreGlowBreath),
+                  AlphaGold.copy(alpha = coreGlowBreath * 0.92f),
+                  primaryRingColor.copy(alpha = coreGlowBreath),
+                ),
             ),
           )
           .padding(2.5.dp),
@@ -354,7 +421,13 @@ fun AlphaStartupSplash(
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.Center,
     ) {
-      AlphaOrbHologram(stageSize = orbSize, showRipples = true, isEnergized = true)
+      AlphaOrbHologram(
+        stageSize = orbSize,
+        showRipples = true,
+        showParticles = false,
+        enableLevitation = true,
+        isEnergized = true,
+      )
       Spacer(modifier = Modifier.height(14.dp))
       Text(
         text = "ALPHA",

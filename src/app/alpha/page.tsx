@@ -7158,12 +7158,29 @@ export default function AlphaStandalonePage() {
               </div>
 
               <div className="p-6 bg-[#0b0c16]/50 border border-white/5 rounded-2xl space-y-6">
-                <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2 border-b border-white/5 pb-3">
-                  <Settings className="w-4 h-4 text-purple-400" />
-                  Preferencias del Desktop
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-3">
+                  <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono flex items-center gap-2">
+                    <Settings className="w-4 h-4 text-purple-400" />
+                    {uiPlan.isEnterpriseOrCore ? 'Preferencias Completas del Desktop' : 'Preferencias Esenciales del Desktop'}
+                  </h3>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[9px] font-mono uppercase border ${
+                      uiPlan.isEnterpriseOrCore
+                        ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-200'
+                        : 'bg-purple-500/15 border-purple-500/35 text-purple-200'
+                    }`}
+                  >
+                    {uiPlan.isEnterpriseOrCore ? 'Suite Empresa Completa' : 'Ajustes Esenciales'}
+                  </span>
+                </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                {!uiPlan.isEnterpriseOrCore && (
+                  <p className="text-[11px] text-gray-400 leading-relaxed">
+                    En <strong className="text-gray-200">{uiPlan.planName}</strong> ves únicamente los ajustes esenciales del día a día. Las calibraciones técnicas de audio, pronunciación, atajos avanzados y respaldos multi-API están incluidas en <strong className="text-cyan-300">Alpha Enterprise</strong>.
+                  </p>
+                )}
+
+                <div className={`grid ${uiPlan.isEnterpriseOrCore ? 'grid-cols-2' : 'grid-cols-1'} gap-4`}>
                   {/* Selector de Idioma */}
                   <div>
                     <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1.5">Idioma del Sistema</label>
@@ -7180,26 +7197,28 @@ export default function AlphaStandalonePage() {
                     />
                   </div>
 
-                  {/* Selector de Proveedor de IA */}
-                  <div>
-                    <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1.5">Proveedor de IA</label>
-                    <AlphaSelect
-                      value={aiProvider}
-                      onChange={(val) => {
-                        setAiProvider(val);
-                        handleSaveSettings({ aiProvider: val });
-                      }}
-                      options={[
-                        { value: 'alpha-cloud', label: 'Alpha Cloud Gateway (Sin Key)' },
-                        { value: 'gemini', label: 'Google Gemini (API Key)' },
-                        { value: 'groq', label: 'Groq (Ultrarrápido · API Key)' },
-                        { value: 'openrouter', label: 'OpenRouter (Multi-modelo · API Key)' },
-                        { value: 'openai', label: 'OpenAI (GPT)' },
-                        { value: 'claude', label: 'Anthropic Claude' },
-                        { value: 'local', label: 'Ollama (Local API)' }
-                      ]}
-                    />
-                  </div>
+                  {/* Selector de Proveedor de IA (Solo Empresa / Core) */}
+                  {uiPlan.isEnterpriseOrCore && (
+                    <div>
+                      <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1.5">Proveedor de IA</label>
+                      <AlphaSelect
+                        value={aiProvider}
+                        onChange={(val) => {
+                          setAiProvider(val);
+                          handleSaveSettings({ aiProvider: val });
+                        }}
+                        options={[
+                          { value: 'alpha-cloud', label: 'Alpha Cloud Gateway (Sin Key)' },
+                          { value: 'gemini', label: 'Google Gemini (API Key)' },
+                          { value: 'groq', label: 'Groq (Ultrarrápido · API Key)' },
+                          { value: 'openrouter', label: 'OpenRouter (Multi-modelo · API Key)' },
+                          { value: 'openai', label: 'OpenAI (GPT)' },
+                          { value: 'claude', label: 'Anthropic Claude' },
+                          { value: 'local', label: 'Ollama (Local API)' }
+                        ]}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {vaultStatus && (!vaultStatus.available || vaultStatus.warning) && (
@@ -7298,8 +7317,8 @@ export default function AlphaStandalonePage() {
                   </div>
                 ) : null}
 
-                {/* Claves de Respaldo Automático ante Cuota (Groq / OpenRouter) */}
-                {aiProvider !== 'local' && (
+                {/* Claves de Respaldo Automático ante Cuota (Groq / OpenRouter - Solo Empresa / Core) */}
+                {uiPlan.isEnterpriseOrCore && aiProvider !== 'local' && (
                   <div className="p-4 rounded-xl bg-[#05050a]/70 border border-white/10 space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-mono tracking-wider uppercase text-emerald-300 font-bold">
@@ -7419,7 +7438,9 @@ export default function AlphaStandalonePage() {
                   </button>
                 </div>
 
-                {/* Global shortcut */}
+                {/* Atajos avanzados de Teclado Global y Micrófono (Solo Empresa / Core) */}
+                {uiPlan.isEnterpriseOrCore && (
+                  <>
                 <div className="flex justify-between items-center gap-4">
                   <div className="flex-grow">
                     <h4 className="text-xs font-bold text-white font-mono">Atajo de Teclado Global</h4>
@@ -7485,7 +7506,11 @@ export default function AlphaStandalonePage() {
                       </button>
                     </div>
                   </div>
+                </div>
+                  </>
+                )}
 
+                <div className="pt-3 border-t border-white/5 space-y-3">
                   {/* Palabra Clave (Wake Word) */}
                   <div className="flex justify-between items-center gap-4 pt-2">
                     <div className="flex-grow">
@@ -7535,7 +7560,8 @@ export default function AlphaStandalonePage() {
                     </div>
                   </div>
 
-                  {/* Palabra para Desactivar Voz (Stop Word) */}
+                  {/* Palabra para Desactivar Voz (Stop Word - Solo Empresa / Core) */}
+                  {uiPlan.isEnterpriseOrCore && (
                   <div className="flex justify-between items-center gap-4 pt-2">
                     <div className="flex-grow">
                       <h4 className="text-xs font-bold text-white font-mono">Palabra para Desactivar Voz (Stop Word)</h4>
@@ -7567,6 +7593,7 @@ export default function AlphaStandalonePage() {
                       </button>
                     </div>
                   </div>
+                  )}
                   {/* Escucha en segundo plano y bandeja */}
                   <div className="flex justify-between items-center gap-4 pt-2 border-t border-white/5">
                     <div>
@@ -7594,6 +7621,7 @@ export default function AlphaStandalonePage() {
                     </button>
                   </div>
 
+                  {uiPlan.isEnterpriseOrCore && (
                   <div className="flex justify-between items-center gap-4 pt-1">
                     <div>
                       <h4 className="text-xs font-bold text-white font-mono">Minimizar a la Bandeja del Sistema</h4>
@@ -7619,6 +7647,7 @@ export default function AlphaStandalonePage() {
                       }`} />
                     </button>
                   </div>
+                  )}
                 </div>
 
                 {uiPlan.isOwnerCore && (
@@ -7717,7 +7746,8 @@ export default function AlphaStandalonePage() {
                   Alpha utiliza voces neurales naturales en streaming sin exigir descargas ni programas externos. Si tienes Voice Studio activo, lo usará automáticamente en modo Automático.
                 </p>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className={`grid grid-cols-1 ${uiPlan.isEnterpriseOrCore ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-3`}>
+                  {uiPlan.isEnterpriseOrCore && (
                   <div>
                     <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">
                       Motor TTS
@@ -7741,6 +7771,7 @@ export default function AlphaStandalonePage() {
                       ]}
                     />
                   </div>
+                  )}
 
                   <div>
                     <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">
@@ -7852,7 +7883,8 @@ export default function AlphaStandalonePage() {
                   )}
                 </div>
 
-                {/* Filtros de Voz y Pronunciación en Tiempo Real (B4) */}
+                {/* Filtros de Voz y Pronunciación en Tiempo Real (Solo Empresa / Core) */}
+                {uiPlan.isEnterpriseOrCore && (
                 <div className="pt-4 border-t border-white/5 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-mono uppercase tracking-wider text-gray-300 font-bold">
@@ -7994,6 +8026,7 @@ export default function AlphaStandalonePage() {
                     )}
                   </div>
                 </div>
+                )}
               </div>
 
               {/* Identidad Vocal, Memoria de Dispositivo y Voice Studio (Solo Propietario / Core) */}
@@ -8212,6 +8245,7 @@ export default function AlphaStandalonePage() {
                   </span>
                 </div>
 
+                {uiPlan.isEnterpriseOrCore && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">Proveedor Principal STT (Dictado)</label>
@@ -8251,6 +8285,7 @@ export default function AlphaStandalonePage() {
                     />
                   </div>
                 </div>
+                )}
 
                 <div>
                   <label className="block text-[9px] font-mono tracking-wider uppercase text-gray-400 mb-1">
@@ -8303,7 +8338,8 @@ export default function AlphaStandalonePage() {
                   </button>
                 </div>
 
-                {/* Pausa al pensar & Blindaje anti-voces ajenas */}
+                {/* Pausa al pensar & Blindaje anti-voces ajenas (Solo Empresa / Core) */}
+                {uiPlan.isEnterpriseOrCore && (
                 <div className="pt-3 border-t border-white/5 space-y-3">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
                     <div>
@@ -8359,25 +8395,26 @@ export default function AlphaStandalonePage() {
                           : 'Graba primero tu muestra de 10 s arriba para poder verificar tu timbre de voz en local.'}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const freshRef = await window.alphaAPI?.voiceGetSpeakerReference?.(username).catch(() => null);
-                        if (freshRef) setOwnerVoiceprint(freshRef);
-                        await toggleUserConsentKey('voiceSpeakerVerification');
-                      }}
-                      className={`w-11 h-6 rounded-full transition-all duration-300 relative border shrink-0 ${
-                        userConsents.voiceSpeakerVerification === true
-                          ? 'bg-cyan-600 border-cyan-500 shadow-[0_0_8px_rgba(6,182,212,0.3)]'
-                          : 'bg-white/5 border-white/10'
-                      }`}
-                    >
-                      <span className={`absolute top-0.5 w-4.5 h-4.5 rounded-full bg-white transition-all duration-300 ${
-                        userConsents.voiceSpeakerVerification === true ? 'left-5.5' : 'left-0.5'
-                      }`} />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const freshRef = await window.alphaAPI?.voiceGetSpeakerReference?.(username).catch(() => null);
+                      if (freshRef) setOwnerVoiceprint(freshRef);
+                      await toggleUserConsentKey('voiceSpeakerVerification');
+                    }}
+                    className={`w-11 h-6 rounded-full transition-all duration-300 relative border shrink-0 ${
+                      userConsents.voiceSpeakerVerification === true
+                        ? 'bg-cyan-600 border-cyan-500 shadow-[0_0_8px_rgba(6,182,212,0.3)]'
+                        : 'bg-white/5 border-white/10'
+                    }`}
+                  >
+                    <span className={`absolute top-0.5 w-4.5 h-4.5 rounded-full bg-white transition-all duration-300 ${
+                      userConsents.voiceSpeakerVerification === true ? 'left-5.5' : 'left-0.5'
+                    }`} />
+                  </button>
                 </div>
+                </div>
+                )}
 
                 {uiPlan.isOwnerCore && sttStatus && !sttStatus.installed && (
                   <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[10px] font-mono text-amber-200 space-y-1">
@@ -8386,6 +8423,7 @@ export default function AlphaStandalonePage() {
                   </div>
                 )}
 
+                {uiPlan.isEnterpriseOrCore && (
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -8409,6 +8447,7 @@ export default function AlphaStandalonePage() {
                     {isInstallingWhisper ? 'Instalando Whisper...' : 'Verificar / Instalar Modelo Whisper'}
                   </button>
                 </div>
+                )}
               </div>
 
               {/* Auto-Actualizaciones de Alpha Desktop (Electron Updater) */}
