@@ -6,19 +6,41 @@ import {
   GatewayEnv,
   DurableObjectNamespaceLike,
   DurableObjectStateLike,
+  KVNamespaceBinaryLike,
   KVNamespaceLike,
   KVNamespaceListResult
 } from '../src/index';
 
-class MemoryKV implements KVNamespaceLike {
-  private store = new Map<string, string>();
+class MemoryKV implements KVNamespaceBinaryLike {
+  private store = new Map<string, string | ArrayBuffer>();
 
-  async get(key: string): Promise<string | null> {
-    return this.store.has(key) ? this.store.get(key)! : null;
+  get(key: string, type?: 'text'): Promise<string | null>;
+  get(key: string, type: 'arrayBuffer'): Promise<ArrayBuffer | null>;
+  async get(key: string, type: 'text' | 'arrayBuffer' = 'text'): Promise<string | ArrayBuffer | null> {
+    if (!this.store.has(key)) return null;
+    const raw = this.store.get(key)!;
+    if (type === 'arrayBuffer') {
+      if (raw instanceof ArrayBuffer) return raw.slice(0);
+      return Buffer.from(String(raw), 'utf8').buffer;
+    }
+    if (typeof raw === 'string') return raw;
+    return Buffer.from(raw).toString('utf8');
   }
 
-  async put(key: string, value: string): Promise<void> {
-    this.store.set(key, value);
+  async put(
+    key: string,
+    value: string | ArrayBuffer | ArrayBufferView,
+    _options?: { expirationTtl?: number }
+  ): Promise<void> {
+    if (typeof value === 'string') {
+      this.store.set(key, value);
+    } else if (value instanceof ArrayBuffer) {
+      this.store.set(key, value.slice(0));
+    } else {
+      const copy = new Uint8Array(value.byteLength);
+      copy.set(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+      this.store.set(key, copy.buffer);
+    }
   }
 
   async delete(key: string): Promise<void> {
@@ -1111,6 +1133,113 @@ async function runTests() {
   } finally {
     globalThis.fetch = origGatewayFetch;
   }
+
+  // 9. Puente de archivos efímero PC -> Móvil (/v1/bridge/file, máx 20 MiB) + bloqueo ejecutables
+  const pdfPayload = Buffer.from('%PDF-1.4\n%Presupuesto Alpha Test\n%%EOF', 'utf8');
+  const uploadPdfRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/bridge/file', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${hmacCreateJson.token}`,
+        'X-Alpha-Device-Id': 'pc_alpha_1',
+        'X-File-Name': encodeURIComponent('Presupuesto 2026.pdf'),
+        'X-File-Mime': 'application/pdf'
+      },
+      body: pdfPayload
+    }),
+    envWithDo
+  );
+  assert.strictEqual(uploadPdfRes.status, 201);
+  const uploadPdfJson = (await uploadPdfRes.json()) as any;
+  assert.ok(String(uploadPdfJson.fileId).startsWith('bf_'));
+  assert.strictEqual(uploadPdfJson.mimeType, 'application/pdf');
+  assert.strictEqual(uploadPdfJson.sizeBytes, pdfPayload.byteLength);
+
+  const downloadPdfRes = await handleGatewayRequest(
+    new Request(`https://gateway.local/v1/bridge/file/${uploadPdfJson.fileId}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${hmacCreateJson.token}`,
+        'X-Alpha-Device-Id': 'andr_do_1'
+      }
+    }),
+    envWithDo
+  );
+  assert.strictEqual(downloadPdfRes.status, 200);
+  assert.strictEqual(downloadPdfRes.headers.get('Content-Type'), 'application/pdf');
+  const downloadedBuf = Buffer.from(await downloadPdfRes.arrayBuffer());
+  assert.strictEqual(downloadedBuf.toString('utf8'), pdfPayload.toString('utf8'));
+
+  const deletePdfRes = await handleGatewayRequest(
+    new Request(`https://gateway.local/v1/bridge/file/${uploadPdfJson.fileId}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${hmacCreateJson.token}`,
+        'X-Alpha-Device-Id': 'andr_do_1'
+      }
+    }),
+    envWithDo
+  );
+  assert.strictEqual(deletePdfRes.status, 200);
+
+  const afterDeleteRes = await handleGatewayRequest(
+    new Request(`https://gateway.local/v1/bridge/file/${uploadPdfJson.fileId}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${hmacCreateJson.token}`,
+        'X-Alpha-Device-Id': 'andr_do_1'
+      }
+    }),
+    envWithDo
+  );
+  assert.strictEqual(afterDeleteRes.status, 404);
+
+  const blockedExeRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/bridge/file', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${hmacCreateJson.token}`,
+        'X-Alpha-Device-Id': 'pc_alpha_1',
+        'X-File-Name': 'payload.exe',
+        'X-File-Mime': 'application/octet-stream'
+      },
+      body: Buffer.from('MZ', 'utf8')
+    }),
+    envWithDo
+  );
+  assert.strictEqual(blockedExeRes.status, 400);
+
+  const oversizeRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/bridge/file', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${hmacCreateJson.token}`,
+        'X-Alpha-Device-Id': 'pc_alpha_1',
+        'X-File-Name': 'huge.pdf',
+        'X-File-Mime': 'application/pdf'
+      },
+      body: new Uint8Array(20 * 1024 * 1024 + 64)
+    }),
+    envWithDo
+  );
+  assert.strictEqual(oversizeRes.status, 413);
+
+  const fetchCmdRes = await handleGatewayRequest(
+    new Request('https://gateway.local/v1/bridge/command', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${hmacCreateJson.token}`,
+        'X-Alpha-Device-Id': 'andr_do_1',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ kind: 'fetch_file', path: 'informes/Presupuesto 2026.pdf' })
+    }),
+    envWithDo
+  );
+  assert.strictEqual(fetchCmdRes.status, 202);
+  const fetchCmdJson = (await fetchCmdRes.json()) as any;
+  assert.strictEqual(fetchCmdJson.command.kind, 'fetch_file');
+  assert.strictEqual(fetchCmdJson.command.path, 'informes/Presupuesto 2026.pdf');
 
   console.log('ALL CLOUD GATEWAY ADMIN & TOKEN TESTS PASSED');
 }

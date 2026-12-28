@@ -192,6 +192,10 @@ data class PcRemoteCreatedFile(
   val kind: String = "file",
   val fileName: String,
   val filePath: String = "",
+  val fileId: String = "",
+  val mimeType: String = "",
+  val sizeBytes: Long? = null,
+  val localCachedPath: String = "",
 )
 
 @Serializable

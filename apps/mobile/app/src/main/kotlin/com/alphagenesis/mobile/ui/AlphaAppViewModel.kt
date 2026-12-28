@@ -17,6 +17,8 @@ import com.alphagenesis.mobile.core.MobileActionItem
 import com.alphagenesis.mobile.core.MobileActionTags
 import com.alphagenesis.mobile.core.PcBridgeStatus
 import com.alphagenesis.mobile.core.PcRemoteApproval
+import com.alphagenesis.mobile.core.PcRemoteCreatedFile
+import com.alphagenesis.mobile.core.PcRemoteFile
 import com.alphagenesis.mobile.core.PendingAttachment
 import com.alphagenesis.mobile.core.PendingCallConfirmation
 import com.alphagenesis.mobile.core.PendingCallVoiceReply
@@ -42,6 +44,7 @@ import com.alphagenesis.mobile.update.NoopUpdateController
 import com.alphagenesis.mobile.update.ReleaseUpdateInfo
 import com.alphagenesis.mobile.update.UpdateCheckOutcome
 import com.alphagenesis.mobile.update.UpdateController
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -72,6 +75,8 @@ sealed interface MobileUiEffect {
   data class LookupUpdatedPhoneNumber(val phoneNumber: String) : MobileUiEffect
   data class ScheduleReminder(val action: MobileActionItem.ReminderAction) : MobileUiEffect
   data class SetBackgroundService(val enabled: Boolean) : MobileUiEffect
+  data class OpenLocalDocument(val filePath: String, val mimeType: String) : MobileUiEffect
+  data class ShareLocalDocument(val filePath: String, val mimeType: String, val title: String) : MobileUiEffect
 }
 
 data class AlphaUiState(
@@ -96,7 +101,7 @@ data class AlphaUiState(
   val showControlSheet: Boolean = false,
   val emergencyBusy: Boolean = false,
   val biometricError: String? = null,
-  val currentAppVersion: String = "0.1.24",
+  val currentAppVersion: String = "0.2.2",
   val availableUpdate: ReleaseUpdateInfo? = null,
   val updateBusy: Boolean = false,
   val updateDownloadProgress: Int? = null,
@@ -126,9 +131,10 @@ class AlphaAppViewModel(
   private val voice: VoiceController = NoopVoiceController(),
   private val updater: UpdateController = NoopUpdateController(),
   private val deviceModelLabel: String = "Android Mobile",
-  private val appVersion: String = "0.2.1",
+  private val appVersion: String = "0.2.2",
   private val splashDelayMs: Long = 1200L,
   private val startVoiceImmediately: Boolean = false,
+  private val pcDocsCacheDir: File? = null,
 ) : ViewModel() {
 
   private val initialSession = storage.load()
@@ -1675,6 +1681,8 @@ class AlphaAppViewModel(
     prompt: String,
     kind: String = "chat_task",
     addUserBubble: Boolean = true,
+    path: String? = null,
+    openOrShareOnReceive: Boolean? = null,
   ) {
     val active = _uiState.value.session
     val cleanPrompt = prompt.trim()
@@ -1724,6 +1732,7 @@ class AlphaAppViewModel(
           deviceId = active.deviceId,
           prompt = cleanPrompt,
           kind = kind,
+          path = path,
         )
 
       startRes.fold(
@@ -1827,7 +1836,7 @@ class AlphaAppViewModel(
 
           var finalText = ""
           var finalImageBase64: String? = latestImageBase64
-          var finalFiles = emptyList<com.alphagenesis.mobile.core.PcRemoteCreatedFile>()
+          var finalFiles = emptyList<PcRemoteCreatedFile>()
           var failed = false
 
           awaitRes.fold(
@@ -1846,6 +1855,10 @@ class AlphaAppViewModel(
               finalText = err.message ?: "Tu PC tardó demasiado en responder. Comprueba si Alpha sigue abierta en Windows."
             },
           )
+
+          if (!failed && finalFiles.any { it.fileId.isNotBlank() && it.localCachedPath.isBlank() }) {
+            finalFiles = cacheRemoteFilesLocally(active, finalFiles)
+          }
 
           val currentSession = _uiState.value.session
           _uiState.update { curr ->
@@ -1872,6 +1885,17 @@ class AlphaAppViewModel(
             )
           }
 
+          if (!failed && openOrShareOnReceive != null) {
+            val readyFile = finalFiles.firstOrNull { it.localCachedPath.isNotBlank() }
+            if (readyFile != null) {
+              emitDocumentActionEffect(readyFile, share = openOrShareOnReceive)
+            } else {
+              _uiState.update {
+                it.copy(hubBannerError = "El PC terminó, pero no se pudo descargar el archivo temporalmente.")
+              }
+            }
+          }
+
           refreshPcBridgeStatus(silent = true)
           if (shouldAutoSpeak) {
             if (failed) {
@@ -1887,6 +1911,169 @@ class AlphaAppViewModel(
           }
         },
       )
+    }
+  }
+
+  fun openOrSharePcFile(
+    messageId: String,
+    file: PcRemoteCreatedFile,
+    share: Boolean,
+  ) {
+    val cachedPath = file.localCachedPath.trim()
+    if (cachedPath.isNotBlank() && File(cachedPath).exists()) {
+      emitDocumentActionEffect(file, share = share)
+      return
+    }
+
+    val active = _uiState.value.session
+    if (file.fileId.isNotBlank() && active.hasToken) {
+      viewModelScope.launch {
+        _uiState.update { it.copy(pcBridgeBusy = true, pcRemoteStatusNote = "Descargando ${file.fileName}...") }
+        val resolvedList = cacheRemoteFilesLocally(active, listOf(file))
+        val updatedFile = resolvedList.firstOrNull() ?: file
+        _uiState.update { curr ->
+          val nextMessages =
+            curr.messages.map { msg ->
+              if (msg.id == messageId) {
+                msg.copy(
+                  pcCreatedFiles =
+                    msg.pcCreatedFiles.map { f ->
+                      if (f.fileName == file.fileName && f.filePath == file.filePath) updatedFile else f
+                    },
+                )
+              } else msg
+            }
+          if (curr.session.voicePrefs.saveHistoryLocally) {
+            storage.saveHistory(nextMessages)
+          }
+          curr.copy(pcBridgeBusy = false, pcRemoteStatusNote = null, messages = nextMessages)
+        }
+        if (updatedFile.localCachedPath.isNotBlank()) {
+          emitDocumentActionEffect(updatedFile, share = share)
+        } else if (updatedFile.filePath.isNotBlank()) {
+          executePcRemoteCommand(
+            prompt = "Enviar ${updatedFile.fileName} al móvil",
+            kind = "fetch_file",
+            path = updatedFile.filePath,
+            addUserBubble = false,
+            openOrShareOnReceive = share,
+          )
+        } else {
+          showHubError("El archivo expiró en la nube. Vuelve a pedirle a Alpha que lo envíe desde tu PC.")
+        }
+      }
+      return
+    }
+
+    val target = file.filePath.ifBlank { file.fileName }.trim()
+    if (target.isBlank()) {
+      showHubError("No se encontró la ruta del archivo en tu PC.")
+      return
+    }
+    executePcRemoteCommand(
+      prompt = "Enviar ${file.fileName} al móvil",
+      kind = "fetch_file",
+      path = target,
+      addUserBubble = false,
+      openOrShareOnReceive = share,
+    )
+  }
+
+  fun fetchAndSharePcWorkspaceFile(
+    file: PcRemoteFile,
+    share: Boolean = true,
+  ) {
+    if (file.isDir) return
+    val target = file.relPath.ifBlank { file.name }.trim()
+    if (target.isBlank()) return
+    executePcRemoteCommand(
+      prompt = "Enviar ${file.name} al móvil",
+      kind = "fetch_file",
+      path = target,
+      addUserBubble = false,
+      openOrShareOnReceive = share,
+    )
+  }
+
+  private fun emitDocumentActionEffect(file: PcRemoteCreatedFile, share: Boolean) {
+    val mime = resolveSafeDocumentMimeType(file.fileName, file.mimeType)
+    if (share) {
+      _effects.tryEmit(MobileUiEffect.ShareLocalDocument(file.localCachedPath, mime, file.fileName))
+    } else {
+      _effects.tryEmit(MobileUiEffect.OpenLocalDocument(file.localCachedPath, mime))
+    }
+  }
+
+  private suspend fun cacheRemoteFilesLocally(
+    session: SessionConfig,
+    files: List<PcRemoteCreatedFile>,
+  ): List<PcRemoteCreatedFile> {
+    val targetDir = resolvePcDocsCacheDirectory()
+    runCatching {
+      if (!targetDir.exists()) targetDir.mkdirs()
+      val staleCutoffMs = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+      targetDir.listFiles()?.forEach { old ->
+        if (old.isFile && old.lastModified() < staleCutoffMs) {
+          old.delete()
+        }
+      }
+    }
+
+    return files.map { item ->
+      val fid = item.fileId.trim()
+      if (fid.isBlank()) return@map item
+      if (item.localCachedPath.isNotBlank() && File(item.localCachedPath).exists()) return@map item
+      val downloaded = gateway.downloadBridgeFile(session.gatewayUrl, session.token, session.deviceId, fid).getOrNull()
+      if (downloaded == null || downloaded.isEmpty()) {
+        return@map item
+      }
+      val safeName =
+        item.fileName
+          .replace(Regex("[^a-zA-Z0-9._-]+"), "_")
+          .trim('_')
+          .ifBlank { "documento" }
+          .take(96)
+      val outFile = File(targetDir, "${System.currentTimeMillis()}_$safeName")
+      val written =
+        runCatching {
+          outFile.writeBytes(downloaded)
+          outFile.absolutePath
+        }.getOrNull()
+      if (written != null) {
+        gateway.deleteBridgeFile(session.gatewayUrl, session.token, session.deviceId, fid)
+        item.copy(
+          localCachedPath = written,
+          fileId = "",
+          mimeType = resolveSafeDocumentMimeType(item.fileName, item.mimeType),
+          sizeBytes = item.sizeBytes ?: downloaded.size.toLong(),
+        )
+      } else {
+        item
+      }
+    }
+  }
+
+  private fun resolvePcDocsCacheDirectory(): File =
+    pcDocsCacheDir ?: File(System.getProperty("java.io.tmpdir") ?: ".", "alpha-pc-docs")
+
+  private fun resolveSafeDocumentMimeType(fileName: String, rawMime: String): String {
+    val cleanRaw = rawMime.trim().lowercase()
+    if (cleanRaw.isNotBlank() && cleanRaw != "application/octet-stream" && cleanRaw != "*/*") {
+      return cleanRaw
+    }
+    val lower = fileName.trim().lowercase()
+    return when {
+      lower.endsWith(".pdf") -> "application/pdf"
+      lower.endsWith(".docx") -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      lower.endsWith(".doc") -> "application/msword"
+      lower.endsWith(".xlsx") || lower.endsWith(".xlsm") ->
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      lower.endsWith(".xls") -> "application/vnd.ms-excel"
+      lower.endsWith(".csv") -> "text/csv"
+      lower.endsWith(".txt") || lower.endsWith(".md") -> "text/plain"
+      lower.endsWith(".png") -> "image/png"
+      lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+      else -> "application/octet-stream"
     }
   }
 
@@ -2275,6 +2462,7 @@ class AlphaAppViewModel(
     private val deviceModelLabel: String,
     private val appVersion: String,
     private val startVoiceImmediately: Boolean,
+    private val pcDocsCacheDir: File? = null,
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -2286,6 +2474,7 @@ class AlphaAppViewModel(
         deviceModelLabel = deviceModelLabel,
         appVersion = appVersion,
         startVoiceImmediately = startVoiceImmediately,
+        pcDocsCacheDir = pcDocsCacheDir,
       ) as T
     }
   }

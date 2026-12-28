@@ -406,6 +406,67 @@ async function runTests() {
       resolvedBrainOs.brainOS.executeChatStream = prevExecuteForWs;
     }
 
+    // 9. Transferencia segura fetch_file PC -> Gateway /v1/bridge/file -> createdFiles con fileId
+    const pdfReportPath = path.join(tmpWs, 'reporte_final.pdf');
+    fs.writeFileSync(pdfReportPath, '%PDF-1.4\nAlpha Reporte');
+    const fetchPosted = [];
+    let uploadedBinaryMime = '';
+    let uploadedBinaryName = '';
+    const fileWorker = new RemoteBridgeWorker();
+    fileWorker.running = true;
+    fileWorker.configure({
+      configManager: {
+        getConfig: () => ({
+          cloudGatewayUrl: 'https://gw.test',
+          cloudGatewayToken: 'ALPHA-PC-1',
+          remoteBridgeEnabled: true,
+          workspaceDir: tmpWs
+        })
+      },
+      memoryManager: { conversations: {} },
+      resolveWorkspaceDir: () => tmpWs,
+      isFrozen: () => false,
+      fetchImpl: async (url, init = {}) => {
+        const u = String(url);
+        if (u.endsWith('/v1/bridge/file')) {
+          uploadedBinaryMime = init.headers?.['X-File-Mime'] || '';
+          uploadedBinaryName = decodeURIComponent(init.headers?.['X-File-Name'] || '');
+          const len = init.body?.byteLength || Buffer.byteLength(init.body || '');
+          return {
+            ok: true,
+            status: 201,
+            text: async () =>
+              JSON.stringify({
+                ok: true,
+                fileId: 'bf_worker_1',
+                fileName: 'reporte_final.pdf',
+                mimeType: 'application/pdf',
+                sizeBytes: len
+              })
+          };
+        }
+        const body = init.body ? JSON.parse(init.body) : null;
+        if (body) fetchPosted.push({ url: u, body });
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+      }
+    });
+
+    await fileWorker.executeCommand({
+      id: 'rpc_fetch_pdf_1',
+      kind: 'fetch_file',
+      path: 'reporte_final.pdf',
+      prompt: 'Enviar reporte_final.pdf al móvil'
+    });
+    assert.strictEqual(uploadedBinaryMime, 'application/pdf');
+    assert.strictEqual(uploadedBinaryName, 'reporte_final.pdf');
+    const fetchCompleted = fetchPosted.find(
+      (p) => p.url.endsWith('/v1/bridge/command/rpc_fetch_pdf_1') && p.body.status === 'completed'
+    );
+    assert.ok(fetchCompleted, 'fetch_file debe completar el comando y publicar metadatos');
+    assert.strictEqual(fetchCompleted.body.createdFiles[0].fileId, 'bf_worker_1');
+    assert.strictEqual(fetchCompleted.body.createdFiles[0].fileName, 'reporte_final.pdf');
+    assert.strictEqual(fetchCompleted.body.createdFiles[0].mimeType, 'application/pdf');
+
     console.log('ALL REMOTE BRIDGE WORKER TESTS PASSED');
   } finally {
     fs.rmSync(tmpWs, { recursive: true, force: true });

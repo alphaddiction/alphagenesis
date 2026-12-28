@@ -1,3 +1,4 @@
+import fs from 'fs';
 import path from 'path';
 import { IToolDeclaration } from '../../ai-provider-os/types';
 import { serviceRegistry } from '../../genesis-core/service-registry';
@@ -48,13 +49,33 @@ export interface IToolApprovalRequest {
 
 export type ToolApprovalHandler = (req: IToolApprovalRequest) => Promise<ToolApprovalDecision>;
 
+export interface IMobileFileUploadResult {
+  fileId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export type MobileFileUploader = (params: {
+  filePath: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  requestId?: string;
+}) => Promise<IMobileFileUploadResult>;
+
 export class ActionToolBridge {
   private static approvalHandler: ToolApprovalHandler | null = null;
+  private static mobileFileUploader: MobileFileUploader | null = null;
   private static sessionApprovedTools = new Set<string>();
   private static mainAuthorizedReadFiles = new Set<string>();
 
   public static setApprovalHandler(handler: ToolApprovalHandler | null): void {
     this.approvalHandler = handler;
+  }
+
+  public static setMobileFileUploader(uploader: MobileFileUploader | null): void {
+    this.mobileFileUploader = uploader;
   }
 
   private static sessionAuthorizedWriteFolders = new Set<string>();
@@ -77,7 +98,8 @@ export class ActionToolBridge {
   private static publishCreatedFileEvent(
     requestId: string | undefined,
     kind: 'file' | 'folder' | 'excel' | 'word' | 'pdf',
-    rawPath: unknown
+    rawPath: unknown,
+    extra?: { fileId?: string; mimeType?: string; sizeBytes?: number }
   ): void {
     const filePath = typeof rawPath === 'string' ? rawPath.trim() : '';
     if (!filePath) return;
@@ -87,7 +109,10 @@ export class ActionToolBridge {
       kind,
       filePath,
       fileName: path.basename(filePath) || filePath,
-      folderPath
+      folderPath,
+      ...(extra?.fileId ? { mobileFileId: extra.fileId } : {}),
+      ...(extra?.mimeType ? { mimeType: extra.mimeType } : {}),
+      ...(typeof extra?.sizeBytes === 'number' ? { sizeBytes: extra.sizeBytes } : {})
     });
   }
 
@@ -1395,6 +1420,21 @@ export class ActionToolBridge {
             includeReminders: { type: 'BOOLEAN' }
           },
           required: ['operation']
+        }
+      },
+      {
+        name: 'send_file_to_mobile',
+        description:
+          'Envía un documento real del PC (PDF, Word, Excel, CSV, texto, imagen, hasta 20 MB) al móvil Android vinculado para que el usuario pueda abrirlo o compartirlo al instante. Si el archivo es personal fuera del workspace, pedirá confirmación.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            path: {
+              type: 'STRING',
+              description: 'Ruta exacta del documento en el PC.'
+            }
+          },
+          required: ['path']
         }
       }
     );
@@ -3766,6 +3806,77 @@ export class ActionToolBridge {
             sourcesUsed: report.sourcesUsed,
             spokenScript: report.spokenScript,
             markdownSummary: report.markdownSummary
+          };
+          break;
+        }
+
+        case 'send_file_to_mobile': {
+          const targetPath =
+            policy.resolvedPaths?.target?.canonicalPath ||
+            this.resolveSafePath(workspacePath, toolArgs?.path, 'read');
+          if (!fs.existsSync(targetPath)) {
+            throw new Error(`El archivo indicado no existe en el PC: ${targetPath}`);
+          }
+          const stat = fs.statSync(targetPath);
+          if (!stat.isFile()) {
+            throw new Error('La ruta indicada es una carpeta; indica un archivo concreto.');
+          }
+          const maxBytes = 20 * 1024 * 1024;
+          if (stat.size <= 0 || stat.size > maxBytes) {
+            throw new Error(
+              stat.size <= 0
+                ? 'El archivo está vacío.'
+                : `El archivo (${(stat.size / (1024 * 1024)).toFixed(1)} MB) supera el límite de 20 MB para envío móvil.`
+            );
+          }
+          if (!this.mobileFileUploader) {
+            throw new Error('El puente móvil no está activo en este equipo para enviar archivos al teléfono.');
+          }
+          const ext = path.extname(targetPath).toLowerCase();
+          const mimeType =
+            ext === '.pdf'
+              ? 'application/pdf'
+              : ext === '.docx'
+                ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                : ext === '.xlsx' || ext === '.xlsm'
+                  ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                  : ext === '.csv'
+                    ? 'text/csv'
+                    : ext === '.png'
+                      ? 'image/png'
+                      : ext === '.jpg' || ext === '.jpeg'
+                        ? 'image/jpeg'
+                        : ext === '.txt' || ext === '.md'
+                          ? 'text/plain'
+                          : 'application/octet-stream';
+          const fileName = path.basename(targetPath) || 'documento';
+          const uploaded = await this.mobileFileUploader({
+            filePath: targetPath,
+            fileName,
+            mimeType,
+            sizeBytes: stat.size,
+            requestId
+          });
+          const fileKind: 'pdf' | 'word' | 'excel' | 'file' =
+            ext === '.pdf'
+              ? 'pdf'
+              : ext === '.docx' || ext === '.doc'
+                ? 'word'
+                : ext === '.xlsx' || ext === '.xlsm' || ext === '.xls' || ext === '.csv'
+                  ? 'excel'
+                  : 'file';
+          this.publishCreatedFileEvent(requestId, fileKind, targetPath, {
+            fileId: uploaded.fileId,
+            mimeType: uploaded.mimeType,
+            sizeBytes: uploaded.sizeBytes
+          });
+          result = {
+            sentToMobile: true,
+            fileId: uploaded.fileId,
+            fileName: uploaded.fileName,
+            mimeType: uploaded.mimeType,
+            sizeBytes: uploaded.sizeBytes,
+            expiresInSeconds: 900
           };
           break;
         }

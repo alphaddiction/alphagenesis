@@ -95,9 +95,11 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.WbSunny
@@ -114,6 +116,8 @@ import com.alphagenesis.mobile.core.MessageRole
 import com.alphagenesis.mobile.core.MobileActionItem
 import com.alphagenesis.mobile.core.PcBridgeStatus
 import com.alphagenesis.mobile.core.PcRemoteApproval
+import com.alphagenesis.mobile.core.PcRemoteCreatedFile
+import com.alphagenesis.mobile.core.PcRemoteFile
 import com.alphagenesis.mobile.core.PendingAttachment
 import com.alphagenesis.mobile.core.PendingCallConfirmation
 import com.alphagenesis.mobile.core.SpanishPhoneNumberParser
@@ -241,6 +245,8 @@ fun AlphaMobileScreen(
   onRefreshPcStatus: () -> Unit = {},
   onSendPcCommand: (String, String) -> Unit = { _, _ -> },
   onRespondPcApproval: (String) -> Unit = {},
+  onPcFileAction: (String, PcRemoteCreatedFile, Boolean) -> Unit = { _, _, _ -> },
+  onFetchPcWorkspaceFile: (PcRemoteFile, Boolean) -> Unit = { _, _ -> },
   onOpenMeetingsBriefing: (Int) -> Unit = {},
   onDismissMeetingsBriefing: () -> Unit = {},
   onSelectMeetingsTab: (Int) -> Unit = {},
@@ -462,6 +468,7 @@ fun AlphaMobileScreen(
                   onToggleSpeak = { onToggleSpeakMessage(msg) },
                   onCopy = { clipboard.setText(AnnotatedString(msg.text)) },
                   onExecuteAction = onExecuteMobileAction,
+                  onPcFileAction = { file, share -> onPcFileAction(msg.id, file, share) },
                 )
               }
             }
@@ -528,6 +535,7 @@ fun AlphaMobileScreen(
         onRefresh = onRefreshPcStatus,
         onSendCommand = onSendPcCommand,
         onRespondApproval = onRespondPcApproval,
+        onFetchWorkspaceFile = onFetchPcWorkspaceFile,
       )
     }
 
@@ -1261,6 +1269,7 @@ private fun MessageBubbleRow(
   onToggleSpeak: () -> Unit,
   onCopy: () -> Unit,
   onExecuteAction: (MobileActionItem) -> Unit,
+  onPcFileAction: (PcRemoteCreatedFile, Boolean) -> Unit = { _, _ -> },
 ) {
   val isUser = message.role == MessageRole.USER
   Row(
@@ -1370,33 +1379,99 @@ private fun MessageBubbleRow(
 
       if (message.pcCreatedFiles.isNotEmpty()) {
         FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           message.pcCreatedFiles.forEach { file ->
-            Row(
+            val cachedOnPhone = file.localCachedPath.isNotBlank()
+            Column(
               modifier =
-                Modifier.clip(RoundedCornerShape(8.dp))
-                  .background(AlphaCyan.copy(alpha = 0.14f))
-                  .border(1.dp, AlphaCyan.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                  .padding(horizontal = 8.dp, vertical = 4.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(5.dp),
+                Modifier.clip(RoundedCornerShape(10.dp))
+                  .background(AlphaCyan.copy(alpha = 0.12f))
+                  .border(1.dp, AlphaCyan.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
+                  .padding(horizontal = 10.dp, vertical = 7.dp),
+              verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-              Icon(
-                imageVector = Icons.Rounded.Description,
-                contentDescription = null,
-                tint = AlphaCyan,
-                modifier = Modifier.size(13.dp),
-              )
-              Text(
-                text = file.fileName,
-                color = TextPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Description,
+                  contentDescription = null,
+                  tint = AlphaCyan,
+                  modifier = Modifier.size(14.dp),
+                )
+                Text(
+                  text = file.fileName,
+                  color = TextPrimary,
+                  fontSize = 11.5.sp,
+                  fontWeight = FontWeight.SemiBold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                if (file.sizeBytes != null && file.sizeBytes > 0L) {
+                  val sizeText =
+                    when {
+                      file.sizeBytes >= 1024L * 1024L ->
+                        String.format(java.util.Locale.US, "%.1f MB", file.sizeBytes / (1024.0 * 1024.0))
+                      file.sizeBytes >= 1024L -> "${file.sizeBytes / 1024L} KB"
+                      else -> "${file.sizeBytes} B"
+                    }
+                  Text(text = sizeText, color = TextMuted, fontSize = 10.sp)
+                }
+              }
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(
+                  modifier =
+                    Modifier.clip(RoundedCornerShape(7.dp))
+                      .background(ObsidianCard)
+                      .border(1.dp, ObsidianBorder, RoundedCornerShape(7.dp))
+                      .clickable { onPcFileAction(file, false) }
+                      .padding(horizontal = 8.dp, vertical = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = null,
+                    tint = AlphaCyan,
+                    modifier = Modifier.size(12.dp),
+                  )
+                  Text(
+                    text = if (cachedOnPhone || file.fileId.isNotBlank()) "Abrir" else "Traer y abrir",
+                    color = TextPrimary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                  )
+                }
+                Row(
+                  modifier =
+                    Modifier.clip(RoundedCornerShape(7.dp))
+                      .background(AlphaBlue.copy(alpha = 0.2f))
+                      .border(1.dp, AlphaBlue.copy(alpha = 0.45f), RoundedCornerShape(7.dp))
+                      .clickable { onPcFileAction(file, true) }
+                      .padding(horizontal = 8.dp, vertical = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = null,
+                    tint = AlphaCyan,
+                    modifier = Modifier.size(12.dp),
+                  )
+                  Text(
+                    text = "Compartir",
+                    color = TextPrimary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                  )
+                }
+              }
             }
           }
         }
@@ -1818,6 +1893,7 @@ private fun PcRemoteSheet(
   onRefresh: () -> Unit,
   onSendCommand: (String, String) -> Unit,
   onRespondApproval: (String) -> Unit,
+  onFetchWorkspaceFile: (PcRemoteFile, Boolean) -> Unit = { _, _ -> },
 ) {
   var customPrompt by remember { mutableStateOf("") }
   val canExecute = pcStatus.pcOnline && pcStatus.remoteEnabled && !pcBusy
@@ -2130,12 +2206,55 @@ private fun PcRemoteSheet(
                     overflow = TextOverflow.Ellipsis,
                   )
                 }
-                if (!file.isDir && file.sizeBytes != null) {
-                  Text(
-                    text = if (file.sizeBytes >= 1024L) "${file.sizeBytes / 1024L} KB" else "${file.sizeBytes} B",
-                    color = TextMuted,
-                    fontSize = 10.5.sp,
-                  )
+                if (!file.isDir) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    if (file.sizeBytes != null) {
+                      Text(
+                        text = if (file.sizeBytes >= 1024L) "${file.sizeBytes / 1024L} KB" else "${file.sizeBytes} B",
+                        color = TextMuted,
+                        fontSize = 10.5.sp,
+                      )
+                    }
+                    Box(
+                      modifier =
+                        Modifier.clip(RoundedCornerShape(6.dp))
+                          .background(ObsidianCard)
+                          .border(1.dp, ObsidianBorder, RoundedCornerShape(6.dp))
+                          .clickable(enabled = canExecute) {
+                            onDismiss()
+                            onFetchWorkspaceFile(file, false)
+                          }
+                          .padding(5.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = "Abrir en móvil",
+                        tint = AlphaCyan,
+                        modifier = Modifier.size(13.dp),
+                      )
+                    }
+                    Box(
+                      modifier =
+                        Modifier.clip(RoundedCornerShape(6.dp))
+                          .background(AlphaBlue.copy(alpha = 0.22f))
+                          .border(1.dp, AlphaBlue.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                          .clickable(enabled = canExecute) {
+                            onDismiss()
+                            onFetchWorkspaceFile(file, true)
+                          }
+                          .padding(5.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = "Compartir desde PC",
+                        tint = AlphaCyan,
+                        modifier = Modifier.size(13.dp),
+                      )
+                    }
+                  }
                 }
               }
             }

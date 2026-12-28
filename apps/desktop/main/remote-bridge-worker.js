@@ -499,6 +499,59 @@ class RemoteBridgeWorker {
     }
   }
 
+  async uploadBridgeFile({ filePath, fileName, mimeType }) {
+    const { fetchFn } = this.getRuntimeDeps();
+    const auth = this.getAuthContext();
+    if (!auth.configured || typeof fetchFn !== 'function') {
+      throw new Error('Puente remoto sin token o URL de Gateway configurada.');
+    }
+    const bytes = fs.readFileSync(filePath);
+    if (!bytes || bytes.byteLength <= 0) {
+      throw new Error('El archivo está vacío y no puede enviarse.');
+    }
+    const maxBytes = 20 * 1024 * 1024;
+    if (bytes.byteLength > maxBytes) {
+      throw new Error('El archivo supera el límite temporal de 20 MB para transferencia móvil.');
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+    try {
+      const safeName = String(fileName || path.basename(filePath) || 'documento').slice(0, 180);
+      const safeMime = String(mimeType || 'application/octet-stream').slice(0, 120);
+      const res = await fetchFn(`${auth.gatewayUrl}/v1/bridge/file`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${auth.token}`,
+          'X-Alpha-Device-Id': auth.deviceId,
+          'X-Alpha-Platform': 'windows',
+          'Content-Type': safeMime,
+          'X-File-Name': encodeURIComponent(safeName),
+          'X-File-Mime': safeMime
+        },
+        body: bytes,
+        signal: controller.signal
+      });
+      const text = await res.text();
+      let json = {};
+      try {
+        json = text ? JSON.parse(text) : {};
+      } catch {}
+      if (!res.ok || !json?.fileId) {
+        const err = new Error(json?.error || `HTTP ${res.status} subiendo archivo al puente remoto`);
+        err.statusCode = res.status;
+        throw err;
+      }
+      return {
+        fileId: String(json.fileId),
+        fileName: String(json.fileName || safeName),
+        mimeType: String(json.mimeType || safeMime),
+        sizeBytes: Number(json.sizeBytes || bytes.byteLength)
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async collectSnapshot(online = true) {
     const { cfgMgr, memMgr } = this.getRuntimeDeps();
     const cfg = cfgMgr?.getConfig?.() || {};
@@ -745,11 +798,29 @@ class RemoteBridgeWorker {
               securityMod.recordAuthorizedCreatedPath(payload.filePath, payload.folderPath);
             }
           } catch {}
-          ctx.createdFiles.push({
+          const resolvedFileId = payload.fileId || payload.mobileFileId;
+          const nextEntry = {
             kind: payload.kind || 'file',
             fileName: payload.fileName || path.basename(payload.filePath),
-            filePath: payload.filePath
-          });
+            filePath: payload.filePath,
+            ...(resolvedFileId ? { fileId: String(resolvedFileId) } : {}),
+            ...(payload.mimeType ? { mimeType: String(payload.mimeType) } : {}),
+            ...(typeof payload.sizeBytes === 'number' && Number.isFinite(payload.sizeBytes)
+              ? { sizeBytes: payload.sizeBytes }
+              : {})
+          };
+          const normTarget = String(payload.filePath).toLowerCase();
+          const existingIdx = ctx.createdFiles.findIndex(
+            (item) => String(item?.filePath || '').toLowerCase() === normTarget
+          );
+          if (existingIdx >= 0) {
+            ctx.createdFiles[existingIdx] = {
+              ...ctx.createdFiles[existingIdx],
+              ...nextEntry
+            };
+          } else {
+            ctx.createdFiles.push(nextEntry);
+          }
         });
       }
 
@@ -757,8 +828,10 @@ class RemoteBridgeWorker {
         '[ORDEN REMOTA EN VIVO DESDE TU MÓVIL ANDROID HACIA TU PC WINDOWS]\n' +
         'El propio usuario autorizado te pide consultar o ejecutar algo en su ordenador. ' +
         'Usa directamente tus herramientas del PC (`filesystem_*`, `document_find_user_file`, `office_*`, ' +
-        '`screen_capture_analyze`, `clipboard_*`, `shell_execute`, `vscode_*`, `open_external_url`). ' +
-        'Si pide abrir una app local o carpeta, usa la herramienta segura adecuada tras la confirmación correspondiente. ' +
+        '`send_file_to_mobile`, `screen_capture_analyze`, `clipboard_*`, `shell_execute`, `vscode_*`, `open_external_url`). ' +
+        'Si pide recibir, enviarse, abrir o compartir en su móvil un PDF o documento del PC (recién creado o existente), ' +
+        'localízalo o créalo y llama después a `send_file_to_mobile` con su `path` para transferirlo al móvil (máx. 20 MB). ' +
+        'Si pide abrir una app local o carpeta en Windows, usa la herramienta segura adecuada tras la confirmación correspondiente. ' +
         'Responde de forma clara y directa para leer/escuchar en el móvil.\n\nOrden del usuario: ';
 
       let responseText = '';
@@ -774,6 +847,49 @@ class RemoteBridgeWorker {
         responseText = typeof out === 'string' ? out : String(out?.response || '');
       } else if (fastCandidate) {
         responseText = (await this.tryExecuteFastPath(cmd, workspaceDir)) || '';
+      } else if (cmd.kind === 'fetch_file') {
+        if (typeof this.deps.prepareRemoteExecution === 'function') {
+          try {
+            await this.deps.prepareRemoteExecution();
+          } catch {}
+        }
+        try {
+          const { configManager: coreConfigManager } = require('../../../core/genesis-core');
+          coreConfigManager?.loadInitialConfigs?.({ user: cfg });
+        } catch {}
+
+        const { ActionToolBridge } = require('../../../core/action-os/bridge/action-tool-bridge');
+        try {
+          const securityMod = require('./ipc-security');
+          if (securityMod?.getMainAuthorizedReadFiles) {
+            ActionToolBridge.setAuthorizedReadFiles(securityMod.getMainAuthorizedReadFiles());
+          }
+        } catch {}
+        ActionToolBridge.setMobileFileUploader(async (fileParams) => this.uploadBridgeFile(fileParams));
+
+        const targetPath = String(cmd.path || cmd.prompt || '').trim();
+        if (!targetPath) {
+          throw new Error('Falta la ruta del archivo a enviar al móvil.');
+        }
+        const toolRes = await ActionToolBridge.executeTool(
+          'send_file_to_mobile',
+          { path: targetPath },
+          workspaceDir,
+          cmdId
+        );
+        if (!toolRes?.success) {
+          if (toolRes?.deniedByUser) {
+            await this.sendCommandUpdate(cmdId, {
+              status: 'denied',
+              pendingApproval: null,
+              error: toolRes.error || 'Transferencia de archivo denegada o bloqueada por seguridad.'
+            });
+            return;
+          }
+          throw new Error(toolRes?.error || 'No se pudo transferir el archivo al móvil.');
+        }
+        const sentName = String(toolRes?.data?.fileName || path.basename(targetPath) || 'documento');
+        responseText = `Archivo **${sentName}** enviado de forma segura y listo en tu móvil.`;
       } else {
         if (typeof this.deps.prepareRemoteExecution === 'function') {
           try {
@@ -793,6 +909,7 @@ class RemoteBridgeWorker {
             ActionToolBridge.setAuthorizedReadFiles(securityMod.getMainAuthorizedReadFiles());
           }
         } catch {}
+        ActionToolBridge.setMobileFileUploader(async (fileParams) => this.uploadBridgeFile(fileParams));
 
         let accumulated = '';
         let execFailedError = '';

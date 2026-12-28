@@ -21,10 +21,19 @@ export interface KVNamespaceListResult {
 }
 
 export interface KVNamespaceLike {
-  get(key: string, type?: 'text'): Promise<string | null>;
-  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+  get(key: string): Promise<string | null>;
+  put(
+    key: string,
+    value: string | ArrayBuffer | ArrayBufferView,
+    options?: { expirationTtl?: number }
+  ): Promise<void>;
   delete(key: string): Promise<void>;
   list(options?: { prefix?: string; limit?: number; cursor?: string }): Promise<KVNamespaceListResult>;
+}
+
+export interface KVNamespaceBinaryLike extends KVNamespaceLike {
+  get(key: string, type?: 'text'): Promise<string | null>;
+  get(key: string, type: 'arrayBuffer'): Promise<ArrayBuffer | null>;
 }
 
 export interface DurableObjectStorageLike {
@@ -943,7 +952,7 @@ interface BridgeApprovalPrompt {
 interface BridgeCommandRecord {
   id: string;
   sourceDeviceId: string;
-  kind: 'chat_task' | 'screen_capture' | 'list_files' | 'list_windows' | 'open_app';
+  kind: 'chat_task' | 'screen_capture' | 'list_files' | 'list_windows' | 'open_app' | 'fetch_file';
   prompt: string;
   path?: string;
   status: 'queued' | 'running' | 'needs_approval' | 'completed' | 'failed' | 'denied';
@@ -952,7 +961,14 @@ interface BridgeCommandRecord {
   approvalDecision?: 'allow_once' | 'allow_session' | 'deny';
   responseText?: string;
   attachments?: Array<{ name: string; mimeType: string; base64: string }>;
-  createdFiles?: Array<{ kind: string; fileName: string; filePath: string }>;
+  createdFiles?: Array<{
+    kind: string;
+    fileName: string;
+    filePath: string;
+    fileId?: string;
+    mimeType?: string;
+    sizeBytes?: number;
+  }>;
   error?: string;
   createdAt: string;
   updatedAt: string;
@@ -968,6 +984,8 @@ interface BridgeQueuedCommandItem {
 }
 
 const BRIDGE_ONLINE_WINDOW_MS = 12 * 60 * 1000;
+const MAX_BRIDGE_FILE_BYTES = 20 * 1024 * 1024;
+const BRIDGE_BLOCKED_FILE_EXT_RE = /\.(exe|dll|bat|cmd|ps1|psm1|vbs|vbe|wsf|hta|msi|scr|apk|jar|com|reg)$/i;
 const BRIDGE_SAFE_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 const BRIDGE_ALLOWED_STATUSES = new Set([
   'queued',
@@ -992,6 +1010,45 @@ function bridgeCmdKey(usageKey: string, cmdId: string): string {
 
 function bridgeApprovalKey(usageKey: string, approvalId: string): string {
   return `bridge:${usageKey}:apr:${approvalId}`;
+}
+
+function bridgeFileMetaKey(usageKey: string, fileId: string): string {
+  return `bridge:${usageKey}:fmeta:${fileId}`;
+}
+
+function bridgeFileDataKey(usageKey: string, fileId: string): string {
+  return `bridge:${usageKey}:fdata:${fileId}`;
+}
+
+function inferSafeBridgeMimeType(fileName: string, rawMime: string): string {
+  const lowerName = fileName.toLowerCase();
+  const cleanMime = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  if (lowerName.endsWith('.pdf')) return 'application/pdf';
+  if (lowerName.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (lowerName.endsWith('.doc')) return 'application/msword';
+  if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xlsm')) {
+    return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  }
+  if (lowerName.endsWith('.xls')) return 'application/vnd.ms-excel';
+  if (lowerName.endsWith('.pptx')) return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  if (lowerName.endsWith('.csv')) return 'text/csv';
+  if (lowerName.endsWith('.txt') || lowerName.endsWith('.md') || lowerName.endsWith('.log')) return 'text/plain';
+  if (lowerName.endsWith('.json')) return 'application/json';
+  if (lowerName.endsWith('.png')) return 'image/png';
+  if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) return 'image/jpeg';
+  if (lowerName.endsWith('.webp')) return 'image/webp';
+  if (lowerName.endsWith('.zip')) return 'application/zip';
+  if (
+    cleanMime === 'application/pdf' ||
+    cleanMime.startsWith('text/') ||
+    cleanMime.startsWith('image/') ||
+    cleanMime.startsWith('application/vnd.') ||
+    cleanMime === 'application/json' ||
+    cleanMime === 'application/zip'
+  ) {
+    return cleanMime;
+  }
+  return 'application/octet-stream';
 }
 
 function sanitizeBridgeRecentFiles(raw: unknown): BridgeRecentFileItem[] {
@@ -1056,19 +1113,46 @@ function sanitizeBridgeAttachments(
 
 function sanitizeBridgeCreatedFiles(
   raw: unknown
-): Array<{ kind: string; fileName: string; filePath: string }> {
+): Array<{
+  kind: string;
+  fileName: string;
+  filePath: string;
+  fileId?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+}> {
   if (!Array.isArray(raw)) return [];
-  const out: Array<{ kind: string; fileName: string; filePath: string }> = [];
+  const out: Array<{
+    kind: string;
+    fileName: string;
+    filePath: string;
+    fileId?: string;
+    mimeType?: string;
+    sizeBytes?: number;
+  }> = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     const fileName = typeof rec.fileName === 'string' ? rec.fileName.trim().slice(0, 120) : '';
     const filePath = typeof rec.filePath === 'string' ? rec.filePath.trim().slice(0, 260) : '';
     if (!fileName && !filePath) continue;
+    const rawFileId = typeof rec.fileId === 'string' ? rec.fileId.trim() : '';
+    const fileId = BRIDGE_SAFE_ID_RE.test(rawFileId) ? rawFileId : undefined;
+    const mimeType =
+      typeof rec.mimeType === 'string' && rec.mimeType.trim()
+        ? rec.mimeType.split(';')[0].trim().slice(0, 120)
+        : undefined;
+    const sizeBytes =
+      typeof rec.sizeBytes === 'number' && Number.isFinite(rec.sizeBytes) && rec.sizeBytes >= 0
+        ? Math.floor(rec.sizeBytes)
+        : undefined;
     out.push({
       kind: typeof rec.kind === 'string' ? rec.kind.slice(0, 24) : 'file',
       fileName: fileName || 'archivo',
-      filePath
+      filePath,
+      ...(fileId ? { fileId } : {}),
+      ...(mimeType ? { mimeType } : {}),
+      ...(sizeBytes !== undefined ? { sizeBytes } : {})
     });
     if (out.length >= 15) break;
   }
@@ -1081,7 +1165,8 @@ function sanitizeBridgeCommandKind(rawKind: unknown): BridgeCommandRecord['kind'
     s === 'screen_capture' ||
     s === 'list_files' ||
     s === 'list_windows' ||
-    s === 'open_app'
+    s === 'open_app' ||
+    s === 'fetch_file'
   ) {
     return s;
   }
@@ -2576,6 +2661,100 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       });
     }
 
+    if (pathname === '/v1/bridge/file' && request.method === 'POST') {
+      if (!env.ALPHA_TOKENS_KV) {
+        return jsonResponse({ ok: false, error: 'KV no disponible para transferir archivos.' }, 503);
+      }
+      const kv = env.ALPHA_TOKENS_KV;
+      let decodedName = 'documento';
+      try {
+        const rawHdr = request.headers.get('X-File-Name') || 'documento';
+        decodedName = decodeURIComponent(rawHdr).replace(/[\\/:*?"<>|\r\n]+/g, '_').trim().slice(0, 120) || 'documento';
+      } catch {
+        decodedName = 'documento';
+      }
+      if (BRIDGE_BLOCKED_FILE_EXT_RE.test(decodedName)) {
+        return jsonResponse({ error: 'Tipo de archivo ejecutable bloqueado por seguridad.' }, 400);
+      }
+
+      const rawMime = request.headers.get('X-File-Mime') || request.headers.get('Content-Type') || 'application/octet-stream';
+      const contentLenHeader = Number(request.headers.get('Content-Length') || '0');
+      if (contentLenHeader > MAX_BRIDGE_FILE_BYTES + 1024) {
+        return jsonResponse({ error: `Archivo demasiado grande (máx. ${Math.round(MAX_BRIDGE_FILE_BYTES / (1024 * 1024))} MB).` }, 413);
+      }
+
+      const fileBytes = await request.arrayBuffer();
+      if (!fileBytes || fileBytes.byteLength === 0) {
+        return jsonResponse({ error: 'El archivo recibido está vacío.' }, 400);
+      }
+      if (fileBytes.byteLength > MAX_BRIDGE_FILE_BYTES) {
+        return jsonResponse({ error: `El archivo supera el límite seguro de ${Math.round(MAX_BRIDGE_FILE_BYTES / (1024 * 1024))} MB.` }, 413);
+      }
+
+      const mimeType = inferSafeBridgeMimeType(decodedName, rawMime);
+      const fileId = `bf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const meta = {
+        fileId,
+        fileName: decodedName,
+        mimeType,
+        sizeBytes: fileBytes.byteLength,
+        createdAt: new Date().toISOString()
+      };
+
+      await kv.put(bridgeFileMetaKey(usageKey, fileId), JSON.stringify(meta), { expirationTtl: 900 });
+      await kv.put(bridgeFileDataKey(usageKey, fileId), fileBytes, { expirationTtl: 900 });
+      return jsonResponse({ ok: true, ...meta }, 201);
+    }
+
+    if (pathname.startsWith('/v1/bridge/file/') && request.method === 'GET') {
+      if (!env.ALPHA_TOKENS_KV) {
+        return jsonResponse({ ok: false, error: 'KV no disponible.' }, 503);
+      }
+      const fileId = pathname.slice('/v1/bridge/file/'.length).trim();
+      if (!BRIDGE_SAFE_ID_RE.test(fileId)) {
+        return jsonResponse({ error: 'Identificador de archivo inválido.' }, 400);
+      }
+      const kv = env.ALPHA_TOKENS_KV;
+      const rawMeta = await kv.get(bridgeFileMetaKey(usageKey, fileId));
+      const dataBuf = await (kv as KVNamespaceBinaryLike).get(bridgeFileDataKey(usageKey, fileId), 'arrayBuffer');
+      if (!rawMeta || !dataBuf) {
+        return jsonResponse({ error: 'El archivo expiró o ya fue entregado.' }, 404);
+      }
+      let meta: { fileName?: string; mimeType?: string; sizeBytes?: number } = {};
+      try {
+        meta = JSON.parse(rawMeta);
+      } catch {}
+      const fileName = String(meta.fileName || 'documento');
+      const mimeType = String(meta.mimeType || 'application/octet-stream');
+      const safeAscii = fileName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
+      return new Response(dataBuf, {
+        status: 200,
+        headers: corsHeaders({
+          'Content-Type': mimeType,
+          'Content-Disposition': `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+          'X-Alpha-File-Name': encodeURIComponent(fileName),
+          'X-Alpha-File-Size': String(dataBuf.byteLength),
+          'Cache-Control': 'no-store'
+        })
+      });
+    }
+
+    if (pathname.startsWith('/v1/bridge/file/') && request.method === 'DELETE') {
+      if (!env.ALPHA_TOKENS_KV) {
+        return jsonResponse({ ok: true, deleted: false });
+      }
+      const fileId = pathname.slice('/v1/bridge/file/'.length).trim();
+      if (!BRIDGE_SAFE_ID_RE.test(fileId)) {
+        return jsonResponse({ error: 'Identificador de archivo inválido.' }, 400);
+      }
+      const kv = env.ALPHA_TOKENS_KV;
+      await Promise.allSettled([
+        kv.delete(bridgeFileMetaKey(usageKey, fileId)),
+        kv.delete(bridgeFileDataKey(usageKey, fileId))
+      ]);
+      return jsonResponse({ ok: true, deleted: true });
+    }
+
     if (env.BRIDGE_DO) {
       const doId = env.BRIDGE_DO.idFromName(usageKey);
       const stub = env.BRIDGE_DO.get(doId);
@@ -2635,7 +2814,7 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 2000) : '';
       const kind = sanitizeBridgeCommandKind(body.kind);
 
-      if (!prompt && kind !== 'screen_capture' && kind !== 'list_files' && kind !== 'list_windows') {
+      if (!prompt && kind !== 'screen_capture' && kind !== 'list_files' && kind !== 'list_windows' && kind !== 'fetch_file') {
         return jsonResponse({ error: 'Indica qué quieres consultar o hacer en tu PC.' }, 400);
       }
 
@@ -2675,14 +2854,16 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
           ? 'Captura mi pantalla actual del PC y dime qué hay abierto.'
           : kind === 'list_windows'
             ? 'Lista qué ventanas y programas están abiertos ahora mismo en mi PC.'
-            : 'Lista los archivos y carpetas principales del workspace de mi PC.');
+            : kind === 'fetch_file'
+              ? `Enviar archivo al móvil: ${typeof body.path === 'string' ? body.path : ''}`
+              : 'Lista los archivos y carpetas principales del workspace de mi PC.');
 
       const cmdRecord: BridgeCommandRecord = {
         id: cmdId,
         sourceDeviceId: deviceCheck.deviceId || 'mobile',
         kind,
         prompt: effectivePrompt,
-        ...(typeof body.path === 'string' && body.path.trim() ? { path: body.path.trim().slice(0, 240) } : {}),
+        ...(typeof body.path === 'string' && body.path.trim() ? { path: body.path.trim().slice(0, 1000) } : {}),
         status: 'queued',
         progressText: 'Enviando orden a tu PC...',
         createdAt: nowIso,
@@ -3212,7 +3393,7 @@ export class BridgeRelayDO {
   ): Promise<{ ok: true; command: BridgeCommandRecord } | { ok: false; status: number; body: Record<string, unknown> }> {
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 2000) : '';
     const kind = sanitizeBridgeCommandKind(body.kind);
-    if (!prompt && kind !== 'screen_capture' && kind !== 'list_files' && kind !== 'list_windows') {
+    if (!prompt && kind !== 'screen_capture' && kind !== 'list_files' && kind !== 'list_windows' && kind !== 'fetch_file') {
       return { ok: false, status: 400, body: { error: 'Indica qué quieres consultar o hacer en tu PC.' } };
     }
 
@@ -3250,14 +3431,16 @@ export class BridgeRelayDO {
         ? 'Captura mi pantalla actual del PC y dime qué hay abierto.'
         : kind === 'list_windows'
           ? 'Lista qué ventanas y programas están abiertos ahora mismo en mi PC.'
-          : 'Lista los archivos y carpetas principales del workspace de mi PC.');
+          : kind === 'fetch_file'
+            ? `Enviar archivo al móvil: ${typeof body.path === 'string' ? body.path : ''}`
+            : 'Lista los archivos y carpetas principales del workspace de mi PC.');
 
     const cmdRecord: BridgeCommandRecord = {
       id: cmdId,
       sourceDeviceId: sourceDeviceId || 'mobile',
       kind,
       prompt: effectivePrompt,
-      ...(typeof body.path === 'string' && body.path.trim() ? { path: body.path.trim().slice(0, 240) } : {}),
+      ...(typeof body.path === 'string' && body.path.trim() ? { path: body.path.trim().slice(0, 1000) } : {}),
       status: 'queued',
       progressText: 'Enviando orden a tu PC...',
       createdAt: nowIso,

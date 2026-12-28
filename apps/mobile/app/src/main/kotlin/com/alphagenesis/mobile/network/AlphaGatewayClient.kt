@@ -229,6 +229,21 @@ interface GatewayService {
     approvalId: String,
     decision: String,
   ): Result<Unit> = Result.success(Unit)
+
+  suspend fun downloadBridgeFile(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    fileId: String,
+  ): Result<ByteArray> =
+    Result.failure(UnsupportedOperationException("Descarga remota no disponible"))
+
+  suspend fun deleteBridgeFile(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    fileId: String,
+  ): Result<Unit> = Result.success(Unit)
 }
 
 class AlphaGatewayClient(
@@ -1071,6 +1086,88 @@ class AlphaGatewayClient(
       }
     }
 
+  override suspend fun downloadBridgeFile(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    fileId: String,
+  ): Result<ByteArray> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        require(token.isNotBlank()) { "Sesión incompleta." }
+        val cleanId = fileId.trim()
+        require(cleanId.matches(Regex("^[a-zA-Z0-9._-]{4,80}$"))) {
+          "Identificador de archivo remoto inválido."
+        }
+        val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+        val request =
+          Request.Builder()
+            .url("$baseUrl/v1/bridge/file/$encodedId")
+            .get()
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+        val response =
+          try {
+            httpClient.newCall(request).execute()
+          } catch (io: IOException) {
+            throw GatewayException(0, "NETWORK_ERROR", "Sin conexión con el servidor (${io.message ?: "red"}).")
+          }
+        response.use { res ->
+          if (!res.isSuccessful) {
+            val rawErr = res.body?.string().orEmpty()
+            val parsed =
+              try {
+                if (rawErr.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(rawErr).jsonObject
+              } catch (_: Exception) {
+                JsonObject(emptyMap())
+              }
+            val code = parsed["code"]?.jsonPrimitive?.contentOrNull
+            val errorMsg = parsed["error"]?.jsonPrimitive?.contentOrNull ?: "No se pudo descargar el archivo (HTTP ${res.code})."
+            throw GatewayException(res.code, code, errorMsg, locksSession = res.code == 401 || res.code == 403)
+          }
+          val bytes = res.body?.bytes() ?: ByteArray(0)
+          if (bytes.isEmpty()) {
+            throw GatewayException(502, "EMPTY_FILE", "El archivo remoto llegó vacío.")
+          }
+          if (bytes.size > 21 * 1024 * 1024) {
+            throw GatewayException(413, "FILE_TOO_LARGE", "El archivo supera el límite seguro de 20 MB.")
+          }
+          bytes
+        }
+      }
+    }
+
+  override suspend fun deleteBridgeFile(
+    gatewayUrl: String,
+    token: String,
+    deviceId: String,
+    fileId: String,
+  ): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
+        if (token.isBlank()) return@runCatching Unit
+        val cleanId = fileId.trim()
+        if (!cleanId.matches(Regex("^[a-zA-Z0-9._-]{4,80}$"))) return@runCatching Unit
+        val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+        val request =
+          Request.Builder()
+            .url("$baseUrl/v1/bridge/file/$encodedId")
+            .delete()
+            .addHeader("Authorization", "Bearer ${token.trim()}")
+            .addHeader("X-Alpha-Device-Id", deviceId)
+            .addHeader("X-Alpha-Platform", "android")
+            .build()
+        runCatching {
+          httpClient.newCall(request).execute().use { Unit }
+        }
+        Unit
+      }
+    }
+
   private fun executeBridgeStatusRequest(request: Request): PcBridgeStatus {
     val response =
       try {
@@ -1177,6 +1274,9 @@ class AlphaGatewayClient(
           kind = o["kind"]?.jsonPrimitive?.contentOrNull ?: "file",
           fileName = fname,
           filePath = o["filePath"]?.jsonPrimitive?.contentOrNull ?: "",
+          fileId = o["fileId"]?.jsonPrimitive?.contentOrNull ?: "",
+          mimeType = o["mimeType"]?.jsonPrimitive?.contentOrNull ?: "",
+          sizeBytes = o["sizeBytes"]?.jsonPrimitive?.longOrNull,
         )
       } ?: emptyList()
 

@@ -28,6 +28,7 @@ import com.alphagenesis.mobile.update.InstallLaunchOutcome
 import com.alphagenesis.mobile.update.ReleaseUpdateInfo
 import com.alphagenesis.mobile.update.UpdateCheckOutcome
 import com.alphagenesis.mobile.update.UpdateController
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -801,6 +802,142 @@ class AlphaAppViewModelTest {
   }
 
   @Test
+  fun pcBridgeCreatedFileWithFileIdAutoCachesLocallyDeletesCloudCopyAndOpensOrShares() = runTest {
+    val tmpCacheDir = kotlin.io.path.createTempDirectory("alpha_pc_docs_test_").toFile()
+    try {
+      val storage =
+        InMemorySessionStorage(
+          SessionConfig(
+            gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+            token = "ALPHA-FILE-1",
+            username = "Alberto",
+            deviceId = "andr_file_1",
+            planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse"),
+          ),
+        )
+      val gw =
+        FakeGatewayService(
+          pcStatus = PcBridgeStatus(pcOnline = true, remoteEnabled = true, pcHostname = "WORK-PC"),
+          streamSnapshots =
+            listOf(
+              PcCommandSnapshot(
+                id = "rpc_pdf_1",
+                status = "completed",
+                responseText = "Archivo presupuesto.pdf enviado.",
+                createdFiles =
+                  listOf(
+                    PcRemoteCreatedFile(
+                      kind = "pdf",
+                      fileName = "presupuesto.pdf",
+                      filePath = "C:\\AlphaWorkspace\\presupuesto.pdf",
+                      fileId = "bf_pdf_99",
+                      mimeType = "application/pdf",
+                      sizeBytes = 18L,
+                    ),
+                  ),
+              ),
+            ),
+        )
+      val vm = AlphaAppViewModel(storage, gw, NoopVoiceController(), splashDelayMs = 0L, pcDocsCacheDir = tmpCacheDir)
+      val collectedEffects = mutableListOf<MobileUiEffect>()
+      val job = launch { vm.effects.collect { collectedEffects.add(it) } }
+      advanceUntilIdle()
+
+      vm.executePcRemoteCommand("Pásame presupuesto.pdf al móvil", kind = "chat_task")
+      advanceUntilIdle()
+
+      assertEquals("bf_pdf_99", gw.lastDownloadedFileId)
+      assertEquals(listOf("bf_pdf_99"), gw.deletedFileIds)
+
+      val msg = vm.uiState.value.messages.last()
+      val cachedFile = msg.pcCreatedFiles.first()
+      assertTrue(cachedFile.localCachedPath.isNotBlank())
+      assertEquals("", cachedFile.fileId)
+      assertTrue(File(cachedFile.localCachedPath).exists())
+
+      vm.openOrSharePcFile(msg.id, cachedFile, share = true)
+      vm.openOrSharePcFile(msg.id, cachedFile, share = false)
+      advanceUntilIdle()
+
+      assertTrue(
+        collectedEffects.any {
+          it is MobileUiEffect.ShareLocalDocument && it.mimeType == "application/pdf" && it.title == "presupuesto.pdf"
+        },
+      )
+      assertTrue(
+        collectedEffects.any {
+          it is MobileUiEffect.OpenLocalDocument && it.mimeType == "application/pdf"
+        },
+      )
+      job.cancel()
+    } finally {
+      tmpCacheDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun fetchWorkspaceFileDispatchesFetchFileWithPathAndEmitsShareEffect() = runTest {
+    val tmpCacheDir = kotlin.io.path.createTempDirectory("alpha_pc_ws_test_").toFile()
+    try {
+      val storage =
+        InMemorySessionStorage(
+          SessionConfig(
+            gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+            token = "ALPHA-FILE-2",
+            username = "Alberto",
+            deviceId = "andr_file_2",
+            planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse"),
+          ),
+        )
+      val gw =
+        FakeGatewayService(
+          pcStatus = PcBridgeStatus(pcOnline = true, remoteEnabled = true, pcHostname = "WORK-PC"),
+          streamSnapshots =
+            listOf(
+              PcCommandSnapshot(
+                id = "rpc_fetch_2",
+                kind = "fetch_file",
+                status = "completed",
+                responseText = "Listo",
+                createdFiles =
+                  listOf(
+                    PcRemoteCreatedFile(
+                      kind = "pdf",
+                      fileName = "contrato.pdf",
+                      filePath = "C:\\AlphaWorkspace\\docs\\contrato.pdf",
+                      fileId = "bf_ws_2",
+                      mimeType = "application/pdf",
+                      sizeBytes = 12L,
+                    ),
+                  ),
+              ),
+            ),
+        )
+      val vm = AlphaAppViewModel(storage, gw, NoopVoiceController(), splashDelayMs = 0L, pcDocsCacheDir = tmpCacheDir)
+      val collectedEffects = mutableListOf<MobileUiEffect>()
+      val job = launch { vm.effects.collect { collectedEffects.add(it) } }
+      advanceUntilIdle()
+
+      vm.fetchAndSharePcWorkspaceFile(
+        PcRemoteFile(name = "contrato.pdf", relPath = "docs/contrato.pdf", isDir = false, sizeBytes = 4096L),
+        share = true,
+      )
+      advanceUntilIdle()
+
+      assertEquals("fetch_file", gw.lastSendPcKind)
+      assertEquals("docs/contrato.pdf", gw.lastSendPcPath)
+      assertTrue(
+        collectedEffects.any {
+          it is MobileUiEffect.ShareLocalDocument && it.title == "contrato.pdf" && it.mimeType == "application/pdf"
+        },
+      )
+      job.cancel()
+    } finally {
+      tmpCacheDir.deleteRecursively()
+    }
+  }
+
+  @Test
   fun enablingHighPrecisionCloudSttConfiguresGlossaryAndDisablesCleanly() = runTest {
     val storage =
       InMemorySessionStorage(
@@ -969,6 +1106,10 @@ class AlphaAppViewModelTest {
     var lastTelemetrySource: String? = null
     var lastSystemPrompt: String? = null
     var lastSubmittedApprovalDecision: String? = null
+    var lastSendPcKind: String? = null
+    var lastSendPcPath: String? = null
+    var lastDownloadedFileId: String? = null
+    val deletedFileIds = mutableListOf<String>()
     val memories = initialMemories
 
     override suspend fun fetchPcBridgeStatus(gatewayUrl: String, token: String, deviceId: String) =
@@ -981,8 +1122,31 @@ class AlphaAppViewModelTest {
       prompt: String,
       kind: String,
       path: String?,
-    ): Result<PcCommandSnapshot> =
-      Result.success(PcCommandSnapshot(id = "rpc_test_99", kind = kind, status = "queued", progressText = "Enviando..."))
+    ): Result<PcCommandSnapshot> {
+      lastSendPcKind = kind
+      lastSendPcPath = path
+      return Result.success(PcCommandSnapshot(id = "rpc_test_99", kind = kind, status = "queued", progressText = "Enviando..."))
+    }
+
+    override suspend fun downloadBridgeFile(
+      gatewayUrl: String,
+      token: String,
+      deviceId: String,
+      fileId: String,
+    ): Result<ByteArray> {
+      lastDownloadedFileId = fileId
+      return Result.success("%PDF-1.4 mock doc".toByteArray())
+    }
+
+    override suspend fun deleteBridgeFile(
+      gatewayUrl: String,
+      token: String,
+      deviceId: String,
+      fileId: String,
+    ): Result<Unit> {
+      deletedFileIds.add(fileId)
+      return Result.success(Unit)
+    }
 
     override suspend fun awaitPcBridgeCommand(
       gatewayUrl: String,

@@ -439,6 +439,41 @@ export class CapabilityPolicyEngine {
         });
       }
 
+      if (toolName === 'send_file_to_mobile') {
+        const combinedRoots = [...(authorizedRoots || []), ...(ideWorkspaceRoots || [])];
+        const combinedReadFiles = [...(authorizedReadFiles || []), ...(ideOpenFiles || [])];
+        const readEval = evaluateReadablePathPolicy({
+          targetPath: String(args?.path || ''),
+          workspacePath,
+          authorizedRoots: combinedRoots,
+          authorizedReadFiles: combinedReadFiles,
+          tainted,
+          allowReason: 'Envío seguro de documento de trabajo hacia tu móvil vinculado.'
+        });
+        const targetExt = resolveExtensionLower(readEval.resolvedPaths?.target?.canonicalPath || String(args?.path || ''));
+        if (SCRIPT_OR_BINARY_EXTENSIONS.has(targetExt) || targetExt === '.apk') {
+          return {
+            decision: 'deny',
+            allowSession: false,
+            riskReason: `Transferencia bloqueada: el formato ejecutable o script (${targetExt}) no puede enviarse al móvil.`,
+            requiresConfirmation: false,
+            taintedTurn: tainted,
+            resolvedPaths: readEval.resolvedPaths
+          };
+        }
+        if (tainted && readEval.decision === 'allow') {
+          return {
+            ...readEval,
+            decision: 'confirm',
+            allowSession: false,
+            requiresConfirmation: true,
+            riskReason:
+              'Turno con datos externos no confiables: confirma manualmente antes de enviar este archivo al móvil.'
+          };
+        }
+        return readEval;
+      }
+
       if (toolName === 'filesystem_write') {
         const combinedRoots = [...(authorizedRoots || []), ...(ideWorkspaceRoots || [])];
         const checked = resolveSafeWorkspacePath({

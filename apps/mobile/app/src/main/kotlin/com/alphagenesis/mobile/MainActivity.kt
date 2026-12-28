@@ -1,6 +1,7 @@
 package com.alphagenesis.mobile
 
 import android.Manifest
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -26,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,6 +51,7 @@ import com.alphagenesis.mobile.ui.hub.AlphaMobileScreen
 import com.alphagenesis.mobile.ui.hub.BiometricLockScreen
 import com.alphagenesis.mobile.ui.theme.AlphaTheme
 import com.alphagenesis.mobile.update.AndroidAppUpdater
+import java.io.File
 import java.net.URLEncoder
 import kotlinx.coroutines.launch
 
@@ -83,6 +86,7 @@ class MainActivity : FragmentActivity() {
         deviceModelLabel = deviceLabel,
         appVersion = BuildConfig.VERSION_NAME,
         startVoiceImmediately = startVoiceImmediately,
+        pcDocsCacheDir = File(appContext.cacheDir, "pc-docs"),
       )
     val vm = ViewModelProvider(this, factory)[AlphaAppViewModel::class.java]
     viewModelRef = vm
@@ -393,6 +397,8 @@ class MainActivity : FragmentActivity() {
                 }
               }
               is MobileUiEffect.ScheduleReminder -> triggerMobileAction(eff.action)
+              is MobileUiEffect.OpenLocalDocument -> openLocalDocument(eff.filePath, eff.mimeType)
+              is MobileUiEffect.ShareLocalDocument -> shareLocalDocument(eff.filePath, eff.mimeType, eff.title)
               is MobileUiEffect.SetBackgroundService -> {
                 if (eff.enabled) {
                   val perms =
@@ -573,6 +579,12 @@ class MainActivity : FragmentActivity() {
                   vm.executePcRemoteCommand(prompt = prompt, kind = kind, addUserBubble = true)
                 },
                 onRespondPcApproval = vm::respondPcRemoteApproval,
+                onPcFileAction = { msgId, file, share ->
+                  vm.openOrSharePcFile(messageId = msgId, file = file, share = share)
+                },
+                onFetchPcWorkspaceFile = { file, share ->
+                  vm.fetchAndSharePcWorkspaceFile(file = file, share = share)
+                },
                 onOpenMeetingsBriefing = { tab -> vm.setMeetingsBriefingSheetVisible(true, tab) },
                 onDismissMeetingsBriefing = { vm.setMeetingsBriefingSheetVisible(false) },
                 onSelectMeetingsTab = vm::selectMeetingsSheetTab,
@@ -725,5 +737,51 @@ class MainActivity : FragmentActivity() {
       }
     runCatching { startActivity(calIntent) }
       .onFailure { viewModelRef?.showHubError("No se encontró aplicación de Calendario en este dispositivo.") }
+  }
+
+  private fun openLocalDocument(filePath: String, mimeType: String) {
+    val target = File(filePath)
+    if (!target.exists() || !target.isFile) {
+      viewModelRef?.showHubError("El documento ya no está en caché; vuelve a pedirlo al PC.")
+      return
+    }
+    val contentUri =
+      FileProvider.getUriForFile(applicationContext, "${applicationContext.packageName}.fileprovider", target)
+    val resolvedMime = mimeType.ifBlank { "*/*" }
+    val viewIntent =
+      Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(contentUri, resolvedMime)
+        clipData = ClipData.newRawUri(target.name, contentUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+    runCatching {
+      startActivity(viewIntent)
+    }.onFailure {
+      shareLocalDocument(filePath, resolvedMime, target.name)
+    }
+  }
+
+  private fun shareLocalDocument(filePath: String, mimeType: String, title: String) {
+    val target = File(filePath)
+    if (!target.exists() || !target.isFile) {
+      viewModelRef?.showHubError("El documento ya no está en caché; vuelve a pedirlo al PC.")
+      return
+    }
+    val contentUri =
+      FileProvider.getUriForFile(applicationContext, "${applicationContext.packageName}.fileprovider", target)
+    val resolvedMime = mimeType.ifBlank { "application/octet-stream" }
+    val sendIntent =
+      Intent(Intent.ACTION_SEND).apply {
+        type = resolvedMime
+        putExtra(Intent.EXTRA_STREAM, contentUri)
+        putExtra(Intent.EXTRA_SUBJECT, title.ifBlank { target.name })
+        clipData = ClipData.newRawUri(target.name, contentUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+    runCatching {
+      startActivity(Intent.createChooser(sendIntent, "Compartir ${target.name}"))
+    }.onFailure {
+      viewModelRef?.showHubError("No se encontró ninguna aplicación para compartir este documento.")
+    }
   }
 }
