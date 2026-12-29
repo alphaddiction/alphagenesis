@@ -72,7 +72,6 @@
       }
     ],
     "icon": "build/icon.png",
-    "publisherName": "Alpha Genesis Lab",
     "signAndEditExecutable": true,
     "verifyUpdateCodeSignature": false,
     "artifactName": "Alpha-Setup-${version}.${ext}"

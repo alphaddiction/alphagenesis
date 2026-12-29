@@ -42,21 +42,23 @@ jobs:
         shell: pwsh
         env:
           CERT_B64: ${{ secrets.WIN_CSC_LINK_BASE64 }}
+          CERT_PASS: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: |
           if ($env:CERT_B64) {
             $certOut = Join-Path $env:RUNNER_TEMP "alpha-win-codesign.pfx"
             [IO.File]::WriteAllBytes($certOut, [Convert]::FromBase64String($env:CERT_B64))
             Add-Content -Path $env:GITHUB_ENV -Value "CSC_LINK=$certOut"
             Add-Content -Path $env:GITHUB_ENV -Value "WIN_CSC_LINK=$certOut"
+            if ($env:CERT_PASS) {
+              Add-Content -Path $env:GITHUB_ENV -Value "CSC_KEY_PASSWORD=$env:CERT_PASS"
+              Add-Content -Path $env:GITHUB_ENV -Value "WIN_CSC_KEY_PASSWORD=$env:CERT_PASS"
+            }
             Write-Output "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           } else {
             Write-Output "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
 
       - name: Package Windows NSIS Installer
-        env:
-          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: npx electron-builder --win --publish never
 
       - name: Stage Windows Release Assets
