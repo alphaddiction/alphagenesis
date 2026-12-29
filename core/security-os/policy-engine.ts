@@ -62,7 +62,11 @@ const UNTRUSTED_DATA_READ_TOOLS = new Set<string>([
   'discord_inspect_server',
   'discord_read_messages',
   'discord_find_members',
-  'routine_briefing'
+  'routine_briefing',
+  'verify_iban_and_phishing',
+  'audit_contract_diff',
+  'cross_check_project_contradictions',
+  'financial_radar_scan'
 ]);
 
 const IDE_ONLY_READ_TOOLS = new Set<string>([
@@ -72,7 +76,11 @@ const IDE_ONLY_READ_TOOLS = new Set<string>([
   'discord_inspect_server',
   'discord_read_messages',
   'discord_find_members',
-  'routine_briefing'
+  'routine_briefing',
+  'verify_iban_and_phishing',
+  'audit_contract_diff',
+  'cross_check_project_contradictions',
+  'financial_radar_scan'
 ]);
 
 const SESSION_APPROVAL_ELIGIBLE_TOOLS = new Set<string>([
@@ -90,7 +98,10 @@ const SESSION_APPROVAL_ELIGIBLE_TOOLS = new Set<string>([
   'discord_create_banner',
   'discord_configure_guild',
   'discord_configure_translate',
-  'discord_configure_changelog'
+  'discord_configure_changelog',
+  'office_append_expense_row',
+  'scheduled_mission_manage',
+  'custom_skill_manage'
 ]);
 
 const ALWAYS_SINGLE_CONFIRM_TOOLS = new Set<string>([
@@ -103,7 +114,11 @@ const ALWAYS_SINGLE_CONFIRM_TOOLS = new Set<string>([
   'discord_build_server_blueprint',
   'discord_delete_resource',
   'discord_moderate_member',
-  'discord_purge_messages'
+  'discord_purge_messages',
+  'whatsapp_send_message',
+  'desktop_ui_inspect',
+  'desktop_ui_act',
+  'office_time_machine_undo'
 ]);
 
 /**
@@ -767,16 +782,24 @@ export class CapabilityPolicyEngine {
       if (
         toolName === 'office_create_excel' ||
         toolName === 'office_create_word' ||
-        toolName === 'office_create_pdf'
+        toolName === 'office_create_pdf' ||
+        toolName === 'office_append_expense_row' ||
+        toolName === 'office_create_photo_dossier_pdf'
       ) {
         const expectedExt =
-          toolName === 'office_create_excel'
+          toolName === 'office_create_excel' || toolName === 'office_append_expense_row'
             ? '.xlsx'
             : toolName === 'office_create_word'
               ? '.docx'
               : '.pdf';
+        const defaultName =
+          toolName === 'office_append_expense_row'
+            ? 'Gastos_Alpha.xlsx'
+            : toolName === 'office_create_photo_dossier_pdf'
+              ? `Parte_Fotos_${Date.now()}.pdf`
+              : '';
         const resolvedOutputInput = combineProjectFolderAndTargetPath(
-          String(args?.outputPath || ''),
+          String(args?.outputPath || defaultName),
           typeof args?.projectFolder === 'string' ? args.projectFolder : undefined,
           expectedExt
         );
@@ -787,6 +810,20 @@ export class CapabilityPolicyEngine {
           operation: 'write'
         });
         const resolvedPaths: Record<string, ISafePathResult> = { outputPath: outChecked };
+
+        if (Array.isArray(args?.imagePaths)) {
+          args.imagePaths.forEach((imgCandidate: unknown, idx: number) => {
+            if (typeof imgCandidate === 'string' && imgCandidate.trim()) {
+              resolvedPaths[`image_${idx}`] = resolveSafeWorkspacePath({
+                targetPath: imgCandidate.trim(),
+                workspacePath,
+                authorizedRoots,
+                authorizedReadFiles,
+                operation: 'read'
+              });
+            }
+          });
+        }
 
         if (typeof args?.templatePath === 'string' && args.templatePath.trim()) {
           resolvedPaths.templatePath = resolveSafeWorkspacePath({
@@ -869,6 +906,137 @@ export class CapabilityPolicyEngine {
           requiresConfirmation: false,
           taintedTurn: tainted,
           resolvedPaths: { outputPath: outChecked }
+        };
+      }
+
+      if (toolName === 'whatsapp_send_message') {
+        const resolvedPaths: Record<string, ISafePathResult> = {};
+        if (typeof args?.documentPath === 'string' && args.documentPath.trim()) {
+          resolvedPaths.documentPath = resolveSafeWorkspacePath({
+            targetPath: args.documentPath.trim(),
+            workspacePath,
+            authorizedRoots,
+            authorizedReadFiles,
+            operation: 'read'
+          });
+        }
+        return {
+          decision: 'confirm',
+          allowSession: false,
+          riskReason: 'Envío de mensaje o documento externo por WhatsApp requiere confirmación puntual.',
+          requiresConfirmation: true,
+          taintedTurn: tainted,
+          resolvedPaths
+        };
+      }
+
+      if (toolName === 'academy_manage_rules') {
+        const op = String(args?.operation || 'list').toLowerCase();
+        if (op === 'list' || op === 'suggest' || op === 'roleplay_eval') {
+          return {
+            decision: 'allow',
+            allowSession: true,
+            riskReason:
+              op === 'suggest'
+                ? 'Sugerencia en bandeja de revisión Academy (sin activar hasta aprobación humana).'
+                : 'Consulta segura de Alpha Academy.',
+            requiresConfirmation: false,
+            taintedTurn: tainted
+          };
+        }
+        return {
+          decision: 'confirm',
+          allowSession: false,
+          riskReason: 'Aprobar, editar, importar o eliminar reglas permanentes de Alpha Academy requiere aprobación humana explícita.',
+          requiresConfirmation: true,
+          taintedTurn: tainted
+        };
+      }
+
+      if (toolName === 'scheduled_mission_manage' || toolName === 'custom_skill_manage') {
+        const op = String(args?.operation || 'list').toLowerCase();
+        if (op === 'list' || (toolName === 'custom_skill_manage' && op === 'run')) {
+          return {
+            decision: 'allow',
+            allowSession: true,
+            riskReason: 'Consulta o preparación segura de rutinas/skills guardadas.',
+            requiresConfirmation: false,
+            taintedTurn: tainted
+          };
+        }
+        return {
+          decision: 'confirm',
+          allowSession: !tainted,
+          riskReason: 'Crear, activar o eliminar una misión programada o Skill personalizada requiere confirmación.',
+          requiresConfirmation: true,
+          taintedTurn: tainted
+        };
+      }
+
+      if (toolName === 'chain_plan_execute') {
+        const steps = Array.isArray(args?.steps) ? args.steps : [];
+        if (steps.length === 0 || steps.length > 8) {
+          return {
+            decision: 'deny',
+            allowSession: false,
+            riskReason: 'Una cadena multi-paso debe incluir entre 1 y 8 pasos válidos.',
+            requiresConfirmation: false,
+            taintedTurn: tainted
+          };
+        }
+        let anyNeedsConfirm = false;
+        const stepReasons: string[] = [];
+        for (let i = 0; i < steps.length; i++) {
+          const st = steps[i];
+          const subTool = String(st?.toolName || '').trim();
+          if (!subTool || subTool === 'chain_plan_execute') {
+            return {
+              decision: 'deny',
+              allowSession: false,
+              riskReason: `Paso ${i + 1} inválido o recursivo en la cadena.`,
+              requiresConfirmation: false,
+              taintedTurn: tainted
+            };
+          }
+          const subEval = this.evaluateTool({
+            toolName: subTool,
+            args: st?.arguments || {},
+            workspacePath,
+            authorizedRoots,
+            ideWorkspaceRoots,
+            ideOpenFiles,
+            authorizedReadFiles,
+            requestId
+          });
+          if (subEval.decision === 'deny') {
+            return {
+              decision: 'deny',
+              allowSession: false,
+              riskReason: `Cadena bloqueada en paso ${i + 1} (${subTool}): ${subEval.riskReason}`,
+              requiresConfirmation: false,
+              taintedTurn: tainted
+            };
+          }
+          if (subEval.decision === 'confirm') {
+            anyNeedsConfirm = true;
+            stepReasons.push(`${subTool}: ${subEval.riskReason}`);
+          }
+        }
+        if (anyNeedsConfirm) {
+          return {
+            decision: 'confirm',
+            allowSession: false,
+            riskReason: `Cadena de ${steps.length} pasos con confirmación única (${stepReasons.slice(0, 3).join(' · ')})`,
+            requiresConfirmation: true,
+            taintedTurn: tainted
+          };
+        }
+        return {
+          decision: 'allow',
+          allowSession: true,
+          riskReason: 'Cadena multi-paso de solo lectura o creación segura.',
+          requiresConfirmation: false,
+          taintedTurn: tainted
         };
       }
 

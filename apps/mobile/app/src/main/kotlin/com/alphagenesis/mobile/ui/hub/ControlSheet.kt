@@ -490,7 +490,31 @@ fun ControlSheet(
               onUpdateVoicePrefs { it.copy(autoDialSavedContacts = checked) }
             },
           )
+          SheetToggleRow(
+            title = "Cápsula tras llamada (15s)",
+            subtitle = "Al colgar muestra un toque para dictar acuerdos y pasarlos a Agenda o PC",
+            checked = session.voicePrefs.postCallCapsuleEnabled,
+            onCheckedChange = { checked ->
+              onUpdateVoicePrefs { it.copy(postCallCapsuleEnabled = checked) }
+            },
+          )
         }
+        SheetToggleRow(
+          title = "Modo Coche (botones grandes)",
+          subtitle = "Agranda los controles de voz y lectura rápida al desplazarte",
+          checked = session.voicePrefs.drivingModeEnabled,
+          onCheckedChange = { checked ->
+            onUpdateVoicePrefs { it.copy(drivingModeEnabled = checked, speakReplies = if (checked) true else it.speakReplies) }
+          },
+        )
+        SheetToggleRow(
+          title = "Envío automático WhatsApp (Accesibilidad)",
+          subtitle = "Opcional para uso personal: tras pulsar Confirmar, Alpha pulsa Enviar en WhatsApp",
+          checked = session.voicePrefs.autoSendWhatsAppAccessibility,
+          onCheckedChange = { checked ->
+            onUpdateVoicePrefs { it.copy(autoSendWhatsAppAccessibility = checked) }
+          },
+        )
         SheetToggleRow(
           title = "Memoria compartida PC ↔ Móvil",
           subtitle = "Recuerda tus preferencias y datos entre el ordenador y este teléfono",
@@ -740,8 +764,8 @@ fun ControlSheet(
             "Voz manos libres y dictado preciso" to "Habla en streaming frase a frase, tolera pausas naturales, funciona en segundo plano diciendo «Alpha...» y ofrece Dictado Alta Precisión.",
             "Puente PC ↔ Móvil (Pulse y Empresa)" to "Mira el estado de tu Windows en vivo, consulta archivos, pide capturas o descarga documentos de hasta 20 MB del PC directo al móvil para abrirlos o compartirlos por WhatsApp o Correo.",
             "Reuniones y Resumen del día" to "Dicta notas de una reunión para extraer decisiones y tareas (exportables a Word/PDF, Notion o Calendar) y escucha tu Resumen del día.",
-            "Llamadas Dual-SIM y Compartir" to "Llama eligiendo SIM o dictando números con confirmación por voz, escucha recordatorios en voz alta y comparte fotos o PDFs desde cualquier app hacia Alpha.",
-            "Seguridad y Límites" to "Cifrado KeyStore AES-256-GCM y huella opcional, confirmación antes de acciones delicadas y Botón de Emergencia. No abre archivos de sistema/ejecutables, no sustituye a médicos y las imágenes siguen temporalmente deshabilitadas."
+            "Llamadas Dual-SIM, Post-Llamada y Compartir" to "Llama eligiendo SIM con confirmación, captura acuerdos en 1 toque tras colgar (Cápsula 15s), fija el Widget rápido en tu pantalla, comparte fotos/tickets para apuntarlos en Excel del PC y usa WhatsApp bajo confirmación.",
+            "Lienzo Vivo, Cadenas y Seguridad" to "Interactúa con calculadoras, checklists y Kanban dentro del chat, encadena pasos en 1 frase y mantén cifrado KeyStore AES-256-GCM y Botón de Emergencia. No abre archivos de sistema/ejecutables ni sustituye a médicos."
           ).forEach { (itemTitle, itemBody) ->
             Column(
               modifier =

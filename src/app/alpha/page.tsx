@@ -9,6 +9,8 @@ import { AuthGateScreen } from '@/components/alpha/AuthGateScreen';
 import { FileSpreadsheet, Sun } from 'lucide-react';
 import { OfficePreviewPane, IOfficeLivePreviewData } from '@/components/alpha/OfficePreviewPane';
 import { MeetingsRoutinesModal } from '@/components/alpha/MeetingsRoutinesModal';
+import LiveCanvasWidget, { stripAndParseAlphaWidgets } from '@/components/alpha/LiveCanvasWidget';
+import AlphaEnterpriseHubModal from '@/components/alpha/AlphaEnterpriseHubModal';
 import {
   HelpConsentsModal,
   resolveUiPlanSummary,
@@ -167,6 +169,9 @@ export default function AlphaStandalonePage() {
   const [officePreviewError, setOfficePreviewError] = useState<string>('');
   const [showMeetingsModal, setShowMeetingsModal] = useState<boolean>(false);
   const [meetingsModalTab, setMeetingsModalTab] = useState<'meetings' | 'routines'>('meetings');
+  const [showEnterpriseHubModal, setShowEnterpriseHubModal] = useState<boolean>(false);
+  const [enterpriseHubTab, setEnterpriseHubTab] = useState<'academy' | 'timemachine' | 'missions' | 'skills' | 'shields'>('academy');
+  const [pendingAcademyBadgeCount, setPendingAcademyBadgeCount] = useState<number>(0);
   const meetingCaptureResolverRef = useRef<((transcript: string) => void) | null>(null);
 
   useEffect(() => {
@@ -452,6 +457,26 @@ export default function AlphaStandalonePage() {
     tokenPreview: '',
     workspaceFolders: [],
     tools: [],
+    loading: false,
+    feedback: '',
+    error: ''
+  });
+  const [showWhatsappCloudConfig, setShowWhatsappCloudConfig] = useState<boolean>(false);
+  const [whatsappPhoneIdInput, setWhatsappPhoneIdInput] = useState<string>('');
+  const [whatsappTokenInput, setWhatsappTokenInput] = useState<string>('');
+  const [whatsappCloudState, setWhatsappCloudState] = useState<{
+    configured: boolean;
+    enabled: boolean;
+    phoneNumberId: string;
+    tokenPreview: string;
+    loading: boolean;
+    feedback: string;
+    error: string;
+  }>({
+    configured: false,
+    enabled: false,
+    phoneNumberId: '',
+    tokenPreview: '',
     loading: false,
     feedback: '',
     error: ''
@@ -810,6 +835,21 @@ export default function AlphaStandalonePage() {
               }));
             }
           }).catch(() => {});
+          if (cfg.whatsappCloudConfigured) {
+            setWhatsappPhoneIdInput(cfg.whatsappPhoneNumberId || '');
+            setWhatsappCloudState((prev) => ({
+              ...prev,
+              configured: true,
+              enabled: Boolean(cfg.whatsappCloudEnabled !== false),
+              phoneNumberId: cfg.whatsappPhoneNumberId || '',
+              tokenPreview: cfg.whatsappCloudTokenPreview || ''
+            }));
+          }
+          window.alphaAPI?.academyList?.().then((ac) => {
+            if (ac?.ok && Array.isArray(ac.rules)) {
+              setPendingAcademyBadgeCount(ac.rules.filter((r: any) => r.status === 'pending').length);
+            }
+          }).catch(() => {});
           if (cfg.discordConfigured) {
             setDiscordState((prev) => ({
               ...prev,
@@ -941,6 +981,21 @@ export default function AlphaStandalonePage() {
         if (payload?.routine?.speakAloud !== false && report.spokenScript && soundEnabledRef.current) {
           void voiceManager.speak(report.spokenScript);
         }
+      });
+      window.alphaAPI.onEvent?.('academy-rule-suggested', () => {
+        setPendingAcademyBadgeCount((c) => c + 1);
+      });
+      window.alphaAPI.onEvent?.('scheduled-mission-triggered', (mission: any) => {
+        if (!mission?.title) return;
+        addLog(`Misión autónoma: "${mission.title}" completada.`);
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: `🛰️ **Misión Autónoma (${mission.title}):**\n${mission.lastSummary || 'Completada.'}`,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          }
+        ]);
       });
       window.alphaAPI.voiceSttGetPreferences?.().then((prefs) => {
         if (prefs) setSttPrefs(prefs);
@@ -3927,6 +3982,23 @@ export default function AlphaStandalonePage() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setEnterpriseHubTab('academy');
+                    setShowEnterpriseHubModal(true);
+                  }}
+                  title="Alpha Academy, Máquina del Tiempo, Misiones Vivas y Escudos"
+                  className="relative px-2.5 py-2 rounded-xl border bg-white/[0.02] border-white/10 text-gray-300 hover:border-cyan-400/40 hover:text-white text-[10px] font-mono font-bold uppercase tracking-wider transition-all flex items-center gap-1.5"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
+                  <span>Academy</span>
+                  {pendingAcademyBadgeCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-black text-[9px] font-bold">
+                      {pendingAcademyBadgeCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setIsJarvisMode((v) => !v)}
                   title={isJarvisMode ? "Volver al modo Chat con texto" : "Activar Modo Voz (100% voz sin texto)"}
                   className={`px-3 py-2 rounded-xl border text-[10px] font-mono font-bold uppercase tracking-wider transition-all duration-300 flex items-center gap-1.5 ${
@@ -4327,35 +4399,58 @@ export default function AlphaStandalonePage() {
                             </div>
                           )}
 
-                          {/* Code Chunk Markdown simplificado */}
-                          <div className="select-text selection:bg-purple-500/30">
-                            {msg.content.split('```').map((chunk, chunkIdx) => {
-                              if (chunkIdx % 2 === 1) {
-                                const codeLines = chunk.split('\n');
-                                const lang = codeLines[0] || 'code';
-                                const codeContent = codeLines.slice(1).join('\n').trim();
-                                const codeId = `code_${index}_${chunkIdx}`;
-                                
-                                return (
-                                  <div key={chunkIdx} className="my-3 border border-white/5 rounded-lg bg-[#030307]/90 overflow-hidden font-mono text-xs">
-                                    <div className="flex items-center justify-between px-4 py-1.5 bg-white/[0.02] border-b border-white/5 text-gray-500">
-                                      <span className="text-[9px] uppercase font-bold">{lang}</span>
-                                      <button
-                                        onClick={() => copyToClipboard(codeContent, codeId)}
-                                        className="hover:text-white transition-colors flex items-center gap-1.5"
-                                      >
-                                        {copiedId === codeId ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                                        {copiedId === codeId ? 'Copiado' : 'Copiar'}
-                                      </button>
-                                    </div>
-                                    <pre className="p-4 overflow-x-auto text-purple-300"><code>{codeContent}</code></pre>
+                          {/* Code Chunk Markdown + Lienzo Vivo Interactivo */}
+                          {(() => {
+                            const { cleanText, widgets } = isAlpha
+                              ? stripAndParseAlphaWidgets(msg.content)
+                              : { cleanText: msg.content, widgets: [] };
+                            return (
+                              <>
+                                <div className="select-text selection:bg-purple-500/30">
+                                  {cleanText.split('```').map((chunk, chunkIdx) => {
+                                    if (chunkIdx % 2 === 1) {
+                                      const codeLines = chunk.split('\n');
+                                      const lang = codeLines[0] || 'code';
+                                      const codeContent = codeLines.slice(1).join('\n').trim();
+                                      const codeId = `code_${index}_${chunkIdx}`;
+
+                                      return (
+                                        <div key={chunkIdx} className="my-3 border border-white/5 rounded-lg bg-[#030307]/90 overflow-hidden font-mono text-xs">
+                                          <div className="flex items-center justify-between px-4 py-1.5 bg-white/[0.02] border-b border-white/5 text-gray-500">
+                                            <span className="text-[9px] uppercase font-bold">{lang}</span>
+                                            <button
+                                              onClick={() => copyToClipboard(codeContent, codeId)}
+                                              className="hover:text-white transition-colors flex items-center gap-1.5"
+                                            >
+                                              {copiedId === codeId ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                                              {copiedId === codeId ? 'Copiado' : 'Copiar'}
+                                            </button>
+                                          </div>
+                                          <pre className="p-4 overflow-x-auto text-purple-300"><code>{codeContent}</code></pre>
+                                        </div>
+                                      );
+                                    }
+
+                                    return <span key={chunkIdx}>{renderSafeInlineMarkdown(chunk)}</span>;
+                                  })}
+                                </div>
+                                {isAlpha && widgets.length > 0 && (
+                                  <div className="space-y-3">
+                                    {widgets.map((w, wIdx) => (
+                                      <LiveCanvasWidget
+                                        key={`${index}_w_${wIdx}`}
+                                        widget={w}
+                                        onExportPrompt={(promptText) => {
+                                          setInputMessage(promptText);
+                                          addLog(`Lienzo listo para exportar a documento (${w.title}).`);
+                                        }}
+                                      />
+                                    ))}
                                   </div>
-                                );
-                              }
-                              
-                              return <span key={chunkIdx}>{renderSafeInlineMarkdown(chunk)}</span>;
-                            })}
-                          </div>
+                                )}
+                              </>
+                            );
+                          })()}
 
                           {isAlpha && msg.createdFiles && msg.createdFiles.length > 0 && (
                             <div className="mt-3 space-y-2">
@@ -5843,6 +5938,47 @@ export default function AlphaStandalonePage() {
                     </button>
                   </div>
 
+                  {/* Card 5B: WhatsApp Business Cloud API (Meta) */}
+                  <div
+                    className={`p-4 rounded-xl border transition-all flex flex-col justify-between min-h-[164px] ${
+                      whatsappCloudState.configured && whatsappCloudState.enabled
+                        ? 'bg-emerald-500/[0.04] border-emerald-500/30'
+                        : 'bg-emerald-500/[0.03] border-emerald-500/20 hover:border-emerald-400/40'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex justify-between items-start gap-2">
+                        <h4 className="text-xs font-bold text-white font-mono leading-tight">
+                          WhatsApp Cloud API
+                        </h4>
+                        <span
+                          className={`text-[8px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border shrink-0 ${
+                            whatsappCloudState.configured && whatsappCloudState.enabled
+                              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                              : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-200'
+                          }`}
+                        >
+                          {whatsappCloudState.configured && whatsappCloudState.enabled ? 'Conectado' : 'Meta Oficial'}
+                        </span>
+                      </div>
+                      <span className="text-[8px] font-mono text-gray-500">Envíos empresa + adjuntos PDF</span>
+                      <p className="text-[9px] text-gray-300 mt-2 font-medium leading-normal">
+                        Envía presupuestos PDF y avisos por WhatsApp desde PC o Android bajo confirmación explícita.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowWhatsappCloudConfig((v) => !v)}
+                      className="w-full py-1.5 mt-3 rounded-lg text-[9px] font-bold uppercase tracking-wider transition-all bg-emerald-600/80 hover:bg-emerald-500 text-white"
+                    >
+                      {showWhatsappCloudConfig
+                        ? 'Ocultar configuración'
+                        : whatsappCloudState.configured
+                        ? 'Gestionar WhatsApp API'
+                        : 'Conectar WhatsApp API'}
+                    </button>
+                  </div>
+
                   {/* Card 6 (SOLO PROPIETARIO): Discord Bot Personal */}
                   {isDiscordOwnerView && (
                     <div
@@ -6033,6 +6169,101 @@ export default function AlphaStandalonePage() {
                         )}
                       </div>
                     )}
+                  </div>
+                )}
+
+                {/* Panel interactivo de configuración de WhatsApp Business Cloud API */}
+                {(showWhatsappCloudConfig || whatsappCloudState.configured) && (
+                  <div className="mt-6 p-5 rounded-2xl bg-[#070811]/80 border border-emerald-500/25 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/5 pb-3">
+                      <div>
+                        <h4 className="text-xs font-bold text-white font-mono uppercase tracking-wider">
+                          Configuración de WhatsApp Business Cloud API (Meta)
+                        </h4>
+                        <p className="text-[10px] text-gray-400">
+                          {whatsappCloudState.configured
+                            ? `Phone ID ${whatsappCloudState.phoneNumberId} · Token ${whatsappCloudState.tokenPreview}`
+                            : 'Introduce tu Phone Number ID y Permanent Access Token de Meta for Developers.'}
+                        </p>
+                      </div>
+                      {whatsappCloudState.configured && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await window.alphaAPI?.whatsappCloudDisconnect?.();
+                            setWhatsappPhoneIdInput('');
+                            setWhatsappTokenInput('');
+                            setWhatsappCloudState({
+                              configured: false,
+                              enabled: false,
+                              phoneNumberId: '',
+                              tokenPreview: '',
+                              loading: false,
+                              feedback: 'Desconectado.',
+                              error: ''
+                            });
+                          }}
+                          className="px-3 py-1 rounded-lg bg-rose-500/15 border border-rose-400/30 text-[10px] text-rose-200"
+                        >
+                          Desconectar
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <input
+                        value={whatsappPhoneIdInput}
+                        onChange={(e) => setWhatsappPhoneIdInput(e.target.value)}
+                        placeholder="Phone Number ID (ej: 109876543210)"
+                        className="px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs text-white font-mono"
+                      />
+                      <input
+                        type="password"
+                        value={whatsappTokenInput}
+                        onChange={(e) => setWhatsappTokenInput(e.target.value)}
+                        placeholder={whatsappCloudState.configured ? 'Nuevo Access Token (opcional)' : 'Meta Access Token permanente'}
+                        className="px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs text-white font-mono"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setWhatsappCloudState((p) => ({ ...p, loading: true, error: '', feedback: '' }));
+                          const res = await window.alphaAPI?.whatsappCloudSave?.({
+                            phoneNumberId: whatsappPhoneIdInput,
+                            accessToken: whatsappTokenInput,
+                            enabled: true
+                          });
+                          if (res?.ok) {
+                            setWhatsappTokenInput('');
+                            setWhatsappCloudState({
+                              configured: true,
+                              enabled: true,
+                              phoneNumberId: res.phoneNumberId || whatsappPhoneIdInput,
+                              tokenPreview: res.tokenPreview || '',
+                              loading: false,
+                              feedback: 'WhatsApp Business Cloud API conectado y cifrado localmente.',
+                              error: ''
+                            });
+                          } else {
+                            setWhatsappCloudState((p) => ({
+                              ...p,
+                              loading: false,
+                              error: res?.error || 'No se pudo guardar la configuración.'
+                            }));
+                          }
+                        }}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold uppercase tracking-wider"
+                      >
+                        Guardar y Activar
+                      </button>
+                      {whatsappCloudState.feedback && (
+                        <span className="text-[11px] text-emerald-300">{whatsappCloudState.feedback}</span>
+                      )}
+                      {whatsappCloudState.error && (
+                        <span className="text-[11px] text-rose-300">{whatsappCloudState.error}</span>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -9255,6 +9486,16 @@ export default function AlphaStandalonePage() {
                 <span>IR AL MARKETPLACE</span>
                 <Search className="w-3 h-3 text-gray-400" />
               </button>
+              <button
+                onClick={() => {
+                  setEnterpriseHubTab('academy');
+                  setShowEnterpriseHubModal(true);
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-cyan-500/[0.06] border border-cyan-500/20 text-cyan-200 hover:text-white hover:bg-cyan-500/15 transition-all text-left flex items-center justify-between"
+              >
+                <span>ACADEMY Y CENTRO</span>
+                <Sparkles className="w-3 h-3 text-cyan-300" />
+              </button>
             </div>
           </div>
         </aside>
@@ -9324,6 +9565,21 @@ export default function AlphaStandalonePage() {
           }
         }}
         onCaptureVoiceSegment={captureMeetingVoiceSegment}
+      />
+
+      {/* Modal unificado de Alpha Academy, Máquina del Tiempo, Misiones Vivas, Auto-Skills y Escudos */}
+      <AlphaEnterpriseHubModal
+        isOpen={showEnterpriseHubModal}
+        initialTab={enterpriseHubTab}
+        onClose={() => {
+          setShowEnterpriseHubModal(false);
+          window.alphaAPI?.academyList?.().then((ac) => {
+            if (ac?.ok && Array.isArray(ac.rules)) {
+              setPendingAcademyBadgeCount(ac.rules.filter((r: any) => r.status === 'pending').length);
+            }
+          }).catch(() => {});
+        }}
+        onNotify={(msg) => addLog(msg)}
       />
 
       {/* Modal de Estado de Modo de Emergencia (Fase 2) */}
@@ -9673,6 +9929,44 @@ export default function AlphaStandalonePage() {
                   <div className="text-white font-bold">
                     Tipo: {pendingApproval.arguments?.resourceType} · ID: {pendingApproval.arguments?.targetId}
                   </div>
+                </>
+              ) : pendingApproval.toolName === 'chain_plan_execute' ? (
+                <>
+                  <div className="text-[10px] text-cyan-300 uppercase">Cadena Multi-Paso (Confirmación Única):</div>
+                  <div className="text-white font-bold">{pendingApproval.arguments?.planTitle || 'Plan encadenado'}</div>
+                  <div className="mt-1.5 space-y-1">
+                    {(Array.isArray(pendingApproval.arguments?.steps) ? pendingApproval.arguments.steps : []).map((st: any, idx: number) => (
+                      <div key={idx} className="text-[10px] text-gray-300">
+                        <span className="text-cyan-300 font-bold">{idx + 1}.</span> {st?.label || st?.toolName}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : pendingApproval.toolName === 'whatsapp_send_message' ? (
+                <>
+                  <div className="text-[10px] text-emerald-300 uppercase">Envío Oficial por WhatsApp Business Cloud:</div>
+                  <div className="text-white font-bold">Destinatario: {pendingApproval.arguments?.to}</div>
+                  {pendingApproval.arguments?.documentPath && (
+                    <div className="text-cyan-300 break-all">Adjunto: {pendingApproval.arguments.documentPath}</div>
+                  )}
+                  {(pendingApproval.arguments?.message || pendingApproval.arguments?.caption) && (
+                    <pre className="mt-2 pt-2 border-t border-white/10 text-[10px] text-gray-300 whitespace-pre-wrap break-all">
+                      {String(pendingApproval.arguments.message || pendingApproval.arguments.caption).slice(0, 350)}
+                    </pre>
+                  )}
+                </>
+              ) : pendingApproval.toolName === 'office_time_machine_undo' ? (
+                <>
+                  <div className="text-[10px] text-amber-300 uppercase">Máquina del Tiempo (Restaurar Archivo):</div>
+                  <div className="text-white font-bold">Snapshot ID: {pendingApproval.arguments?.snapshotId}</div>
+                </>
+              ) : pendingApproval.toolName === 'desktop_ui_act' || pendingApproval.toolName === 'desktop_ui_inspect' ? (
+                <>
+                  <div className="text-[10px] text-purple-300 uppercase">Piloto Visual de Escritorio (1 uso):</div>
+                  <div className="text-white font-bold">{pendingApproval.arguments?.action || 'Inspeccionar ventanas activas'}</div>
+                  {pendingApproval.arguments?.windowTitle && (
+                    <div className="text-cyan-300">Ventana: {pendingApproval.arguments.windowTitle}</div>
+                  )}
                 </>
               ) : pendingApproval.toolName?.startsWith('discord_') ? (
                 <>

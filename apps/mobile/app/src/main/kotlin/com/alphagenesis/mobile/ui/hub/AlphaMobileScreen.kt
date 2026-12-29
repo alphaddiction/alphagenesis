@@ -117,6 +117,7 @@ import androidx.compose.ui.unit.sp
 import com.alphagenesis.mobile.core.ChatMessage
 import com.alphagenesis.mobile.core.MessageRole
 import com.alphagenesis.mobile.core.MobileActionItem
+import com.alphagenesis.mobile.core.MobileWidgetParser
 import com.alphagenesis.mobile.core.PcBridgeStatus
 import com.alphagenesis.mobile.core.PcRemoteApproval
 import com.alphagenesis.mobile.core.PcRemoteCreatedFile
@@ -128,6 +129,7 @@ import com.alphagenesis.mobile.core.VoicePreferences
 import com.alphagenesis.mobile.core.VoiceStageState
 import com.alphagenesis.mobile.ui.AlphaUiState
 import com.alphagenesis.mobile.ui.components.AlphaOrbHologram
+import com.alphagenesis.mobile.ui.components.MobileLiveCanvasCard
 import com.alphagenesis.mobile.ui.components.SmallAlphaAvatar
 import com.alphagenesis.mobile.ui.theme.AlphaBlue
 import com.alphagenesis.mobile.ui.theme.AlphaCoral
@@ -263,6 +265,11 @@ fun AlphaMobileScreen(
   onToggleBriefingSpeakAloud: (Boolean) -> Unit = {},
   onUpdateBriefingTime: (String) -> Unit = {},
   onRunDailyBriefing: (Boolean) -> Unit = {},
+  onDismissPostCall: () -> Unit = {},
+  onStartPostCallDictation: (Int) -> Unit = {},
+  onSendTicketExpenseToPc: () -> Unit = {},
+  onCreatePhotoDossierPdfOnPc: () -> Unit = {},
+  onSendWhatsAppAuto: (MobileActionItem.WhatsAppAction) -> Unit = {},
 ) {
   val listState = rememberLazyListState()
   @Suppress("DEPRECATION")
@@ -396,6 +403,48 @@ fun AlphaMobileScreen(
         }
       }
 
+      if (uiState.postCallDurationSeconds != null) {
+        val callDur = uiState.postCallDurationSeconds
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .widthIn(max = 720.dp)
+              .padding(horizontal = horizontalPad, vertical = 5.dp)
+              .clip(RoundedCornerShape(14.dp))
+              .background(AlphaEmerald.copy(alpha = 0.14f))
+              .border(1.dp, AlphaEmerald.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+              .padding(horizontal = 12.dp, vertical = 9.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(Icons.Rounded.Call, contentDescription = null, tint = AlphaEmerald, modifier = Modifier.size(18.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Llamada finalizada (${callDur}s)",
+              color = TextPrimary,
+              fontSize = 12.5.sp,
+              fontWeight = FontWeight.Bold,
+            )
+            Text(
+              text = "¿Guardamos lo acordado en agenda o PC?",
+              color = TextSecondary,
+              fontSize = 11.sp,
+            )
+          }
+          Button(
+            onClick = { onStartPostCallDictation(callDur) },
+            colors = ButtonDefaults.buttonColors(containerColor = AlphaEmerald),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(9.dp),
+          ) {
+            Text("Dictar", color = ObsidianVoid, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+          }
+          IconButton(onClick = onDismissPostCall, modifier = Modifier.size(26.dp)) {
+            Icon(Icons.Rounded.Close, contentDescription = "Descartar", tint = TextMuted, modifier = Modifier.size(15.dp))
+          }
+        }
+      }
+
       if (uiState.pendingCallConfirmation != null) {
         CallConfirmationCard(
           confirmation = uiState.pendingCallConfirmation,
@@ -484,6 +533,7 @@ fun AlphaMobileScreen(
                     onToggleSpeak = { onToggleSpeakMessage(msg) },
                     onCopy = { clipboard.setText(AnnotatedString(msg.text)) },
                     onExecuteAction = onExecuteMobileAction,
+                    onSendWhatsAppAuto = onSendWhatsAppAuto,
                     onPcFileAction = { file, share -> onPcFileAction(msg.id, file, share) },
                   )
                 }
@@ -495,6 +545,7 @@ fun AlphaMobileScreen(
         MobileBottomComposer(
           composerText = uiState.composerText,
           pendingAttachment = uiState.pendingAttachment,
+          pcOnline = uiState.pcBridgeStatus.pcOnline && uiState.pcBridgeStatus.remoteEnabled,
           isSending = uiState.isSending,
           isListening = isListeningVoice,
           isCompactWidth = isCompactWidth,
@@ -506,6 +557,8 @@ fun AlphaMobileScreen(
           onPickPdf = onPickPdf,
           onRemoveAttachment = onRemoveAttachment,
           onToggleListening = onToggleListening,
+          onTicketExpenseToPc = onSendTicketExpenseToPc,
+          onCreatePhotoDossierPdf = onCreatePhotoDossierPdfOnPc,
         )
       }
     }
@@ -1004,6 +1057,7 @@ private fun VoiceModeStage(
           }
         }
 
+        val drivingMode = uiState.session.voicePrefs.drivingModeEnabled
         Row(
           modifier =
             Modifier.clip(RoundedCornerShape(999.dp))
@@ -1017,7 +1071,10 @@ private fun VoiceModeStage(
                 RoundedCornerShape(999.dp),
               )
               .clickable(onClick = onOrbTapped)
-              .padding(horizontal = if (isCompactWidth) 18.dp else 24.dp, vertical = 10.dp),
+              .padding(
+                horizontal = if (drivingMode) 34.dp else if (isCompactWidth) 18.dp else 24.dp,
+                vertical = if (drivingMode) 18.dp else 10.dp,
+              ),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
@@ -1025,12 +1082,12 @@ private fun VoiceModeStage(
             imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
             contentDescription = if (isListening) "Detener" else "Hablar",
             tint = TextPrimary,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(if (drivingMode) 24.dp else 18.dp),
           )
           Text(
             text = if (isListening) "Detener" else "Hablar",
             color = TextPrimary,
-            fontSize = 13.5.sp,
+            fontSize = if (drivingMode) 16.5.sp else 13.5.sp,
             fontWeight = FontWeight.Bold,
           )
         }
@@ -1359,6 +1416,7 @@ private fun MessageBubbleRow(
   onToggleSpeak: () -> Unit,
   onCopy: () -> Unit,
   onExecuteAction: (MobileActionItem) -> Unit,
+  onSendWhatsAppAuto: (MobileActionItem.WhatsAppAction) -> Unit = {},
   onPcFileAction: (PcRemoteCreatedFile, Boolean) -> Unit = { _, _ -> },
 ) {
   val isUser = message.role == MessageRole.USER
@@ -1567,12 +1625,24 @@ private fun MessageBubbleRow(
         }
       }
 
+      val widgetParsed =
+        remember(message.text, isUser) {
+          if (isUser) null else MobileWidgetParser.stripAndParse(message.text)
+        }
+      val visibleBodyText = widgetParsed?.cleanText ?: message.text
+
       SelectionContainer {
         Text(
-          text = if (message.text.isBlank() && isStreamingMsg) "Escribiendo..." else message.text,
-          color = if (message.text.isBlank() && isStreamingMsg) TextMuted else TextPrimary,
+          text = if (visibleBodyText.isBlank() && isStreamingMsg) "Escribiendo..." else visibleBodyText,
+          color = if (visibleBodyText.isBlank() && isStreamingMsg) TextMuted else TextPrimary,
           style = MaterialTheme.typography.bodyLarge,
         )
+      }
+
+      if (widgetParsed != null && widgetParsed.widgets.isNotEmpty()) {
+        widgetParsed.widgets.forEach { wSpec ->
+          MobileLiveCanvasCard(spec = wSpec)
+        }
       }
 
       if (message.actions.isNotEmpty()) {
@@ -1582,6 +1652,21 @@ private fun MessageBubbleRow(
         ) {
           message.actions.forEach { act ->
             ActionQuickButton(action = act, onClick = { onExecuteAction(act) })
+            if (act is MobileActionItem.WhatsAppAction) {
+              Row(
+                modifier =
+                  Modifier.clip(RoundedCornerShape(10.dp))
+                    .background(AlphaCyan.copy(alpha = 0.16f))
+                    .border(1.dp, AlphaCyan.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                    .clickable { onSendWhatsAppAuto(act) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+              ) {
+                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = AlphaCyan, modifier = Modifier.size(13.dp))
+                Text(text = "Envío auto", color = TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+              }
+            }
           }
         }
       }
@@ -1650,6 +1735,8 @@ private fun ActionQuickButton(
         Triple("Llamar a ${action.contactName.ifBlank { action.phoneNumber }}", Icons.Rounded.Call, AlphaEmerald)
       is MobileActionItem.WhatsAppAction ->
         Triple("Abrir WhatsApp", Icons.AutoMirrored.Rounded.Chat, AlphaEmerald)
+      is MobileActionItem.ChainAction ->
+        Triple("Cadena (${action.steps.size} pasos): ${action.title}", Icons.Rounded.PlayArrow, AlphaCyan)
       is MobileActionItem.CalendarAction ->
         Triple("Añadir al Calendario", Icons.Rounded.CalendarMonth, AlphaBlue)
       is MobileActionItem.ReminderAction ->
@@ -1734,6 +1821,7 @@ private fun AttachmentPreviewStrip(
 private fun MobileBottomComposer(
   composerText: String,
   pendingAttachment: PendingAttachment?,
+  pcOnline: Boolean,
   isSending: Boolean,
   isListening: Boolean,
   isCompactWidth: Boolean,
@@ -1745,6 +1833,8 @@ private fun MobileBottomComposer(
   onPickPdf: () -> Unit,
   onRemoveAttachment: () -> Unit,
   onToggleListening: () -> Unit,
+  onTicketExpenseToPc: () -> Unit = {},
+  onCreatePhotoDossierPdf: () -> Unit = {},
 ) {
   var showAttachmentMenu by remember { mutableStateOf(false) }
   val canSend = !isSending && (composerText.isNotBlank() || pendingAttachment != null)
@@ -1758,6 +1848,39 @@ private fun MobileBottomComposer(
   ) {
     if (pendingAttachment != null) {
       AttachmentPreviewStrip(attachment = pendingAttachment, onRemove = onRemoveAttachment)
+      if (pcOnline) {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Row(
+            modifier =
+              Modifier.clip(RoundedCornerShape(9.dp))
+                .background(AlphaEmerald.copy(alpha = 0.16f))
+                .border(1.dp, AlphaEmerald.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
+                .clickable(enabled = !isSending, onClick = onTicketExpenseToPc)
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(Icons.Rounded.Description, contentDescription = null, tint = AlphaEmerald, modifier = Modifier.size(13.dp))
+            Text("Apuntar gasto Excel PC", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+          }
+          Row(
+            modifier =
+              Modifier.clip(RoundedCornerShape(9.dp))
+                .background(AlphaPurpleSoft.copy(alpha = 0.16f))
+                .border(1.dp, AlphaPurpleSoft.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
+                .clickable(enabled = !isSending, onClick = onCreatePhotoDossierPdf)
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(Icons.Rounded.DesktopWindows, contentDescription = null, tint = AlphaPurpleSoft, modifier = Modifier.size(13.dp))
+            Text("Crear Dosier PDF PC", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+          }
+        }
+      }
     }
 
     Row(

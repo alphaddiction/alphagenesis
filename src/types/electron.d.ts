@@ -73,6 +73,10 @@ export interface AlphaConfig {
   discordBotUsername?: string;
   discordBotId?: string;
   discordTokenPreview?: string;
+  whatsappCloudConfigured?: boolean;
+  whatsappCloudEnabled?: boolean;
+  whatsappPhoneNumberId?: string;
+  whatsappCloudTokenPreview?: string;
   updateFeedUrl?: string;
   localAiEndpoint?: string;
   localModelName?: string;
@@ -789,6 +793,84 @@ export interface AlphaAPI {
   routineList?(): Promise<{ ok: boolean; routines: any[]; latestBriefing?: any; error?: string }>;
   routineUpsert?(patch: Record<string, unknown>): Promise<{ ok: boolean; routine?: any; error?: string }>;
   routineRunNow?(payload?: { routineId?: string }): Promise<{ ok: boolean; report?: any; error?: string }>;
+  whatsappCloudStatus?(): Promise<{
+    ok: boolean;
+    configured: boolean;
+    enabled: boolean;
+    phoneNumberId?: string;
+    tokenPreview?: string;
+  }>;
+  whatsappCloudSave?(payload: {
+    phoneNumberId: string;
+    accessToken: string;
+    enabled?: boolean;
+  }): Promise<{
+    ok: boolean;
+    configured?: boolean;
+    enabled?: boolean;
+    phoneNumberId?: string;
+    tokenPreview?: string;
+    error?: string;
+  }>;
+  whatsappCloudDisconnect?(): Promise<{ ok: boolean; configured: boolean; enabled: boolean }>;
+  academyList?(): Promise<{ ok: boolean; courses: any[]; rules: any[]; error?: string }>;
+  academyUpsertCourse?(payload: Record<string, unknown>): Promise<{ ok: boolean; course?: any; error?: string }>;
+  academyAddRule?(payload: Record<string, unknown>): Promise<{ ok: boolean; rule?: any; error?: string }>;
+  academyReviewRule?(payload: {
+    ruleId: string;
+    decision: 'approve' | 'reject' | 'edit';
+    patch?: Record<string, unknown>;
+  }): Promise<{ ok: boolean; rule?: any; error?: string }>;
+  academyDeleteRule?(ruleId: string): Promise<{ ok: boolean }>;
+  academyImportText?(payload: {
+    courseTitle: string;
+    rawText: string;
+    category?: string;
+    autoApprove?: boolean;
+  }): Promise<{ ok: boolean; course?: any; importedRules?: any[]; error?: string }>;
+  academyRoleplayEval?(payload: {
+    courseId?: string;
+    scenario: string;
+    responseDraft: string;
+  }): Promise<{
+    ok: boolean;
+    checkedApprovedRulesCount?: number;
+    matchedRules?: Array<{ ruleId: string; title: string }>;
+    missedRules?: Array<{ ruleId: string; title: string; content: string }>;
+    scorePct?: number;
+    error?: string;
+  }>;
+  userModelCloneStyle?(payload: { samples: string[] }): Promise<{ ok: boolean; profile?: any; error?: string }>;
+  timeMachineList?(payload?: { targetPath?: string; limit?: number }): Promise<{
+    ok: boolean;
+    snapshots: any[];
+    error?: string;
+  }>;
+  timeMachineDiff?(payload: { snapshotId: string }): Promise<{ ok: boolean; diff?: any; error?: string }>;
+  timeMachineUndo?(payload: { snapshotId: string }): Promise<{
+    ok: boolean;
+    restored?: boolean;
+    message?: string;
+    action?: string;
+    error?: string;
+  }>;
+  missionsList?(): Promise<{ ok: boolean; missions: any[]; error?: string }>;
+  missionsUpsert?(payload: Record<string, unknown>): Promise<{ ok: boolean; mission?: any; error?: string }>;
+  missionsDelete?(missionId: string): Promise<{ ok: boolean }>;
+  missionsRunNow?(missionId: string): Promise<{ ok: boolean; mission?: any; error?: string }>;
+  customSkillsList?(): Promise<{ ok: boolean; skills: any[]; error?: string }>;
+  customSkillsUpsert?(payload: Record<string, unknown>): Promise<{ ok: boolean; skill?: any; error?: string }>;
+  customSkillsDelete?(skillId: string): Promise<{ ok: boolean }>;
+  financialRadarScan?(payload: {
+    mode: 'monthly_gaps' | 'subscriptions_anomalies';
+    targetMonth?: string;
+    rawText?: string;
+    entries?: any[];
+  }): Promise<{ ok: boolean; result?: any; error?: string }>;
+  shieldAnalyze?(payload: {
+    kind: 'iban_phishing' | 'contract_diff' | 'contradictions' | 'legal_fine_print' | 'council';
+    payload: Record<string, unknown>;
+  }): Promise<{ ok: boolean; result?: any; error?: string }>;
   selectDirectory(options?: { defaultPath?: string; title?: string }): Promise<string | null>;
   windowControl(mode: 'minimize' | 'hide-to-tray' | 'show'): Promise<boolean>;
   quitApp(): Promise<boolean>;

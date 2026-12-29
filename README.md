@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/alphaddiction/alphagenesis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.2.3%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.2.3" />
+    <img src="https://img.shields.io/badge/Release-v0.3.0%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.3.0" />
   </a>
   <img src="https://img.shields.io/badge/Android-Modo%20Voz%20%2B%20Dual%20SIM-8b5cf6?style=for-the-badge" alt="Android Modo Voz y Dual SIM" />
   <img src="https://img.shields.io/badge/Voz-Streaming%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
@@ -36,12 +36,14 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 ---
 
-## 🚀 Lo que Alpha hace por ti hoy (`v0.2.3`)
+## 🚀 Lo que Alpha hace por ti hoy (`v0.3.0`)
 
-> **Novedad en `v0.2.3` — Nuevo HUD Móvil Despejado, Holograma del PC en Vivo y Ajustes Esenciales por Plan:**  
-> La app Android estrena una **cabecera de doble nivel** sin botones aplastados, un **botón protagonista `Hablar`**, buscador rápido en el panel `PC Remoto`, el mismo **holograma levitante con partículas del PC** (visible también muy tenue detrás del chat abierto) y etiquetas 100 % en español (**`Resumen del día`**). Además, tanto en Windows como en Android, **Alpha Seed y Alpha Pulse muestran únicamente ajustes esenciales** para no complicarte, dejando la calibración técnica completa para **Alpha Enterprise**, junto a un **Centro de Ayuda** actualizado al detalle *(sumado al envío seguro de PDFs/documentos hasta 20 MB de `v0.2.2`, dictado `v0.2.1` y Vista Office `v0.2.0`)*.
+> **Novedad en `v0.3.0` — Automatización Real en 1 Frase, Cerebro Vivo `Alpha Academy`, Escudos y Lienzo Interactivo (Windows + Android):**  
+> Con **`v0.3.0`**, Alpha da el salto completo de asistente conversacional a operativo autónomo con control humano en 1 clic: **encadena varios pasos con 1 sola confirmación**, automatiza **WhatsApp Personal (Android) o WhatsApp Business Cloud API**, apunta tickets de gastos y partes con fotos directamente en tu Excel/PDF del PC, incorpora **Widget Android + Cápsula Post-Llamada (15s) + Modo Conducción**, estrena **Alpha Academy + Clonador de Estilo**, **Máquina del Tiempo** para deshacer cambios en archivos Office en 1 clic, **Escudos anti-phishing/IBAN/contratos/letra pequeña**, **Misiones Vivas Programadas**, **Auto-Skills en 1 clic** y **Lienzo Vivo interactivo** (calculadoras, comparadores, checklists y Kanban dentro del propio chat PC y móvil).
 
-### 📱 Alpha Móvil (Android · Voz Principal, Reuniones, Resumen del día y Manos Libres)
+### 📱 Alpha Móvil (Android · Voz Principal, Post-Llamada, Widget y Puente con PC)
+- **Widget Rápido, Modo Conducción y Cápsula Post-Llamada (`v0.3.0`):** añade el **Widget de Android** (`Hablar` y `Resumen del día`) en tu pantalla de inicio, activa botones gigantes en **Modo Coche**, captura acuerdos por voz al instante durante **15s tras colgar** una llamada (`Cápsula Post-Llamada`) y envía fotos de tickets o partes directos al **Excel de gastos / Dosier PDF** de tu PC conectado.
+- **WhatsApp Automático Dual y Cadenas en 1 Toque (`v0.3.0`):** confirma mensajes preparados o activa el envío automático opcional en **WhatsApp personal (Android)** o vía **Meta Cloud API**, y ejecuta cadenas de múltiples pasos con **1 sola confirmación**, además de **Lienzo Vivo interactivo** (sliders, checklists y tablas) dentro de las burbujas del chat.
 - **Nuevo HUD despejado y presencia holográfica (`v0.2.3`):** cabecera limpia en 2 niveles (`ALPHA + Plan` arriba y conmutador `Voz | Chat + Audio` centrado debajo), botón destacado `Hablar`, burbujas translúcidas sobre el orbe levitante del PC, buscador instantáneo en `PC Remoto`, pestañas de ajustes (`Esencial`, `Móvil y App`, `Ayuda y Plan`) y textos en español natural (`Resumen del día`).
 - **Documentos del PC directo a tu mano (`v0.2.2`):** pide un documento o pulsa **Abrir / Compartir** en el panel **`PC`** para descargar de forma temporal y segura archivos de hasta **20 MB** (`.pdf`, `.docx`, `.xlsx`, imágenes) al caché privado del móvil, abrirlos al vuelo o compartirlos con WhatsApp/Gmail mientras la copia temporal de la nube se elimina automáticamente.
 - **Dictado de alta precisión opcional con pre-búfer (`v0.2.1`):** activa *Dictado Alta Precisión* en *Ajustes* para capturar cada sílaba inicial y transcribir en la nube español, anglicismos y vocabulario propio con tus recuerdos compartidos.
@@ -77,7 +79,9 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 - **Conexión en vivo con VS Code (`v0.1.12` · Windows):** vincula Visual Studio Code en 1 clic desde Marketplace para que Alpha vea qué archivo y pestañas tienes abiertas, revise errores del panel *Problems* y aplique cambios quirúrgicos directamente en tu editor (incluso en carpetas o scripts sueltos fuera del workspace, siempre con tu confirmación).
 - **Google Calendar & Gmail (OAuth 2.0 en 1 clic):** consulta eventos, crea o actualiza citas con lenguaje natural (*"apúntame mañana a las 17 reunión"*), busca correos y prepara borradores bajo tu supervisión.
 - **Modo Reuniones inteligente (`v0.2.0` · Windows + Android):** captura fragmentos o dictados durante cualquier reunión, marca decisiones, extrae resumen ejecutivo + tareas + citas de seguimiento y exporta el acta en 1 clic a **Word / PDF**, **Notion** y **Google Calendar / Recordatorios**.
-- **Rutinas automáticas y Resumen del día (`v0.2.0` · Windows + Android):** configura tu hora matinal o pulsa **Resumen del día / Generar resumen** para recibir en chat y en un guion hablado de ~30 s tus citas de Calendar, correos sin leer, pendientes de Notion y recordatorios.
+- **Rutinas automáticas, Misiones Vivas y Resumen del día (`v0.3.0` · Windows + Android):** configura tu hora matinal o programa **Misiones Vivas** recurrentes ON/OFF y **Auto-Skills en 1 clic** desde *Academy y Centro* para revisar huecos mensuales de facturas o detectar cargos duplicados y subidas en suscripciones.
+- **Alpha Academy, Clonador de Estilo y Escudos Inteligentes (`v0.3.0` · Windows):** consolida reglas de negocio revisadas en una cola **Aprobar / Editar / Rechazar**, imita tu saludo y cadencia de emails, compara contratos A/B buscando cláusulas ocultas, verifica **IBAN (MOD-97) + anti-phishing** contra tu historial, traduce multas/cartas legales con borrador de alegación, delibera con el **Consejo de 3 Mentes** y ofrece **Máquina del Tiempo (Diff + Deshacer 1 clic)** antes de cualquier cambio en Office o texto.
+- **Lienzo Vivo, Cadena en 1 Frase y WhatsApp Business Cloud API (`v0.3.0` · PC + Móvil):** encadena varias acciones con **1 sola confirmación global**, interactúa con mini-apps seguras dentro del chat (calculadoras con sliders, tablas editables, checklists y Kanban exportables a Excel/PDF), conecta **WhatsApp Business Cloud API** en *Marketplace* y opera apps sin API con el **Piloto Visual** paso a paso.
 - **Avisos inteligentes por voz y notificación:** vigilante de agenda y temporizadores persistentes que te recuerdan compromisos antes de que empiece tu reunión.
 - **Notion Sync integrado:** busca páginas, consulta bases de datos, crea registros y actualiza propiedades directamente desde el chat.
 - **Asistencia en escritorio y web:** lectura de portapapeles, consulta segura de páginas web con protección anti-SSRF y análisis visual de pantalla bajo demanda explícita.
@@ -102,6 +106,9 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 | *«Oye Alpha, créame una carpeta `Clientes_Q1` y dentro hazme un Excel de gastos con totales y logotipo»* *(Windows)* | Crea la carpeta autorizada, genera el `.xlsx` con formato, fórmulas `SUM` reales y cabecera, lo abre en la **Vista Office** junto al chat para editar celdas en vivo y te deja **Abrir archivo / Abrir carpeta**. |
 | *«Hemos acordado lanzar el viernes, Marta revisa el contrato mañana y agendamos revisión el lunes»* *(Windows + Android)* | En **Modo Reuniones**, estructura decisiones, tareas con responsables y seguimiento, y te permite exportar el acta a Word/PDF, publicarla en Notion y agendar las citas en Google Calendar. |
 | *Llegas a la oficina a las 08:30 o pulsas **«Briefing»** en el móvil* *(Windows + Android)* | Recopila tu agenda de hoy en Google Calendar, correos importantes sin leer en Gmail, actualizaciones de Notion y recordatorios locales, y te lee el resumen clave en ~30 segundos. |
+| *Sacas foto a un ticket o grabas notas+fotos en móvil → **Apuntar gasto Excel / Crear Dosier PDF*** *(Android → Windows)* | Extrae base imponible, IVA y proveedor para añadir una fila con fórmulas reales a `Gastos_Alpha.xlsx` o genera un PDF corporativo paginado con logotipo listo para enviar. |
+| *Recibes un email urgente de «cambio de cuenta bancaria» o una notificación de Hacienda/DGT* *(Windows)* | Verifica el IBAN matemáticamente (**MOD-97**), comprueba si coincide con facturas previas del workspace para frenar fraudes o traduce la carta legal a lenguaje claro con fecha límite y borrador de alegación. |
+| *Pides comparar hipotecas/presupuestos o quieres encadenar «lee PDF, apúntalo y envíalo»* *(Windows + Android)* | Muestra un **Lienzo Vivo interactivo** (sliders, checklist, tabla o Kanban exportables) y ejecuta la cadena completa pidiendo **1 sola confirmación global** con copia de seguridad previa en **Máquina del Tiempo**. |
 | *«Oye Alpha, mira el error que me sale ahora en VS Code y arréglamelo aquí mismo»* *(Windows)* | Lee tu archivo activo y los diagnósticos del editor en tiempo real, prepara el parche mínimo necesario y lo aplica directamente en vivo tras tu confirmación. |
 | *Hablas cansado o haces una pausa larga pensando en voz alta...* *(Windows + Android)* | Espera tu pausa sin cortarte, filtra voces ajenas si activaste el blindaje vocal y te responde de forma más directa y clara sin soltar discursos largos. |
 | *«Apúntame que el jueves a las 10:30 tengo revisión y avísame 15 minutos antes»* *(Windows)* | Agenda la cita en tu Google Calendar, activa el recordatorio persistente y te avisa por notificación y voz cuando se acerque la hora. |
@@ -147,9 +154,9 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 - **Extensión del Marketplace dinámico para conectores externos de terceros:** ampliar el catálogo (hoy ya activo con Notion, Google Calendar/Gmail y el puente en vivo con VS Code) con nuevos servicios bajo permisos granulares aislados.
 - **Instalador Windows con firma comercial (Authenticode) y distribución Play Store en móvil.**
 
-### 🏢 Fase `v0.3.x` — Blindaje Empresa y Modo 100 % Offline
-- **Modo Privacidad Absoluta Offline:** inferencia 100 % local (Ollama + Whisper + síntesis local) pensada para despachos, datos fiscales o bancarios donde ningún byte sale del equipo.
-- **Perfiles corporativos y Audit Log inmutable:** control de políticas por equipo, historial auditable de acciones y bloqueo completo de consola en puestos no técnicos.
+### 🏢 Fase `v0.3.x` — Omnipresencia PC ↔ Móvil, Blindaje y Modo 100 % Offline
+- **Relevo Vivo y App-Cast Táctil PC ↔ Móvil:** heredar documentos abiertos entre pantallas, firmar PDFs en limpio desde la calle, memoria espacial con cámara y modo grabación sin cobertura.
+- **Modo Privacidad Absoluta Offline y Audit Log:** inferencia 100 % local (Ollama + Whisper + síntesis local), Búnker visual al compartir pantalla, modo Empresa sin consola y trazabilidad criptográfica completa.
 
 ### 📱 Fase `v1.x` — iOS y Cuidado Humano Real
 - **Alpha en iOS:** experiencia nativa en iPhone y iPad integrada con tu ecosistema PC y Android.
@@ -166,13 +173,13 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 > Las nuevas actualizaciones se publican de forma continua desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 
 ### En Windows (PC)
-1. Descarga **`Alpha-Setup-0.2.3.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Descarga **`Alpha-Setup-0.3.0.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Ejecuta el instalador inteligente **Alpha Genesis**.
 3. Introduce tu token de acceso, crea tu cuenta y **guarda a buen recaudo tu frase de recuperación de 12 palabras**.
 4. Ajusta tus **consentimientos de privacidad** (puedes activar o apagar cuando quieras el puente remoto PC ↔ Móvil), elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
 
 ### En Android (Móvil)
-1. Si ya tienes `v0.1.8` o superior instalada, abre **Ajustes -> Móvil y App -> Buscar actualización -> Descargar e instalar `0.2.3`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.2.3.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Si ya tienes `v0.1.8` o superior instalada, abre **Ajustes -> Móvil y App -> Buscar actualización -> Descargar e instalar `0.3.0`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.3.0.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Autoriza la instalación si Android te lo pide la primera vez.
 3. Escribe tu nombre y activa la aplicación con tu **token Alpha** *(al compartir el mismo token entre PC y móvil en planes multidispositivo se habilita automáticamente el puente en vivo PC ↔ Móvil)*.
 4. Empieza hablando directamente con el orbe en **Modo Voz**, activa si lo deseas la escucha en segundo plano diciendo **«Alpha…»**, y revisa la opción de **Batería sin restricciones** y **Memoria compartida** en *Ajustes*.
@@ -181,5 +188,5 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 
 <p align="center">
   <strong>Alpha Genesis</strong> · Tecnología cercana, productividad real y control en tus manos.<br />
-  <sub>Alpha Genesis Lab · Versión actual v0.2.3</sub>
+  <sub>Alpha Genesis Lab · Versión actual v0.3.0</sub>
 </p>

@@ -11,6 +11,8 @@ import {
   resolveFallbackServiceIdsAfterPrimary
 } from '../ai-provider-os';
 import { personaService, affectiveSessionEngine, IConversationAdaptation, IVoiceProsodySignals } from '../persona-engine';
+import { academyStore, detectTeachingCandidate } from '../knowledge/academy-store';
+import { customSkillsRegistry } from '../action-os/skills/custom-skills-registry';
 import { ActionToolBridge } from '../action-os/bridge/action-tool-bridge';
 import { NotionExecutor } from '../action-os/executors/notion-executor';
 import { GoogleOAuthService } from '../action-os/executors/google-oauth-service';
@@ -590,6 +592,26 @@ export class BrainOS {
       }
 
       systemInstructions +=
+        '\n\n=== CADENA EN 1 FRASE, ACADEMY, ESCUDOS Y LIENZO VIVO ===\n' +
+        '- Si el usuario pide varias acciones concatenadas (ej. leer documento -> actualizar Excel -> redactar/enviar), agrúpalas con `chain_plan_execute` para pedir UNA sola confirmación global en lugar de múltiples diálogos.\n' +
+        '- Si el usuario te corrige una preferencia o fija una regla de empresa y NO existe ya aprobada, puedes proponerla en su bandeja de revisión mediante `academy_manage_rules` (`operation="suggest"`), nunca dándola por aprobada hasta que la confirme.\n' +
+        '- Para comparar contratos/presupuestos usa `audit_contract_diff`; para detectar fraudes bancarios o cambios de IBAN usa `verify_iban_and_phishing`; para decisiones estratégicas usa `council_three_perspectives`; para cartas oficiales/multas usa `translate_legal_fine_print`; para huecos de facturas o suscripciones usa `financial_radar_scan`; para restaurar archivos previos usa `office_time_machine_list` / `office_time_machine_diff` / `office_time_machine_undo`.\n' +
+        '- LIENZO VIVO INTERACTIVO: cuando el usuario necesite calcular hipotecas, presupuestos comparativos, checklists de viaje/obra o tableros Kanban visuales dentro del chat, añade al FINAL de tu respuesta exactamente UN bloque válido con el formato:\n' +
+        '  [ALPHA_WIDGET|{"type":"calculator"|"comparison_table"|"checklist"|"kanban","title":"Título claro","inputs":[{"id":"precio","label":"Importe (€)","value":1200,"min":0,"max":50000,"step":50}],"formula":{"label":"Total con IVA (21%)","expr":"precio * 1.21","unit":"€"},"columns":["Concepto","Opción A","Opción B"],"rows":[["Mensualidad","29 €","49 €"]],"items":[{"text":"Revisar contrato","done":false}],"columnsKanban":{"Pendiente":["Tarea 1"],"En curso":[],"Hecho":[]}}]\n' +
+        '  Incluye únicamente las claves del tipo elegido (JSON estricto en una sola línea dentro de `[ALPHA_WIDGET|...]`, nunca HTML ni scripts).\n';
+
+      try {
+        const approvedAcademyBlock = academyStore.buildApprovedPromptBlock();
+        if (approvedAcademyBlock) {
+          systemInstructions += `\n\n${approvedAcademyBlock}`;
+        }
+        const customSkillsHint = customSkillsRegistry.buildSkillsPromptHint();
+        if (customSkillsHint) {
+          systemInstructions += `\n\n${customSkillsHint}`;
+        }
+      } catch {}
+
+      systemInstructions +=
         '\n\n=== SUITE OFIMÁTICA REAL (EXCEL, WORD Y PDF) ===\n' +
         '- Para leer o modificar Excel, CSV, Word y PDF usa SIEMPRE `office_read_document`, `office_create_excel`, `office_create_word` y `office_create_pdf` (nunca uses `shell_execute` para generar documentos o logos).\n' +
         '- CLONADO FIEL DE PDF AL 99.9% (logo, diseño, fuentes, colores y espaciado exacto): cuando el usuario te pida clonar o copiar el diseño exacto de un PDF (como un presupuesto o factura), sigue SIEMPRE este flujo de 3 pasos:\n' +
@@ -771,7 +793,23 @@ export class BrainOS {
       console.log(`[DEBUG_PIPELINE] responseRendered - requestId: ${requestId}`);
     }
 
-    // 5. Guardado automático persistente de la conversación en Memory OS (si está autorizado)
+    // 5. Detector pasivo de posibles enseñanzas para la bandeja de revisión de Alpha Academy
+    try {
+      const candidate = detectTeachingCandidate(message);
+      if (candidate) {
+        const suggested = academyStore.addRule({
+          title: candidate.title,
+          content: candidate.content,
+          tags: candidate.tags,
+          sourceType: 'conversation',
+          status: 'pending',
+          confidence: candidate.confidence
+        });
+        eventBus.publish('academy:rule-suggested', { rule: suggested });
+      }
+    } catch {}
+
+    // 6. Guardado automático persistente de la conversación en Memory OS (si está autorizado)
     if (persistentMemoryAllowed) {
       try {
         await memoryOS.createMemory({

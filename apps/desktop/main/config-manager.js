@@ -94,6 +94,9 @@ class ConfigManager {
       discordBotToken: '',
       discordBotUsername: '',
       discordBotId: '',
+      whatsappCloudEnabled: false,
+      whatsappPhoneNumberId: '',
+      whatsappCloudToken: '',
       profileAvatarDataUrl: '',
       userConsents: {
         voiceCapture: true,

@@ -20,7 +20,19 @@ import { CreatorAuthority } from '../creator/creator-authority';
 import { desktopTimerService } from '../timers/desktop-timer-service';
 import { agendaReminderService } from '../timers/agenda-reminder-service';
 import { routineBriefingService } from '../timers/routine-briefing-service';
+import { scheduledMissionsService } from '../timers/scheduled-missions-service';
 import { meetingService } from '../meetings/meeting-service';
+import { customSkillsRegistry } from '../skills/custom-skills-registry';
+import { academyStore } from '../../knowledge/academy-store';
+import { timeMachineService } from '../../security-os/time-machine';
+import {
+  auditContractDiff,
+  crossCheckContradictions,
+  scanPhishingAndIban,
+  buildCouncilOfThreePerspectives,
+  parseLegalFinePrint
+} from '../executors/intelligence-shields';
+import { radarMonthlyGaps, radarSubscriptionsAndAnomalies } from '../executors/financial-radar';
 import { diagnosticsCollector } from '../../diagnostics';
 import {
   capabilityPolicyEngine,
@@ -1436,6 +1448,289 @@ export class ActionToolBridge {
           },
           required: ['path']
         }
+      },
+      {
+        name: 'chain_plan_execute',
+        description:
+          'Cadena en 1 Frase (Confirmación Única): encadena de 2 a 8 herramientas seguidas (ej: leer documento -> apuntar en Excel -> enviar resumen por WhatsApp o Gmail) pidiendo UNA única confirmación humana global para todo el plan.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            planTitle: { type: 'STRING', description: 'Resumen claro en 1 frase del objetivo de la cadena.' },
+            steps: {
+              type: 'ARRAY',
+              description: 'Lista ordenada de pasos { label, toolName, arguments }.',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  label: { type: 'STRING', description: 'Descripción corta del paso.' },
+                  toolName: { type: 'STRING', description: 'Nombre exacto de la herramienta Alpha.' },
+                  arguments: { type: 'OBJECT', description: 'Parámetros exactos para esa herramienta.' }
+                },
+                required: ['toolName', 'arguments']
+              }
+            }
+          },
+          required: ['planTitle', 'steps']
+        }
+      },
+      {
+        name: 'whatsapp_send_message',
+        description:
+          'Envía un mensaje o documento PDF real mediante WhatsApp Business Cloud API (si está configurada en el PC). Si usas el móvil Android personal sin Cloud API, la app móvil también ofrece el botón de envío automático por WhatsApp.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            to: { type: 'STRING', description: 'Teléfono internacional con código de país (ej: "+34600112233").' },
+            message: { type: 'STRING', description: 'Texto del mensaje o pie de foto/documento.' },
+            documentPath: { type: 'STRING', description: 'Opcional: ruta a un archivo PDF/Office/imagen del workspace para enviar como adjunto.' },
+            caption: { type: 'STRING', description: 'Opcional: texto que acompaña al documento adjunto.' }
+          },
+          required: ['to']
+        }
+      },
+      {
+        name: 'office_append_expense_row',
+        description:
+          'Añade una fila de ticket o factura a un libro Excel de gastos (creándolo si no existe) con fórmulas reales de Base, IVA (%) y fila TOTAL automática + respaldo Time Machine.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            outputPath: { type: 'STRING', description: 'Ruta del Excel de gastos (por defecto "Gastos_Alpha.xlsx").' },
+            projectFolder: { type: 'STRING' },
+            sheetName: { type: 'STRING', description: 'Nombre de hoja (por defecto "Gastos").' },
+            date: { type: 'STRING', description: 'Fecha YYYY-MM-DD.' },
+            vendor: { type: 'STRING', description: 'Proveedor o comercio.' },
+            concept: { type: 'STRING', description: 'Concepto del gasto.' },
+            category: { type: 'STRING', description: 'Categoría contable.' },
+            baseAmount: { type: 'NUMBER', description: 'Importe base sin IVA.' },
+            totalAmount: { type: 'NUMBER', description: 'Importe total con IVA (si no se pasó baseAmount).' },
+            ivaPercent: { type: 'NUMBER', description: 'Porcentaje IVA (por defecto 21).' }
+          },
+          required: ['vendor', 'concept']
+        }
+      },
+      {
+        name: 'office_create_photo_dossier_pdf',
+        description:
+          'Genera un dossier / parte técnico en PDF corporativo limpio a partir de notas de campo y fotografías adjuntas (del móvil o PC).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            outputPath: { type: 'STRING', description: 'Ruta del PDF de salida.' },
+            projectFolder: { type: 'STRING' },
+            title: { type: 'STRING' },
+            subtitle: { type: 'STRING' },
+            clientOrSite: { type: 'STRING' },
+            summary: { type: 'STRING', description: 'Resumen técnico o dictado de voz.' },
+            imagePaths: { type: 'ARRAY', items: { type: 'STRING' } },
+            captions: { type: 'ARRAY', items: { type: 'STRING' } }
+          },
+          required: ['outputPath', 'title']
+        }
+      },
+      {
+        name: 'office_time_machine_list',
+        description: 'Lista los últimos puntos de restauración guardados antes de editar archivos o documentos Office.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            targetPath: { type: 'STRING', description: 'Opcional: filtrar por un archivo concreto.' },
+            limit: { type: 'NUMBER' }
+          }
+        }
+      },
+      {
+        name: 'office_time_machine_diff',
+        description: 'Muestra las diferencias exactas (celdas Excel o líneas de texto) entre un punto de restauración y el archivo actual.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            snapshotId: { type: 'STRING', description: 'ID del snapshot devuelto por office_time_machine_list o una escritura previa.' }
+          },
+          required: ['snapshotId']
+        }
+      },
+      {
+        name: 'office_time_machine_undo',
+        description: 'Restaura en 1 paso un archivo Excel, Word, PDF o texto exactamente a su estado anterior al cambio de Alpha.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            snapshotId: { type: 'STRING', description: 'ID exacto del snapshot a restaurar.' }
+          },
+          required: ['snapshotId']
+        }
+      },
+      {
+        name: 'academy_manage_rules',
+        description:
+          'Alpha Academy: lista reglas/cursos, sugiere una regla nueva en la bandeja pendiente ("suggest"), evalúa roleplay ("roleplay_eval"), o aprueba/importa reglas tras confirmación humana.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            operation: {
+              type: 'STRING',
+              description: '"list", "suggest", "approve", "reject", "import_text", "roleplay_eval".'
+            },
+            ruleId: { type: 'STRING' },
+            courseId: { type: 'STRING' },
+            courseTitle: { type: 'STRING' },
+            title: { type: 'STRING' },
+            content: { type: 'STRING' },
+            rawText: { type: 'STRING' },
+            scenario: { type: 'STRING' },
+            responseDraft: { type: 'STRING' },
+            statusFilter: { type: 'STRING', description: '"all", "pending", "approved", "rejected".' }
+          },
+          required: ['operation']
+        }
+      },
+      {
+        name: 'audit_contract_diff',
+        description:
+          'Inspector de Contratos y Cambios Silenciosos: compara dos borradores o versiones e identifica subidas de precio, porcentajes, fechas y cláusulas de riesgo añadidas.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            textA: { type: 'STRING', description: 'Texto original / borrador anterior (opcional si se pasa pathA).' },
+            textB: { type: 'STRING', description: 'Texto nuevo / borrador recibido (opcional si se pasa pathB).' },
+            pathA: { type: 'STRING', description: 'Opcional: ruta a archivo TXT/MD/CSV anterior.' },
+            pathB: { type: 'STRING', description: 'Opcional: ruta a archivo TXT/MD/CSV nuevo.' },
+            labelA: { type: 'STRING' },
+            labelB: { type: 'STRING' }
+          }
+        }
+      },
+      {
+        name: 'cross_check_project_contradictions',
+        description:
+          'Verificador de Contradicciones: cruza precios, IBANs, fechas y reglas de Academy entre los archivos del workspace y notas del turno para detectar incoherencias.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            topic: { type: 'STRING', description: 'Cliente, proyecto o tema a auditar.' },
+            extraNotes: { type: 'STRING', description: 'Notas o cifras adicionales mencionadas en el chat/llamada.' }
+          },
+          required: ['topic']
+        }
+      },
+      {
+        name: 'verify_iban_and_phishing',
+        description:
+          'Escudo Anti-Phishing y Fraude Bancario: valida matemáticamente códigos IBAN (MOD-97), detecta cambios de cuenta respecto al historial del workspace y analiza enlaces/urgencias sospechosas.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            text: { type: 'STRING', description: 'Cuerpo del email, factura o mensaje recibido.' },
+            senderEmail: { type: 'STRING', description: 'Correo del remitente.' },
+            claimedName: { type: 'STRING', description: 'Nombre de empresa/proveedor que firma.' }
+          },
+          required: ['text']
+        }
+      },
+      {
+        name: 'council_three_perspectives',
+        description:
+          'Consejo de 3 Mentes (CFO Financiero · Abogado Riesgos · Estratega Comercial): estructura cualquier dilema importante calculando payback y checklists por perfil.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            dilemma: { type: 'STRING' },
+            budgetOrAmountEuros: { type: 'NUMBER' },
+            monthlyImpactEuros: { type: 'NUMBER' }
+          },
+          required: ['dilemma']
+        }
+      },
+      {
+        name: 'translate_legal_fine_print',
+        description:
+          'Traductor de Letra Pequeña (Hacienda, DGT, contratos o requerimientos): extrae organismo, expediente, importe, plazo legal y genera un borrador base de alegación.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            text: { type: 'STRING', description: 'Texto completo de la notificación o cláusula.' }
+          },
+          required: ['text']
+        }
+      },
+      {
+        name: 'financial_radar_scan',
+        description:
+          'Radar Financiero y de Huecos Mensuales: detecta facturas recurrentes que faltan en el mes actual ("monthly_gaps") o suscripciones/duplicados/subidas de precio ("subscriptions_anomalies").',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            mode: { type: 'STRING', description: '"monthly_gaps" o "subscriptions_anomalies".' },
+            targetMonth: { type: 'STRING', description: 'Mes YYYY-MM para monthly_gaps.' },
+            rawText: { type: 'STRING', description: 'Movimientos o lista de gastos (texto/CSV) para analizar suscripciones.' }
+          },
+          required: ['mode']
+        }
+      },
+      {
+        name: 'scheduled_mission_manage',
+        description:
+          'Misiones Vivas Programadas: crea, lista, ejecuta ahora o activa/pausa tareas recurrentes automáticas (respetando confirmaciones para cualquier envío o cambio externo).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            operation: { type: 'STRING', description: '"list", "upsert", "delete", "run_now".' },
+            missionId: { type: 'STRING' },
+            title: { type: 'STRING' },
+            prompt: { type: 'STRING' },
+            scheduleType: { type: 'STRING', description: '"daily", "weekly", "interval_hours".' },
+            timeHHmm: { type: 'STRING', description: 'Hora 24h (ej "09:00").' },
+            intervalHours: { type: 'NUMBER' },
+            enabled: { type: 'BOOLEAN' }
+          },
+          required: ['operation']
+        }
+      },
+      {
+        name: 'custom_skill_manage',
+        description:
+          'Creador de Auto-Skills en 1 Clic: guarda, lista o ejecuta rutinas personalizadas enseñadas por el usuario ("Cierre del viernes", "Alta de cliente", etc.).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            operation: { type: 'STRING', description: '"list", "upsert", "delete", "run".' },
+            skillId: { type: 'STRING' },
+            name: { type: 'STRING' },
+            triggerPhrase: { type: 'STRING' },
+            description: { type: 'STRING' },
+            stepsTemplate: { type: 'ARRAY', items: { type: 'STRING' } },
+            enabled: { type: 'BOOLEAN' }
+          },
+          required: ['operation']
+        }
+      },
+      {
+        name: 'desktop_ui_inspect',
+        description:
+          'Piloto Visual (Inspección): lista las ventanas abiertas en Windows para orientar una automatización guiada (siempre con confirmación puntual).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {}
+        }
+      },
+      {
+        name: 'desktop_ui_act',
+        description:
+          'Piloto Visual (Acción guiada puntual): enfoca una ventana, hace clic en coordenadas o escribe texto en una ventana de Windows SOLO tras confirmación humana explícita paso a paso.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            action: { type: 'STRING', description: '"focus_window", "click_point", "send_text", "key_combo".' },
+            windowTitle: { type: 'STRING' },
+            x: { type: 'NUMBER' },
+            y: { type: 'NUMBER' },
+            text: { type: 'STRING' },
+            keys: { type: 'STRING' }
+          },
+          required: ['action']
+        }
       }
     );
 
@@ -2119,7 +2414,8 @@ export class ActionToolBridge {
     toolName: string,
     toolArgs: any,
     workspacePath: string,
-    requestId?: string
+    requestId?: string,
+    execOptions?: { skipApprovalPrompt?: boolean }
   ): Promise<any> {
     const startMs = Date.now();
     eventBus.publish('action:tool-execution-started', {
@@ -2196,7 +2492,8 @@ export class ActionToolBridge {
       }
 
       const canReuseSession =
-        policy.allowSession && !policy.taintedTurn && this.sessionApprovedTools.has(toolName);
+        execOptions?.skipApprovalPrompt === true ||
+        (policy.allowSession && !policy.taintedTurn && this.sessionApprovedTools.has(toolName));
       if (policy.decision === 'confirm' && !canReuseSession) {
         if (!this.approvalHandler) {
           eventBus.publish('action:tool-execution-denied', {
@@ -2297,6 +2594,11 @@ export class ActionToolBridge {
           const targetPath =
             policy.resolvedPaths?.target?.canonicalPath ||
             this.resolveSafePath(workspacePath, toolArgs.path, 'write');
+          const preWriteSnap = timeMachineService.captureSnapshot({
+            targetPath,
+            toolName: 'filesystem_write',
+            summary: `Escritura de archivo ${path.basename(targetPath)}`
+          });
           result = await this.runExecutorAction({
             executorId: 'filesystem',
             name: `write:${path.basename(targetPath)}`,
@@ -2312,6 +2614,9 @@ export class ActionToolBridge {
             requestId,
             toolName
           });
+          if (preWriteSnap && result && typeof result === 'object') {
+            (result as any).snapshotId = preWriteSnap.snapshotId;
+          }
           this.publishCreatedFileEvent(requestId, 'file', (result as any)?.path || targetPath);
           break;
         }
@@ -3878,6 +4183,376 @@ export class ActionToolBridge {
             sizeBytes: uploaded.sizeBytes,
             expiresInSeconds: 900
           };
+          break;
+        }
+
+        case 'chain_plan_execute': {
+          const steps = Array.isArray(toolArgs?.steps) ? toolArgs.steps : [];
+          const stepResults: Array<{
+            step: number;
+            label: string;
+            toolName: string;
+            success: boolean;
+            data?: unknown;
+            error?: string;
+          }> = [];
+          for (let i = 0; i < steps.length; i++) {
+            const st = steps[i] || {};
+            const subTool = String(st.toolName || '').trim();
+            const subArgs = st.arguments && typeof st.arguments === 'object' ? st.arguments : {};
+            const label = String(st.label || subTool);
+            const subOutcome = await this.executeTool(subTool, subArgs, workspacePath, requestId, {
+              skipApprovalPrompt: true
+            });
+            stepResults.push({
+              step: i + 1,
+              label,
+              toolName: subTool,
+              success: Boolean(subOutcome?.success),
+              ...(subOutcome?.success ? { data: subOutcome.data } : { error: subOutcome?.error || 'Falló paso' })
+            });
+            if (!subOutcome?.success) {
+              throw new Error(`Cadena detenida en paso ${i + 1} (${label}): ${subOutcome?.error || 'Error'}`);
+            }
+          }
+          result = {
+            planTitle: String(toolArgs?.planTitle || 'Cadena multi-paso'),
+            completedSteps: stepResults.length,
+            totalSteps: steps.length,
+            steps: stepResults
+          };
+          break;
+        }
+
+        case 'whatsapp_send_message': {
+          result = await this.runExecutorAction({
+            executorId: 'whatsapp_cloud',
+            name: `whatsapp:${String(toolArgs?.to || '')}`,
+            description: `Enviar mensaje WhatsApp a ${toolArgs?.to || ''}`,
+            workspacePath,
+            parameters: {
+              to: toolArgs?.to,
+              message: toolArgs?.message,
+              documentPath: policy.resolvedPaths?.documentPath?.canonicalPath || toolArgs?.documentPath,
+              caption: toolArgs?.caption
+            },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'office_append_expense_row': {
+          result = await this.runExecutorAction({
+            executorId: 'office',
+            name: 'office:append_expense_row',
+            description: `Apuntar gasto de ${toolArgs?.vendor || 'ticket'} en Excel`,
+            workspacePath,
+            parameters: {
+              operation: 'append_expense_row',
+              outputPath: policy.resolvedPaths?.outputPath?.canonicalPath || toolArgs?.outputPath,
+              projectFolder: toolArgs?.projectFolder,
+              authorizedRoots,
+              sheetName: toolArgs?.sheetName,
+              date: toolArgs?.date,
+              vendor: toolArgs?.vendor,
+              concept: toolArgs?.concept,
+              category: toolArgs?.category,
+              baseAmount: toolArgs?.baseAmount,
+              totalAmount: toolArgs?.totalAmount,
+              ivaPercent: toolArgs?.ivaPercent
+            },
+            requestId,
+            toolName
+          });
+          this.publishCreatedFileEvent(requestId, 'excel', (result as any)?.path);
+          break;
+        }
+
+        case 'office_create_photo_dossier_pdf': {
+          result = await this.runExecutorAction({
+            executorId: 'office',
+            name: 'office:photo_dossier_pdf',
+            description: `Crear dossier fotográfico PDF "${toolArgs?.title || ''}"`,
+            workspacePath,
+            parameters: {
+              operation: 'create_photo_dossier_pdf',
+              outputPath: policy.resolvedPaths?.outputPath?.canonicalPath || toolArgs?.outputPath,
+              projectFolder: toolArgs?.projectFolder,
+              authorizedRoots,
+              authorizedReadFiles: effectiveAuthorizedReadFiles,
+              title: toolArgs?.title,
+              subtitle: toolArgs?.subtitle,
+              clientOrSite: toolArgs?.clientOrSite,
+              summary: toolArgs?.summary,
+              imagePaths: toolArgs?.imagePaths,
+              captions: toolArgs?.captions
+            },
+            requestId,
+            toolName
+          });
+          this.publishCreatedFileEvent(requestId, 'pdf', (result as any)?.path);
+          break;
+        }
+
+        case 'office_time_machine_list': {
+          result = {
+            snapshots: timeMachineService.listSnapshots({
+              targetPath: toolArgs?.targetPath ? String(toolArgs.targetPath) : undefined,
+              limit: toolArgs?.limit ? Number(toolArgs.limit) : 25
+            })
+          };
+          break;
+        }
+
+        case 'office_time_machine_diff': {
+          result = await timeMachineService.diffSnapshot(String(toolArgs?.snapshotId || ''));
+          break;
+        }
+
+        case 'office_time_machine_undo': {
+          result = timeMachineService.undoSnapshot(String(toolArgs?.snapshotId || ''));
+          break;
+        }
+
+        case 'academy_manage_rules': {
+          const op = String(toolArgs?.operation || 'list').toLowerCase();
+          if (op === 'list') {
+            result = {
+              courses: academyStore.listCourses(),
+              rules: academyStore.listRules({
+                status: (toolArgs?.statusFilter as any) || 'all',
+                courseId: toolArgs?.courseId
+              })
+            };
+            break;
+          }
+          if (op === 'suggest') {
+            const added = academyStore.addRule({
+              courseId: toolArgs?.courseId,
+              title: String(toolArgs?.title || 'Regla sugerida'),
+              content: String(toolArgs?.content || ''),
+              sourceType: 'conversation',
+              status: 'pending'
+            });
+            eventBus.publish('academy:rule-suggested', { rule: added });
+            result = {
+              queuedForHumanApproval: true,
+              rule: added,
+              note: 'Guardada en la bandeja pendiente de Alpha Academy. Se aplicará en cuanto el propietario la apruebe.'
+            };
+            break;
+          }
+          if (op === 'approve' || op === 'reject') {
+            result = {
+              updated: true,
+              rule: academyStore.reviewRule(String(toolArgs?.ruleId || ''), op as 'approve' | 'reject')
+            };
+            break;
+          }
+          if (op === 'import_text') {
+            result = academyStore.importKnowledgeText({
+              courseTitle: String(toolArgs?.courseTitle || 'Base de Conocimiento'),
+              rawText: String(toolArgs?.rawText || ''),
+              autoApprove: false
+            });
+            break;
+          }
+          if (op === 'roleplay_eval') {
+            result = academyStore.evaluateRoleplayResponse({
+              courseId: toolArgs?.courseId,
+              scenario: String(toolArgs?.scenario || ''),
+              responseDraft: String(toolArgs?.responseDraft || '')
+            });
+            break;
+          }
+          throw new Error(`Operación Academy no soportada: "${op}".`);
+        }
+
+        case 'audit_contract_diff': {
+          let txtA = typeof toolArgs?.textA === 'string' ? toolArgs.textA : '';
+          let txtB = typeof toolArgs?.textB === 'string' ? toolArgs.textB : '';
+          if (!txtA && toolArgs?.pathA) {
+            const safeA = resolveSafeWorkspacePath({
+              targetPath: String(toolArgs.pathA),
+              workspacePath,
+              authorizedRoots,
+              authorizedReadFiles: effectiveAuthorizedReadFiles,
+              operation: 'read'
+            });
+            txtA = fs.readFileSync(safeA.canonicalPath, 'utf8');
+          }
+          if (!txtB && toolArgs?.pathB) {
+            const safeB = resolveSafeWorkspacePath({
+              targetPath: String(toolArgs.pathB),
+              workspacePath,
+              authorizedRoots,
+              authorizedReadFiles: effectiveAuthorizedReadFiles,
+              operation: 'read'
+            });
+            txtB = fs.readFileSync(safeB.canonicalPath, 'utf8');
+          }
+          result = auditContractDiff({
+            textA: txtA,
+            textB: txtB,
+            labelA: toolArgs?.labelA,
+            labelB: toolArgs?.labelB
+          });
+          break;
+        }
+
+        case 'cross_check_project_contradictions': {
+          result = crossCheckContradictions({
+            topic: String(toolArgs?.topic || ''),
+            workspacePath,
+            authorizedRoots,
+            extraNotes: toolArgs?.extraNotes ? String(toolArgs.extraNotes) : undefined
+          });
+          break;
+        }
+
+        case 'verify_iban_and_phishing': {
+          const scan = scanPhishingAndIban({
+            text: String(toolArgs?.text || ''),
+            senderEmail: toolArgs?.senderEmail,
+            claimedName: toolArgs?.claimedName,
+            workspacePath,
+            authorizedRoots
+          });
+          result = frameExternalUntrustedData('verify_iban_and_phishing', scan);
+          break;
+        }
+
+        case 'council_three_perspectives': {
+          result = buildCouncilOfThreePerspectives({
+            dilemma: String(toolArgs?.dilemma || ''),
+            budgetOrAmountEuros: toolArgs?.budgetOrAmountEuros ? Number(toolArgs.budgetOrAmountEuros) : undefined,
+            monthlyImpactEuros: toolArgs?.monthlyImpactEuros ? Number(toolArgs.monthlyImpactEuros) : undefined
+          });
+          break;
+        }
+
+        case 'translate_legal_fine_print': {
+          result = parseLegalFinePrint(String(toolArgs?.text || ''));
+          break;
+        }
+
+        case 'financial_radar_scan': {
+          const mode = String(toolArgs?.mode || 'monthly_gaps').toLowerCase();
+          if (mode === 'subscriptions_anomalies') {
+            result = radarSubscriptionsAndAnomalies({
+              rawText: toolArgs?.rawText ? String(toolArgs.rawText) : ''
+            });
+          } else {
+            result = radarMonthlyGaps({
+              workspacePath,
+              authorizedRoots,
+              targetMonth: toolArgs?.targetMonth ? String(toolArgs.targetMonth) : undefined
+            });
+          }
+          break;
+        }
+
+        case 'scheduled_mission_manage': {
+          const op = String(toolArgs?.operation || 'list').toLowerCase();
+          if (op === 'list') {
+            result = { missions: scheduledMissionsService.listMissions() };
+            break;
+          }
+          if (op === 'upsert') {
+            result = {
+              mission: scheduledMissionsService.upsertMission({
+                missionId: toolArgs?.missionId,
+                title: String(toolArgs?.title || ''),
+                prompt: String(toolArgs?.prompt || ''),
+                scheduleType: toolArgs?.scheduleType,
+                timeHHmm: toolArgs?.timeHHmm,
+                intervalHours: toolArgs?.intervalHours,
+                enabled: toolArgs?.enabled
+              })
+            };
+            break;
+          }
+          if (op === 'delete') {
+            result = { deleted: scheduledMissionsService.deleteMission(String(toolArgs?.missionId || '')) };
+            break;
+          }
+          if (op === 'run_now') {
+            result = { mission: await scheduledMissionsService.runMissionNow(String(toolArgs?.missionId || '')) };
+            break;
+          }
+          throw new Error(`Operación de misión no soportada: "${op}".`);
+        }
+
+        case 'custom_skill_manage': {
+          const op = String(toolArgs?.operation || 'list').toLowerCase();
+          if (op === 'list') {
+            result = { skills: customSkillsRegistry.listSkills() };
+            break;
+          }
+          if (op === 'upsert') {
+            result = {
+              skill: customSkillsRegistry.upsertSkill({
+                skillId: toolArgs?.skillId,
+                name: String(toolArgs?.name || ''),
+                triggerPhrase: String(toolArgs?.triggerPhrase || ''),
+                description: toolArgs?.description,
+                stepsTemplate: Array.isArray(toolArgs?.stepsTemplate) ? toolArgs.stepsTemplate : [],
+                enabled: toolArgs?.enabled
+              })
+            };
+            break;
+          }
+          if (op === 'delete') {
+            result = { deleted: customSkillsRegistry.deleteSkill(String(toolArgs?.skillId || '')) };
+            break;
+          }
+          if (op === 'run') {
+            const key = String(toolArgs?.skillId || toolArgs?.name || toolArgs?.triggerPhrase || '');
+            const found = customSkillsRegistry.getSkill(key);
+            if (!found) throw new Error(`Skill "${key}" no encontrada.`);
+            customSkillsRegistry.markSkillExecuted(found.skillId);
+            result = {
+              skill: found,
+              guidance:
+                'Ejecuta los pasos de esta Skill utilizando las herramientas correspondientes y pidiendo confirmación cuando corresponda.'
+            };
+            break;
+          }
+          throw new Error(`Operación Auto-Skill no soportada: "${op}".`);
+        }
+
+        case 'desktop_ui_inspect': {
+          result = await this.runExecutorAction({
+            executorId: 'desktop_ui_pilot',
+            name: 'desktop_ui:inspect',
+            description: 'Listar ventanas activas de Windows',
+            workspacePath,
+            parameters: { mode: 'inspect' },
+            requestId,
+            toolName
+          });
+          break;
+        }
+
+        case 'desktop_ui_act': {
+          result = await this.runExecutorAction({
+            executorId: 'desktop_ui_pilot',
+            name: `desktop_ui:${String(toolArgs?.action || 'act')}`,
+            description: `Ejecutar paso visual guiado (${toolArgs?.action || ''})`,
+            workspacePath,
+            parameters: {
+              mode: 'act',
+              action: toolArgs?.action,
+              windowTitle: toolArgs?.windowTitle,
+              x: toolArgs?.x,
+              y: toolArgs?.y,
+              text: toolArgs?.text,
+              keys: toolArgs?.keys
+            },
+            requestId,
+            toolName
+          });
           break;
         }
 

@@ -476,6 +476,10 @@ function terminateAllProcesses() {
     routineBriefingService.stopWatcher();
   } catch {}
   try {
+    const { scheduledMissionsService } = require('../../core/action-os/timers/scheduled-missions-service');
+    scheduledMissionsService.stop();
+  } catch {}
+  try {
     const { killTrackedShellProcesses } = require('../../core/action-os/executors/shell-executor');
     killTrackedShellProcesses();
   } catch {}
@@ -836,6 +840,20 @@ function sanitizeConfigForRenderer(cfg) {
   safe.discordTokenPreview = safe.discordConfigured ? maskSecretPreview(safe.discordBotToken) : '';
   delete safe.discordBotToken;
 
+  safe.whatsappCloudConfigured = Boolean(
+    safe.whatsappPhoneNumberId &&
+      String(safe.whatsappPhoneNumberId).trim() &&
+      safe.whatsappCloudToken &&
+      String(safe.whatsappCloudToken).trim()
+  );
+  safe.whatsappCloudEnabled = Boolean(safe.whatsappCloudConfigured && safe.whatsappCloudEnabled !== false);
+  safe.whatsappPhoneNumberId = String(safe.whatsappPhoneNumberId || '').trim();
+  safe.whatsappCloudTokenPreview =
+    safe.whatsappCloudToken && String(safe.whatsappCloudToken).trim()
+      ? maskSecretPreview(safe.whatsappCloudToken)
+      : '';
+  delete safe.whatsappCloudToken;
+
   delete safe.encryptedSecrets;
   delete safe.vaultVersion;
   safe.vaultStatus = configManager.getVaultStatus();
@@ -971,7 +989,8 @@ ipcMain.handle('save-config', async (event, newConfig) => {
     'googleAccessToken',
     'googleRefreshToken',
     'vscodeBridgeToken',
-    'discordBotToken'
+    'discordBotToken',
+    'whatsappCloudToken'
   ];
   for (const secretKey of protectedSecretKeys) {
     if (isEmptyOrMaskedSecretInput(cleanPatch[secretKey])) {
@@ -1474,6 +1493,65 @@ function ensureNativeDesktopProviders() {
       }
     });
     routineBriefingService.startWatcher(60000, () => configManager.getConfig()?.username || '');
+
+    const { WhatsAppExecutor } = require('../../core/action-os/executors/whatsapp-executor');
+    WhatsAppExecutor.setConfigResolver(() => {
+      const c = configManager.getConfig();
+      const active = c?.whatsappCloudEnabled !== false;
+      return {
+        phoneNumberId: active ? String(c?.whatsappPhoneNumberId || '') : '',
+        accessToken: active ? String(c?.whatsappCloudToken || '') : ''
+      };
+    });
+
+    const { scheduledMissionsService } = require('../../core/action-os/timers/scheduled-missions-service');
+    scheduledMissionsService.setRunner(async (mission) => {
+      const { cfg, workspaceDir } = resolveMainOfficeScope();
+      const { brainOS } = require('../../core/genesis-core');
+      return new Promise((resolve) => {
+        const reqId = `mission_${mission.missionId}_${Date.now()}`;
+        const promptText = `[Misión Autónoma Programada: ${mission.title}]\nSolo realiza consultas o borradores seguros (cualquier envío o modificación crítica requiere confirmación explícita).\nInstrucción: ${mission.prompt}`;
+        brainOS
+          .executeChatStream(
+            reqId,
+            promptText,
+            [],
+            workspaceDir,
+            () => {},
+            (res) => {
+              resolve({ summary: String(res?.response || 'Misión completada').slice(0, 800) });
+            },
+            {
+              sessionId: `mission_session_${mission.missionId}`,
+              userId: cfg.username || 'alberto_genesis_id',
+              activeUserName: cfg.username || ''
+            }
+          )
+          .catch((err) => resolve({ summary: err?.message || 'Error ejecutando misión' }));
+      });
+    });
+    scheduledMissionsService.start();
+
+    coreEventBus.subscribe('mission:executed', (ev) => {
+      const mission = ev?.payload?.mission;
+      if (!mission) return;
+      if (Notification.isSupported()) {
+        new Notification({
+          title: `Misión Alpha: ${mission.title}`,
+          body: String(mission.lastSummary || '').slice(0, 180),
+          icon: iconPath
+        }).show();
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('scheduled-mission-triggered', mission);
+      }
+    });
+
+    coreEventBus.subscribe('academy:rule-suggested', (ev) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('academy-rule-suggested', ev?.payload?.rule || null);
+      }
+    });
 
     // Renderizador aislado Chromium -> RGBA/PNG para banners decorados y GIFs animados de Discord
     const { DiscordBannerEngine } = require('../../core/action-os/discord/discord-banner-engine');
@@ -3238,6 +3316,65 @@ ipcMain.handle('security-emergency-unfreeze', async () => {
       }
     });
     routineBriefingService.startWatcher(60000, () => configManager.getConfig()?.username || '');
+
+    const { WhatsAppExecutor } = require('../../core/action-os/executors/whatsapp-executor');
+    WhatsAppExecutor.setConfigResolver(() => {
+      const c = configManager.getConfig();
+      const active = c?.whatsappCloudEnabled !== false;
+      return {
+        phoneNumberId: active ? String(c?.whatsappPhoneNumberId || '') : '',
+        accessToken: active ? String(c?.whatsappCloudToken || '') : ''
+      };
+    });
+
+    const { scheduledMissionsService } = require('../../core/action-os/timers/scheduled-missions-service');
+    scheduledMissionsService.setRunner(async (mission) => {
+      const { cfg, workspaceDir } = resolveMainOfficeScope();
+      const { brainOS } = require('../../core/genesis-core');
+      return new Promise((resolve) => {
+        const reqId = `mission_${mission.missionId}_${Date.now()}`;
+        const promptText = `[Misión Autónoma Programada: ${mission.title}]\nSolo realiza consultas o borradores seguros (cualquier envío o modificación crítica requiere confirmación explícita).\nInstrucción: ${mission.prompt}`;
+        brainOS
+          .executeChatStream(
+            reqId,
+            promptText,
+            [],
+            workspaceDir,
+            () => {},
+            (res) => {
+              resolve({ summary: String(res?.response || 'Misión completada').slice(0, 800) });
+            },
+            {
+              sessionId: `mission_session_${mission.missionId}`,
+              userId: cfg.username || 'alberto_genesis_id',
+              activeUserName: cfg.username || ''
+            }
+          )
+          .catch((err) => resolve({ summary: err?.message || 'Error ejecutando misión' }));
+      });
+    });
+    scheduledMissionsService.start();
+
+    coreEventBus.subscribe('mission:executed', (ev) => {
+      const mission = ev?.payload?.mission;
+      if (!mission) return;
+      if (Notification.isSupported()) {
+        new Notification({
+          title: `Misión Alpha: ${mission.title}`,
+          body: String(mission.lastSummary || '').slice(0, 180),
+          icon: iconPath
+        }).show();
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('scheduled-mission-triggered', mission);
+      }
+    });
+
+    coreEventBus.subscribe('academy:rule-suggested', (ev) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('academy-rule-suggested', ev?.payload?.rule || null);
+      }
+    });
   } catch {}
   ensureRemoteBridgeStarted();
   broadcastEmergencyState(nextState);
@@ -3622,6 +3759,343 @@ ipcMain.handle('routine-run-now', async (_event, payload) => {
     return { ok: true, report };
   } catch (err) {
     return { ok: false, error: err?.message || 'No se pudo generar el briefing ahora' };
+  }
+});
+
+// Tandas 1-3: WhatsApp Cloud API, Alpha Academy Viva, Clonador de Estilo, Máquina del Tiempo, Misiones Vivas, Auto-Skills y Escudos
+ipcMain.handle('whatsapp-cloud-status', async () => {
+  const cfg = configManager.getConfig();
+  const configured = Boolean(cfg.whatsappPhoneNumberId && cfg.whatsappCloudToken);
+  return {
+    ok: true,
+    configured,
+    enabled: Boolean(configured && cfg.whatsappCloudEnabled !== false),
+    phoneNumberId: String(cfg.whatsappPhoneNumberId || ''),
+    tokenPreview: cfg.whatsappCloudToken ? maskSecretPreview(cfg.whatsappCloudToken) : ''
+  };
+});
+
+ipcMain.handle('whatsapp-cloud-save', async (_event, payload) => {
+  const phoneNumberId = String(payload?.phoneNumberId || '').trim();
+  const rawToken = String(payload?.accessToken || '').trim();
+  const cfg = configManager.getConfig();
+  const effectiveToken = isEmptyOrMaskedSecretInput(rawToken)
+    ? String(cfg.whatsappCloudToken || '').trim()
+    : rawToken;
+  if (!phoneNumberId || !effectiveToken) {
+    return { ok: false, error: 'Indica Phone Number ID y Access Token de Meta WhatsApp Business.' };
+  }
+  const updated = configManager.saveConfig({
+    whatsappPhoneNumberId: phoneNumberId,
+    whatsappCloudToken: effectiveToken,
+    whatsappCloudEnabled: payload?.enabled !== false
+  });
+  syncUpdatedConfigToCore(updated);
+  return {
+    ok: true,
+    configured: true,
+    enabled: Boolean(updated.whatsappCloudEnabled !== false),
+    phoneNumberId: updated.whatsappPhoneNumberId,
+    tokenPreview: maskSecretPreview(effectiveToken)
+  };
+});
+
+ipcMain.handle('whatsapp-cloud-disconnect', async () => {
+  const updated = configManager.saveConfig({
+    whatsappPhoneNumberId: '',
+    whatsappCloudToken: '',
+    whatsappCloudEnabled: false
+  });
+  syncUpdatedConfigToCore(updated);
+  return { ok: true, configured: false, enabled: false };
+});
+
+ipcMain.handle('academy-list', async () => {
+  try {
+    const { academyStore } = require('../../core/knowledge/academy-store');
+    return {
+      ok: true,
+      courses: academyStore.listCourses(),
+      rules: academyStore.listRules({ status: 'all' })
+    };
+  } catch (err) {
+    return { ok: false, courses: [], rules: [], error: err?.message || 'Error cargando Alpha Academy' };
+  }
+});
+
+ipcMain.handle('academy-upsert-course', async (_event, payload) => {
+  try {
+    const { academyStore } = require('../../core/knowledge/academy-store');
+    const course = academyStore.upsertCourse(payload || {});
+    return { ok: true, course };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo guardar el curso' };
+  }
+});
+
+ipcMain.handle('academy-add-rule', async (_event, payload) => {
+  try {
+    const { academyStore } = require('../../core/knowledge/academy-store');
+    const rule = academyStore.addRule(payload || {});
+    return { ok: true, rule };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo añadir la regla' };
+  }
+});
+
+ipcMain.handle('academy-review-rule', async (_event, payload) => {
+  try {
+    const { academyStore } = require('../../core/knowledge/academy-store');
+    const rule = academyStore.reviewRule(
+      String(payload?.ruleId || ''),
+      payload?.decision || 'approve',
+      payload?.patch
+    );
+    return { ok: true, rule };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo revisar la regla' };
+  }
+});
+
+ipcMain.handle('academy-delete-rule', async (_event, ruleId) => {
+  try {
+    const { academyStore } = require('../../core/knowledge/academy-store');
+    return { ok: academyStore.deleteRule(String(ruleId || '')) };
+  } catch {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('academy-import-text', async (_event, payload) => {
+  try {
+    const { academyStore } = require('../../core/knowledge/academy-store');
+    const res = academyStore.importKnowledgeText({
+      courseTitle: String(payload?.courseTitle || 'Base Importada'),
+      rawText: String(payload?.rawText || ''),
+      category: payload?.category ? String(payload.category) : undefined,
+      autoApprove: Boolean(payload?.autoApprove)
+    });
+    return { ok: true, ...res };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Error importando texto' };
+  }
+});
+
+ipcMain.handle('academy-roleplay-eval', async (_event, payload) => {
+  try {
+    const { academyStore } = require('../../core/knowledge/academy-store');
+    const evalRes = academyStore.evaluateRoleplayResponse({
+      courseId: payload?.courseId ? String(payload.courseId) : undefined,
+      scenario: String(payload?.scenario || ''),
+      responseDraft: String(payload?.responseDraft || '')
+    });
+    return { ok: true, ...evalRes };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Error evaluando roleplay' };
+  }
+});
+
+ipcMain.handle('user-model-clone-style', async (_event, payload) => {
+  try {
+    const { userModelManager, sessionManager } = require('../../core/genesis-core');
+    const active = await sessionManager.getActiveSessions().catch(() => []);
+    const userId = active?.[0]?.userId || 'alberto_genesis_id';
+    const profile = await userModelManager.extractStyleFromSamples(
+      userId,
+      Array.isArray(payload?.samples) ? payload.samples : []
+    );
+    return { ok: true, profile };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo analizar el estilo' };
+  }
+});
+
+ipcMain.handle('time-machine-list', async (_event, payload) => {
+  try {
+    const { timeMachineService } = require('../../core/security-os');
+    return {
+      ok: true,
+      snapshots: timeMachineService.listSnapshots({
+        targetPath: payload?.targetPath ? String(payload.targetPath) : undefined,
+        limit: payload?.limit ? Number(payload.limit) : 40
+      })
+    };
+  } catch (err) {
+    return { ok: false, snapshots: [], error: err?.message || 'Error listando Máquina del Tiempo' };
+  }
+});
+
+ipcMain.handle('time-machine-diff', async (_event, payload) => {
+  try {
+    const { timeMachineService } = require('../../core/security-os');
+    const diff = await timeMachineService.diffSnapshot(String(payload?.snapshotId || ''));
+    return { ok: true, diff };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Error calculando diff' };
+  }
+});
+
+ipcMain.handle('time-machine-undo', async (_event, payload) => {
+  try {
+    const { timeMachineService } = require('../../core/security-os');
+    const result = timeMachineService.undoSnapshot(String(payload?.snapshotId || ''));
+    return { ok: true, ...result };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo restaurar el archivo' };
+  }
+});
+
+ipcMain.handle('missions-list', async () => {
+  try {
+    const { scheduledMissionsService } = require('../../core/action-os/timers/scheduled-missions-service');
+    return { ok: true, missions: scheduledMissionsService.listMissions() };
+  } catch (err) {
+    return { ok: false, missions: [], error: err?.message || 'Error listando misiones' };
+  }
+});
+
+ipcMain.handle('missions-upsert', async (_event, payload) => {
+  try {
+    const { scheduledMissionsService } = require('../../core/action-os/timers/scheduled-missions-service');
+    const mission = scheduledMissionsService.upsertMission(payload || {});
+    return { ok: true, mission };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo guardar la misión' };
+  }
+});
+
+ipcMain.handle('missions-delete', async (_event, missionId) => {
+  try {
+    const { scheduledMissionsService } = require('../../core/action-os/timers/scheduled-missions-service');
+    return { ok: scheduledMissionsService.deleteMission(String(missionId || '')) };
+  } catch {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('missions-run-now', async (_event, missionId) => {
+  try {
+    const { scheduledMissionsService } = require('../../core/action-os/timers/scheduled-missions-service');
+    const mission = await scheduledMissionsService.runMissionNow(String(missionId || ''));
+    return { ok: true, mission };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo ejecutar la misión' };
+  }
+});
+
+ipcMain.handle('custom-skills-list', async () => {
+  try {
+    const { customSkillsRegistry } = require('../../core/action-os/skills/custom-skills-registry');
+    return { ok: true, skills: customSkillsRegistry.listSkills() };
+  } catch (err) {
+    return { ok: false, skills: [], error: err?.message || 'Error listando skills' };
+  }
+});
+
+ipcMain.handle('custom-skills-upsert', async (_event, payload) => {
+  try {
+    const { customSkillsRegistry } = require('../../core/action-os/skills/custom-skills-registry');
+    const skill = customSkillsRegistry.upsertSkill(payload || {});
+    return { ok: true, skill };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo guardar la skill' };
+  }
+});
+
+ipcMain.handle('custom-skills-delete', async (_event, skillId) => {
+  try {
+    const { customSkillsRegistry } = require('../../core/action-os/skills/custom-skills-registry');
+    return { ok: customSkillsRegistry.deleteSkill(String(skillId || '')) };
+  } catch {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('financial-radar-scan', async (_event, payload) => {
+  try {
+    const { cfg, workspaceDir } = resolveMainOfficeScope();
+    const { radarMonthlyGaps, radarSubscriptionsAndAnomalies } = require('../../core/action-os/executors/financial-radar');
+    const authorizedRoots = Array.isArray(cfg.authorizedFolders) ? cfg.authorizedFolders : [];
+    const mode = String(payload?.mode || 'monthly_gaps');
+    if (mode === 'subscriptions_anomalies') {
+      return {
+        ok: true,
+        result: radarSubscriptionsAndAnomalies({
+          rawText: payload?.rawText ? String(payload.rawText) : '',
+          entries: Array.isArray(payload?.entries) ? payload.entries : undefined
+        })
+      };
+    }
+    return {
+      ok: true,
+      result: radarMonthlyGaps({
+        workspacePath: workspaceDir,
+        authorizedRoots,
+        targetMonth: payload?.targetMonth ? String(payload.targetMonth) : undefined
+      })
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Error en radar financiero' };
+  }
+});
+
+ipcMain.handle('shield-analyze', async (_event, payload) => {
+  try {
+    const { cfg, workspaceDir } = resolveMainOfficeScope();
+    const authorizedRoots = Array.isArray(cfg.authorizedFolders) ? cfg.authorizedFolders : [];
+    const shields = require('../../core/action-os/executors/intelligence-shields');
+    const kind = String(payload?.kind || '');
+    const p = payload?.payload || {};
+    if (kind === 'iban_phishing') {
+      return {
+        ok: true,
+        result: shields.scanPhishingAndIban({
+          text: String(p.text || ''),
+          senderEmail: p.senderEmail,
+          claimedName: p.claimedName,
+          workspacePath: workspaceDir,
+          authorizedRoots
+        })
+      };
+    }
+    if (kind === 'contract_diff') {
+      return {
+        ok: true,
+        result: shields.auditContractDiff({
+          textA: String(p.textA || ''),
+          textB: String(p.textB || ''),
+          labelA: p.labelA,
+          labelB: p.labelB
+        })
+      };
+    }
+    if (kind === 'contradictions') {
+      return {
+        ok: true,
+        result: shields.crossCheckContradictions({
+          topic: String(p.topic || ''),
+          workspacePath: workspaceDir,
+          authorizedRoots,
+          extraNotes: p.extraNotes
+        })
+      };
+    }
+    if (kind === 'legal_fine_print') {
+      return { ok: true, result: shields.parseLegalFinePrint(String(p.text || '')) };
+    }
+    if (kind === 'council') {
+      return {
+        ok: true,
+        result: shields.buildCouncilOfThreePerspectives({
+          dilemma: String(p.dilemma || ''),
+          budgetOrAmountEuros: p.budgetOrAmountEuros ? Number(p.budgetOrAmountEuros) : undefined,
+          monthlyImpactEuros: p.monthlyImpactEuros ? Number(p.monthlyImpactEuros) : undefined
+        })
+      };
+    }
+    return { ok: false, error: 'Tipo de escudo no reconocido' };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Error ejecutando escudo' };
   }
 });
 

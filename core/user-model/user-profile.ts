@@ -41,6 +41,16 @@ export interface IUserGoalItem {
   status: 'pending' | 'in_progress' | 'achieved';
 }
 
+export interface IStyleCloneSummary {
+  detectedCloseness: UserCloseness;
+  detectedLength: UserPreferredLength;
+  typicalGreeting?: string;
+  typicalClosing?: string;
+  usesEmojis: boolean;
+  sampleCount: number;
+  summaryText: string;
+}
+
 export interface IUserProfile {
   userId: string;
   name: string;
@@ -60,6 +70,7 @@ export interface IUserProfile {
   };
   businessGoals: IUserGoalItem[];
   detectedPatterns: string[];
+  styleClone?: IStyleCloneSummary;
   interactionCount: number;
   updatedAt: string;
 }

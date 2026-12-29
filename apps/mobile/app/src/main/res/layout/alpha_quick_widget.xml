@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0B0F1E"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:padding="12dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="10dp"
+        android:text="ALPHA"
+        android:textColor="#22D3EE"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+
+    <Button
+        android:id="@+id/widget_btn_voice"
+        android:layout_width="0dp"
+        android:layout_height="40dp"
+        android:layout_marginEnd="6dp"
+        android:layout_weight="1"
+        android:backgroundTint="#1E293B"
+        android:text="Hablar"
+        android:textAllCaps="false"
+        android:textColor="#FFFFFF"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <Button
+        android:id="@+id/widget_btn_briefing"
+        android:layout_width="0dp"
+        android:layout_height="40dp"
+        android:layout_weight="1"
+        android:backgroundTint="#312E81"
+        android:text="Resumen del día"
+        android:textAllCaps="false"
+        android:textColor="#E0E7FF"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+</LinearLayout>

@@ -3,7 +3,7 @@ import * as path from 'path';
 import ExcelJS from 'exceljs';
 import mammoth from 'mammoth';
 import { PDFParse } from 'pdf-parse';
-import { PathOperation, resolveSafeWorkspacePath } from '../../security-os';
+import { PathOperation, resolveSafeWorkspacePath, timeMachineService } from '../../security-os';
 import {
   normalizeExcelCellValue,
   parseCsvRows,
@@ -547,6 +547,13 @@ export async function updateOfficeExcelCells(params: {
     });
   });
 
+  // Guardar punto de restauración antes de modificar celdas Excel
+  const snap = timeMachineService.captureSnapshot({
+    targetPath: checked.canonicalPath,
+    toolName: 'office_edit_excel_cells',
+    summary: `Edición de ${params.updates.length} celda(s) en ${path.basename(checked.canonicalPath)}`
+  });
+
   await workbook.xlsx.writeFile(checked.canonicalPath);
   const stat = fs.statSync(checked.canonicalPath);
   return {
@@ -554,6 +561,7 @@ export async function updateOfficeExcelCells(params: {
     path: checked.canonicalPath,
     sheetName: ws.name,
     updatedCells,
-    updatedAtMs: Math.round(stat.mtimeMs || Date.now())
+    updatedAtMs: Math.round(stat.mtimeMs || Date.now()),
+    ...(snap ? { snapshotId: snap.snapshotId } : {})
   };
 }

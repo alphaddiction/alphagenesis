@@ -19,7 +19,8 @@ const SECRET_CONFIG_KEYS = Object.freeze([
   'googleAccessToken',
   'googleRefreshToken',
   'vscodeBridgeToken',
-  'discordBotToken'
+  'discordBotToken',
+  'whatsappCloudToken'
 ]);
 
 /**

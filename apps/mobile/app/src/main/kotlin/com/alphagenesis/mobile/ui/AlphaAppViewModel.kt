@@ -101,7 +101,7 @@ data class AlphaUiState(
   val showControlSheet: Boolean = false,
   val emergencyBusy: Boolean = false,
   val biometricError: String? = null,
-  val currentAppVersion: String = "0.2.3",
+  val currentAppVersion: String = "0.3.0",
   val availableUpdate: ReleaseUpdateInfo? = null,
   val updateBusy: Boolean = false,
   val updateDownloadProgress: Int? = null,
@@ -123,6 +123,7 @@ data class AlphaUiState(
   val meetingVoiceCapturing: Boolean = false,
   val dailyBriefingSpeakAloud: Boolean = true,
   val dailyBriefingTimeHHmm: String = "08:30",
+  val postCallDurationSeconds: Int? = null,
 )
 
 class AlphaAppViewModel(
@@ -131,7 +132,7 @@ class AlphaAppViewModel(
   private val voice: VoiceController = NoopVoiceController(),
   private val updater: UpdateController = NoopUpdateController(),
   private val deviceModelLabel: String = "Android Mobile",
-  private val appVersion: String = "0.2.3",
+  private val appVersion: String = "0.3.0",
   private val splashDelayMs: Long = 1200L,
   private val startVoiceImmediately: Boolean = false,
   private val pcDocsCacheDir: File? = null,
@@ -2442,6 +2443,49 @@ class AlphaAppViewModel(
         forceAutoSpeak = speakAloud,
       )
     }
+  }
+
+  fun triggerPostCallCapsule(durationSeconds: Int) {
+    val st = _uiState.value
+    if (!st.session.voicePrefs.callsModuleEnabled || !st.session.voicePrefs.postCallCapsuleEnabled) return
+    _uiState.update { it.copy(postCallDurationSeconds = durationSeconds) }
+  }
+
+  fun dismissPostCallCapsule() {
+    _uiState.update { it.copy(postCallDurationSeconds = null) }
+  }
+
+  fun startPostCallDictation(durationSeconds: Int) {
+    _uiState.update {
+      it.copy(
+        postCallDurationSeconds = null,
+        hubBannerSuccess = "Llamada (${durationSeconds}s) lista: dicta qué acordaste para pasarlo a tu agenda o PC.",
+      )
+    }
+    startDictation()
+  }
+
+  fun sendTicketExpenseToPc(attachment: PendingAttachment) {
+    val pcReady = _uiState.value.pcBridgeStatus.pcOnline && _uiState.value.pcBridgeStatus.remoteEnabled
+    if (!pcReady) {
+      showHubError("Tu PC debe estar conectado para apuntar este gasto directo en Excel.")
+      return
+    }
+    val basePrompt =
+      "Analiza este ticket o factura adjunta ('${attachment.displayName}'), extrae fecha, proveedor, concepto, base imponible e IVA, y luego apúntalo automáticamente en el PC usando el puente [ACTION_PC|kind=chat_task|prompt=Ejecuta office_append_expense_row con los datos extraídos del ticket en Gastos_Alpha.xlsx]."
+    sendMessage(overrideText = basePrompt)
+  }
+
+  fun createPhotoDossierPdfOnPc(attachment: PendingAttachment) {
+    val pcReady = _uiState.value.pcBridgeStatus.pcOnline && _uiState.value.pcBridgeStatus.remoteEnabled
+    if (!pcReady) {
+      showHubError("Tu PC debe estar conectado para crear el Dossier PDF.")
+      return
+    }
+    val notes = _uiState.value.composerText.trim().ifBlank { "Informe rápido capturado desde el móvil." }
+    val prompt =
+      "Resume esta foto o parte ('${attachment.displayName}') con estas notas: '$notes', y genera en el PC un PDF corporativo limpio pidiendo confirmar si sobreescribe mediante [ACTION_PC|kind=chat_task|prompt=Crea un PDF resumen corporativo usando office_create_photo_dossier_pdf o office_create_pdf con estas observaciones y envíamelo con send_file_to_mobile]."
+    sendMessage(overrideText = prompt)
   }
 
   override fun onCleared() {

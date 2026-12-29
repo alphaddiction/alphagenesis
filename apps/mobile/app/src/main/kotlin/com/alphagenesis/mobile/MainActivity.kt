@@ -20,6 +20,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.Crossfade
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,10 +39,12 @@ import com.alphagenesis.mobile.media.AndroidVoiceController
 import com.alphagenesis.mobile.media.ImageUtils
 import com.alphagenesis.mobile.network.AlphaGatewayClient
 import com.alphagenesis.mobile.phone.DualSimCaller
+import com.alphagenesis.mobile.phone.PostCallWatcher
 import com.alphagenesis.mobile.security.AlphaCrashBox
 import com.alphagenesis.mobile.security.AndroidKeyStoreSessionStorage
 import com.alphagenesis.mobile.service.AlphaReminderScheduler
 import com.alphagenesis.mobile.service.AlphaVoiceService
+import com.alphagenesis.mobile.service.AlphaWhatsAppAccessibilityService
 import com.alphagenesis.mobile.ui.AlphaAppViewModel
 import com.alphagenesis.mobile.ui.AlphaRoute
 import com.alphagenesis.mobile.ui.MobileUiEffect
@@ -58,6 +61,7 @@ import kotlinx.coroutines.launch
 class MainActivity : FragmentActivity() {
   private var viewModelRef: AlphaAppViewModel? = null
   private var pendingShareIntent: Intent? = null
+  private var pendingBriefingFromWidget: Boolean = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -91,6 +95,8 @@ class MainActivity : FragmentActivity() {
     val vm = ViewModelProvider(this, factory)[AlphaAppViewModel::class.java]
     viewModelRef = vm
     pendingShareIntent = intent
+    pendingBriefingFromWidget =
+      intent?.action == "com.alphagenesis.mobile.ACTION_DAILY_BRIEFING"
 
     val biometricAuthenticators =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -220,7 +226,24 @@ class MainActivity : FragmentActivity() {
                 runCatching { requestReminderNotifPerm?.invoke() }
               }
             }
-            is MobileActionItem.WhatsAppAction -> openWhatsAppDraft(action.phone, action.text)
+            is MobileActionItem.WhatsAppAction ->
+              if (action.autoSend && uiState.session.voicePrefs.autoSendWhatsAppAccessibility) {
+                triggerAutoWhatsAppSend(action)
+              } else {
+                openWhatsAppDraft(action.phone, action.text)
+              }
+            is MobileActionItem.ChainAction -> {
+              val chainSummary = action.steps.joinToString("; ")
+              if (uiState.pcBridgeStatus.pcOnline && uiState.pcBridgeStatus.remoteEnabled) {
+                vm.executePcRemoteCommand(
+                  prompt = "Ejecuta esta cadena aprobada por el usuario ('${action.title}') usando chain_plan_execute: $chainSummary",
+                  kind = "chat_task",
+                  addUserBubble = true,
+                )
+              } else {
+                vm.sendMessage("Cadena aprobada (${action.title}): ejecuta los pasos posibles aquí: $chainSummary")
+              }
+            }
             is MobileActionItem.CalendarAction -> openCalendarInsert(action.title, action.notes)
             is MobileActionItem.MemorySaveAction -> Unit
             is MobileActionItem.PcBridgeAction ->
@@ -429,6 +452,33 @@ class MainActivity : FragmentActivity() {
           }
         }
 
+        // Observador ligero de fin de llamada para cápsula post-llamada (15s) y accesibilidad WhatsApp
+        LaunchedEffect(Unit) {
+          AlphaWhatsAppAccessibilityService.dispatchEvents.collect { msg ->
+            vm.showHubSuccess(msg)
+          }
+        }
+
+        DisposableEffect(
+          uiState.route,
+          uiState.session.voicePrefs.callsModuleEnabled,
+          uiState.session.voicePrefs.postCallCapsuleEnabled,
+        ) {
+          val watcher =
+            if (
+              uiState.route == AlphaRoute.HUB &&
+                uiState.session.voicePrefs.callsModuleEnabled &&
+                uiState.session.voicePrefs.postCallCapsuleEnabled
+            ) {
+              PostCallWatcher(appContext) { dur ->
+                vm.triggerPostCallCapsule(dur)
+              }.also { it.start() }
+            } else {
+              null
+            }
+          onDispose { watcher?.stop() }
+        }
+
         // Efecto de arranque por ruta (mantenido después de triggerMobileAction)
         LaunchedEffect(uiState.route) {
           if (uiState.route == AlphaRoute.BIOMETRIC_LOCK) {
@@ -436,6 +486,10 @@ class MainActivity : FragmentActivity() {
           }
           if (uiState.route == AlphaRoute.HUB && pendingRecoveredCrash != null) {
             vm.reportRecoveredCrash(pendingRecoveredCrash.message, pendingRecoveredCrash.stack)
+          }
+          if (uiState.route == AlphaRoute.HUB && pendingBriefingFromWidget) {
+            pendingBriefingFromWidget = false
+            vm.runMobileDailyBriefing(speakAloud = true)
           }
           if (uiState.route == AlphaRoute.HUB && pendingShareIntent != null) {
             val shared = pendingShareIntent
@@ -598,6 +652,27 @@ class MainActivity : FragmentActivity() {
                 onToggleBriefingSpeakAloud = vm::updateDailyBriefingSpeakAloud,
                 onUpdateBriefingTime = vm::updateDailyBriefingTime,
                 onRunDailyBriefing = { speak -> vm.runMobileDailyBriefing(speak) },
+                onDismissPostCall = vm::dismissPostCallCapsule,
+                onStartPostCallDictation = vm::startPostCallDictation,
+                onSendTicketExpenseToPc = {
+                  uiState.pendingAttachment?.let(vm::sendTicketExpenseToPc)
+                },
+                onCreatePhotoDossierPdfOnPc = {
+                  uiState.pendingAttachment?.let(vm::createPhotoDossierPdfOnPc)
+                },
+                onSendWhatsAppAuto = { act ->
+                  val autoAllowed = uiState.session.voicePrefs.autoSendWhatsAppAccessibility
+                  if (autoAllowed && AlphaWhatsAppAccessibilityService.isEnabledInSettings(appContext)) {
+                    AlphaWhatsAppAccessibilityService.armAutoSend(act.phone, act.text)
+                    openWhatsAppDraft(act.phone, act.text)
+                  } else {
+                    if (!autoAllowed) {
+                      vm.updateVoicePreferences { it.copy(autoSendWhatsAppAccessibility = true) }
+                    }
+                    vm.showHubSuccess("Activa 'Alpha · Envío Automático WhatsApp' en Accesibilidad y vuelve a pulsar Envío auto.")
+                    runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                  }
+                },
               )
           }
         }
@@ -669,6 +744,14 @@ class MainActivity : FragmentActivity() {
       vm.handleOrbTapped()
       return
     }
+    if (intent.action == "com.alphagenesis.mobile.ACTION_DAILY_BRIEFING") {
+      if (vm.uiState.value.route == AlphaRoute.HUB) {
+        vm.runMobileDailyBriefing(speakAloud = true)
+      } else {
+        pendingBriefingFromWidget = true
+      }
+      return
+    }
     if (intent.action == Intent.ACTION_SEND) {
       pendingShareIntent = intent
       if (vm.uiState.value.route == AlphaRoute.HUB) {
@@ -705,6 +788,16 @@ class MainActivity : FragmentActivity() {
       !sharedText.isNullOrBlank() -> {
         vm.handleSharedContent(sharedText, null)
       }
+    }
+  }
+
+  private fun triggerAutoWhatsAppSend(action: MobileActionItem.WhatsAppAction) {
+    if (AlphaWhatsAppAccessibilityService.isEnabledInSettings(applicationContext)) {
+      AlphaWhatsAppAccessibilityService.armAutoSend(action.phone, action.text)
+      openWhatsAppDraft(action.phone, action.text)
+    } else {
+      viewModelRef?.showHubSuccess("Activa el servicio de Accesibilidad de Alpha para envío automático.")
+      runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
     }
   }
 

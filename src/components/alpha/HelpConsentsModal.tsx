@@ -409,8 +409,16 @@ export function HelpConsentsModal({
                       desc: 'Habla por micrófono o Modo Voz con respuesta en streaming, glosario propio, respaldo sin conexión y cambio automático entre modelos si se alcanza un límite temporal.'
                     },
                     {
-                      title: 'Leer archivos, agenda, llamadas y control humano',
-                      desc: 'Arrastra PDFs/fotos o búscalos por nombre, programa recordatorios, llamadas Dual-SIM en móvil y cuenta siempre con confirmación previa antes de modificar, borrar o enviar.'
+                      title: 'Cadena en 1 Frase y Lienzo Vivo interactivo',
+                      desc: 'Encadena varios pasos seguidos con una sola confirmación previa y usa calculadoras, comparativas, checklists y tableros Kanban interactivos exportables a Excel o PDF.'
+                    },
+                    {
+                      title: 'Alpha Academy, Máquina del Tiempo y Escudos',
+                      desc: 'Aprueba reglas y estilo propio desde la bandeja de Academy, deshaz cambios en Excel/Word/PDF en 1 clic y detecta fraudes IBAN, cambios ocultos en contratos o letra pequeña legal.'
+                    },
+                    {
+                      title: 'Leer archivos, agenda, llamadas y WhatsApp bajo tu permiso',
+                      desc: 'Arrastra PDFs o tickets para apuntarlos en Excel, dicta partes con fotos, automatiza envíos por WhatsApp (móvil o Business API), programa misiones y usa Dual-SIM o widget rápido en Android.'
                     }
                   ].map((item) => (
                     <div key={item.title} className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 space-y-1">

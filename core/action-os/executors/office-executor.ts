@@ -27,7 +27,7 @@ import { resolveOfficeLogoAsset } from './office-logo';
 import { PdfDesignInspector } from './pdf-clone-analyzer';
 import { PdfVisualDiffEngine } from './pdf-visual-diff';
 import { OfficeHtmlPdfRenderer, renderHtmlTemplateWithData } from './pdf-html-renderer';
-import { PathOperation, resolveSafeWorkspacePath, combineProjectFolderAndTargetPath } from '../../security-os';
+import { PathOperation, resolveSafeWorkspacePath, combineProjectFolderAndTargetPath, timeMachineService } from '../../security-os';
 
 export interface IOfficeCompanyInfo {
   name?: string;
@@ -408,6 +408,10 @@ export class OfficeExecutor implements IActionExecutor {
         return this.createWord(workspaceRoot, params);
       case 'create_pdf':
         return this.createPdf(workspaceRoot, params);
+      case 'append_expense_row':
+        return this.appendExpenseRow(workspaceRoot, params);
+      case 'create_photo_dossier_pdf':
+        return this.createPhotoDossierPdf(workspaceRoot, params);
       case 'edit_excel_cells': {
         const { updateOfficeExcelCells } = require('./office-preview-service');
         const rawUpdates = Array.isArray(params.updates) ? params.updates : [];
@@ -440,6 +444,264 @@ export class OfficeExecutor implements IActionExecutor {
 
   private extractAuthorizedReadFiles(params: Record<string, unknown>): string[] | undefined {
     return this.extractStringArrayParam(params, 'authorizedReadFiles');
+  }
+
+  private captureBeforeWrite(outPath: string, toolName: string, summary: string): string | undefined {
+    try {
+      const snap = timeMachineService.captureSnapshot({
+        targetPath: outPath,
+        toolName,
+        summary
+      });
+      return snap?.snapshotId;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async appendExpenseRow(workspaceRoot: string, params: Record<string, unknown>): Promise<unknown> {
+    const targetPath = combineProjectFolderAndTargetPath(
+      String(params.outputPath || 'Gastos_Alpha.xlsx'),
+      typeof params.projectFolder === 'string' ? params.projectFolder : undefined,
+      '.xlsx'
+    );
+    const authorizedRoots = this.extractAuthorizedRoots(params);
+    const outPath = resolveOfficeFilePath(workspaceRoot, targetPath, {
+      operation: 'write',
+      authorizedRoots
+    });
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+
+    const workbook = new ExcelJS.Workbook();
+    const existed = fs.existsSync(outPath);
+    if (existed) {
+      await workbook.xlsx.readFile(outPath);
+    } else {
+      workbook.creator = 'Alpha Genesis OS';
+      workbook.created = new Date();
+    }
+
+    const reqSheet = String(params.sheetName || 'Gastos').trim();
+    let ws = workbook.worksheets.find((s) => s.name.toLowerCase() === reqSheet.toLowerCase());
+    if (!ws) {
+      ws = workbook.addWorksheet(sanitizeSheetName(reqSheet, 0));
+      const hdrRow = ws.getRow(1);
+      ['Fecha', 'Proveedor', 'Concepto', 'Categoría', 'Base (€)', 'IVA (%)', 'Total (€)'].forEach((h, i) => {
+        const cell = hdrRow.getCell(i + 1);
+        cell.value = h;
+        cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+      });
+      hdrRow.height = 22;
+    }
+
+    // Buscar si la última fila es una fila de TOTAL y reemplazarla o insertar encima
+    let insertRowNum = Math.max(2, ws.rowCount + 1);
+    if (ws.rowCount >= 2) {
+      const lastCellA = String(ws.getRow(ws.rowCount).getCell(1).value || '').trim().toUpperCase();
+      if (lastCellA === 'TOTAL' || lastCellA === 'TOTAL GENERAL') {
+        insertRowNum = ws.rowCount;
+      }
+    }
+
+    const dateStr = String(params.date || new Date().toISOString().slice(0, 10)).trim();
+    const vendor = String(params.vendor || params.supplier || 'Proveedor').trim();
+    const concept = String(params.concept || params.description || 'Ticket / Factura').trim();
+    const category = String(params.category || 'Operaciones').trim();
+
+    let baseAmount = Number(params.baseAmount ?? params.amount ?? 0);
+    const ivaPct = Number(params.ivaPercent ?? params.taxPercent ?? 21);
+    if (
+      params.totalAmount !== undefined &&
+      params.baseAmount === undefined &&
+      Number.isFinite(Number(params.totalAmount))
+    ) {
+      const tot = Number(params.totalAmount);
+      baseAmount = Number((tot / (1 + ivaPct / 100)).toFixed(2));
+    }
+
+    const row = ws.getRow(insertRowNum);
+    row.getCell(1).value = dateStr;
+    row.getCell(2).value = vendor;
+    row.getCell(3).value = concept;
+    row.getCell(4).value = category;
+    row.getCell(5).value = Number.isFinite(baseAmount) ? baseAmount : 0;
+    row.getCell(5).numFmt = '#,##0.00 "€"';
+    row.getCell(6).value = Number.isFinite(ivaPct) ? ivaPct / 100 : 0.21;
+    row.getCell(6).numFmt = '0%';
+    row.getCell(7).value = {
+      formula: `E${insertRowNum}*(1+F${insertRowNum})`,
+      result: Number((baseAmount * (1 + ivaPct / 100)).toFixed(2))
+    };
+    row.getCell(7).numFmt = '#,##0.00 "€"';
+
+    // Recalcular / poner fila TOTAL debajo
+    const totalRowNum = insertRowNum + 1;
+    const totalRow = ws.getRow(totalRowNum);
+    totalRow.getCell(1).value = 'TOTAL';
+    totalRow.getCell(1).font = { bold: true };
+    totalRow.getCell(5).value = { formula: `SUM(E2:E${insertRowNum})` };
+    totalRow.getCell(5).numFmt = '#,##0.00 "€"';
+    totalRow.getCell(5).font = { bold: true };
+    totalRow.getCell(7).value = { formula: `SUM(G2:G${insertRowNum})` };
+    totalRow.getCell(7).numFmt = '#,##0.00 "€"';
+    totalRow.getCell(7).font = { bold: true };
+
+    [14, 24, 32, 18, 14, 10, 16].forEach((w, idx) => {
+      ws!.getColumn(idx + 1).width = Math.max(ws!.getColumn(idx + 1).width || 0, w);
+    });
+
+    const snapshotId = this.captureBeforeWrite(
+      outPath,
+      'office_append_expense_row',
+      `Añadir gasto "${vendor}" (${concept}) en ${path.basename(outPath)}`
+    );
+
+    await workbook.xlsx.writeFile(outPath);
+    const stat = fs.statSync(outPath);
+    return {
+      created: !existed,
+      appended: true,
+      format: 'xlsx',
+      path: outPath,
+      sheetName: ws.name,
+      insertedRow: insertRowNum,
+      baseAmount,
+      ivaPercent: ivaPct,
+      totalCalculated: Number((baseAmount * (1 + ivaPct / 100)).toFixed(2)),
+      sizeBytes: stat.size,
+      ...(snapshotId ? { snapshotId } : {})
+    };
+  }
+
+  private async createPhotoDossierPdf(workspaceRoot: string, params: Record<string, unknown>): Promise<unknown> {
+    const targetPath = combineProjectFolderAndTargetPath(
+      String(params.outputPath || `Parte_Fotos_${Date.now()}.pdf`),
+      typeof params.projectFolder === 'string' ? params.projectFolder : undefined,
+      '.pdf'
+    );
+    const authorizedRoots = this.extractAuthorizedRoots(params);
+    const authorizedReadFiles = this.extractAuthorizedReadFiles(params);
+    const outPath = resolveOfficeFilePath(workspaceRoot, targetPath, {
+      operation: 'write',
+      authorizedRoots
+    });
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+
+    const title = String(params.title || 'Parte Técnico y Dossier Fotográfico').trim();
+    const subtitle = String(params.subtitle || `Generado por Alpha · ${new Date().toLocaleDateString('es-ES')}`).trim();
+    const summaryText = String(params.summary || params.notes || '').trim();
+    const clientOrSite = String(params.clientOrSite || '').trim();
+    const rawImages = this.extractStringArrayParam(params, 'imagePaths') || [];
+    const captions = this.extractStringArrayParam(params, 'captions') || [];
+
+    const validImagePaths: string[] = [];
+    for (const imgRaw of rawImages.slice(0, 20)) {
+      const resolvedImg = resolveOfficeFilePath(workspaceRoot, imgRaw, {
+        operation: 'read',
+        authorizedRoots,
+        authorizedReadFiles
+      });
+      if (fs.existsSync(resolvedImg) && fs.statSync(resolvedImg).isFile()) {
+        validImagePaths.push(resolvedImg);
+      }
+    }
+
+    const snapshotId = this.captureBeforeWrite(
+      outPath,
+      'office_create_photo_dossier_pdf',
+      `Crear dossier PDF "${title}" (${validImagePaths.length} fotos)`
+    );
+
+    await new Promise<void>((resolve, reject) => {
+      const pdf = new PDFDocument({
+        size: 'A4',
+        margin: 48,
+        bufferPages: true,
+        info: { Title: title, Author: 'Alpha Genesis OS' }
+      });
+      const stream = fs.createWriteStream(outPath);
+      stream.on('finish', resolve);
+      stream.on('error', reject);
+      pdf.on('error', reject);
+      pdf.pipe(stream);
+
+      // Cabecera limpia corporativa
+      pdf.rect(0, 0, pdf.page.width, 92).fill('#0F172A');
+      pdf.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(18).text(title, 48, 26, {
+        width: pdf.page.width - 96
+      });
+      pdf.fillColor('#94A3B8').font('Helvetica').fontSize(10).text(subtitle, 48, 56, {
+        width: pdf.page.width - 96
+      });
+      pdf.y = 112;
+
+      if (clientOrSite) {
+        pdf.fillColor('#1E293B').font('Helvetica-Bold').fontSize(11).text(`Cliente / Ubicación: `, { continued: true });
+        pdf.font('Helvetica').text(clientOrSite);
+        pdf.moveDown(0.5);
+      }
+
+      if (summaryText) {
+        pdf.fillColor('#1E293B').font('Helvetica-Bold').fontSize(12).text('Resumen / Observaciones de campo');
+        pdf.moveDown(0.3);
+        pdf.fillColor('#334155').font('Helvetica').fontSize(10.5).text(summaryText, {
+          lineGap: 3
+        });
+        pdf.moveDown(0.8);
+      }
+
+      if (validImagePaths.length > 0) {
+        pdf.fillColor('#1E293B').font('Helvetica-Bold').fontSize(12).text(`Evidencias fotográficas (${validImagePaths.length})`);
+        pdf.moveDown(0.5);
+
+        validImagePaths.forEach((imgPath, idx) => {
+          if (pdf.y > pdf.page.height - 300) {
+            pdf.addPage();
+          }
+          const boxTop = pdf.y;
+          const imgCaption = captions[idx] || `Foto ${idx + 1} · ${path.basename(imgPath)}`;
+          pdf.fillColor('#475569').font('Helvetica-Bold').fontSize(9.5).text(imgCaption, 48, boxTop);
+          pdf.moveDown(0.3);
+          try {
+            pdf.image(imgPath, 48, pdf.y, {
+              fit: [pdf.page.width - 96, 220],
+              align: 'center'
+            });
+            pdf.y += 228;
+          } catch {
+            pdf.fillColor('#B91C1C').font('Helvetica').fontSize(9).text(`[No se pudo incrustar la imagen: ${path.basename(imgPath)}]`);
+            pdf.moveDown(0.5);
+          }
+          pdf.moveDown(0.4);
+        });
+      }
+
+      const range = pdf.bufferedPageRange();
+      for (let i = range.start; i < range.start + range.count; i++) {
+        pdf.switchToPage(i);
+        pdf
+          .fillColor('#64748B')
+          .font('Helvetica')
+          .fontSize(8.5)
+          .text(`Dossier Alpha Genesis · Página ${i + 1} de ${range.count}`, 48, pdf.page.height - 36, {
+            width: pdf.page.width - 96,
+            align: 'center'
+          });
+      }
+
+      pdf.end();
+    });
+
+    const stat = fs.statSync(outPath);
+    return {
+      created: true,
+      format: 'pdf',
+      path: outPath,
+      sizeBytes: stat.size,
+      photosEmbedded: validImagePaths.length,
+      ...(snapshotId ? { snapshotId } : {})
+    };
   }
 
   private async inspectPdfDesign(workspaceRoot: string, params: Record<string, unknown>): Promise<unknown> {
@@ -1124,6 +1386,11 @@ export class OfficeExecutor implements IActionExecutor {
       });
     }
 
+    const snapshotId = this.captureBeforeWrite(
+      outPath,
+      'office_create_excel',
+      `Generar/actualizar Excel ${path.basename(outPath)}`
+    );
     await workbook.xlsx.writeFile(outPath);
     const outStat = fs.statSync(outPath);
 
@@ -1133,7 +1400,8 @@ export class OfficeExecutor implements IActionExecutor {
       path: outPath,
       sizeBytes: outStat.size,
       usedTemplate,
-      sheets: summaryWritten
+      sheets: summaryWritten,
+      ...(snapshotId ? { snapshotId } : {})
     };
   }
 
@@ -1188,6 +1456,11 @@ export class OfficeExecutor implements IActionExecutor {
       }
       doc.render(templateData);
       const outBuffer = doc.getZip().generate({ type: 'nodebuffer', compression: 'DEFLATE' });
+      const snapshotId = this.captureBeforeWrite(
+        outPath,
+        'office_create_word',
+        `Rellenar plantilla Word ${path.basename(outPath)}`
+      );
       fs.writeFileSync(outPath, outBuffer);
 
       return {
@@ -1195,7 +1468,8 @@ export class OfficeExecutor implements IActionExecutor {
         format: 'docx',
         path: outPath,
         sizeBytes: outBuffer.length,
-        usedTemplate: true
+        usedTemplate: true,
+        ...(snapshotId ? { snapshotId } : {})
       };
     }
 
@@ -1407,6 +1681,11 @@ export class OfficeExecutor implements IActionExecutor {
     });
 
     const buffer = await Packer.toBuffer(doc);
+    const snapshotId = this.captureBeforeWrite(
+      outPath,
+      'office_create_word',
+      `Generar Word ${path.basename(outPath)}`
+    );
     fs.writeFileSync(outPath, buffer);
 
     return {
@@ -1415,7 +1694,8 @@ export class OfficeExecutor implements IActionExecutor {
       path: outPath,
       sizeBytes: buffer.length,
       usedTemplate: false,
-      sectionCount: sections.length
+      sectionCount: sections.length,
+      ...(snapshotId ? { snapshotId } : {})
     };
   }
 
@@ -1524,6 +1804,11 @@ export class OfficeExecutor implements IActionExecutor {
         landscape
       });
 
+      const snapshotId = this.captureBeforeWrite(
+        outPath,
+        'office_create_pdf',
+        `Generar/clonar PDF ${path.basename(outPath)}`
+      );
       fs.writeFileSync(outPath, pdfBuffer);
       const stat = fs.statSync(outPath);
       return {
@@ -1533,7 +1818,8 @@ export class OfficeExecutor implements IActionExecutor {
         usedTemplate,
         ...(saveTemplateName ? { savedTemplateName: saveTemplateName } : {}),
         path: outPath,
-        sizeBytes: stat.size
+        sizeBytes: stat.size,
+        ...(snapshotId ? { snapshotId } : {})
       };
     }
 
@@ -1550,6 +1836,12 @@ export class OfficeExecutor implements IActionExecutor {
     const sections = Array.isArray(params.sections)
       ? (params.sections as IOfficeDocumentSection[])
       : [];
+
+    const snapshotId = this.captureBeforeWrite(
+      outPath,
+      'office_create_pdf',
+      `Generar PDF "${title}" en ${path.basename(outPath)}`
+    );
 
     await new Promise<void>((resolve, reject) => {
       const pdf = new PDFDocument({
@@ -1722,7 +2014,8 @@ export class OfficeExecutor implements IActionExecutor {
       format: 'pdf',
       path: outPath,
       sizeBytes: stat.size,
-      sectionCount: sections.length
+      sectionCount: sections.length,
+      ...(snapshotId ? { snapshotId } : {})
     };
   }
 }

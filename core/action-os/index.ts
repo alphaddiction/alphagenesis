@@ -11,6 +11,8 @@ import { GoogleWorkspaceExecutor } from './executors/google-workspace-executor';
 import { OfficeExecutor } from './executors/office-executor';
 import { ImageExecutor } from './executors/image-executor';
 import { DiscordExecutor } from './executors/discord-executor';
+import { WhatsAppExecutor } from './executors/whatsapp-executor';
+import { DesktopUiPilotExecutor } from './executors/desktop-ui-pilot';
 import { serviceRegistry } from '../genesis-core/service-registry';
 
 // Exportaciones de contratos, tipos y servicios
@@ -35,6 +37,8 @@ if (actionRegistry.listExecutors().length === 0) {
   actionRegistry.register(new OfficeExecutor());
   actionRegistry.register(new ImageExecutor());
   actionRegistry.register(new DiscordExecutor());
+  actionRegistry.register(new WhatsAppExecutor());
+  actionRegistry.register(new DesktopUiPilotExecutor());
 }
 
 // Registrar ActionService en el registro de servicios global de Genesis Core

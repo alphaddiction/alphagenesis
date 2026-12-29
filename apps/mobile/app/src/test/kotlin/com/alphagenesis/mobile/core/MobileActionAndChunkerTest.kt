@@ -61,4 +61,32 @@ class MobileActionAndChunkerTest {
     val tail = chunker.drainRemaining("Hola Alberto, todo marcha bien. Estoy revisando tu nota y ya tengo 1.5 euros claros. ¿Seguimos?")
     assertEquals("¿Seguimos?", tail)
   }
+
+  @Test
+  fun parsesChainAndAutoWhatsappAndStripsAlphaWidgetFromSpeech() {
+    val raw =
+      """
+      Aquí tienes tu plan y la calculadora interactiva.
+      [ACTION_CHAIN|title=Cerrar mes|steps=Leer gastos;Apuntar Excel;Enviar PDF]
+      [ACTION_WHATSAPP|phone=+34600999888|text=Factura enviada|auto=true]
+      [ALPHA_WIDGET|{"type":"calculator","title":"IVA 21%","inputs":[{"id":"base","label":"Base","value":1000,"min":0,"max":5000,"step":50,"unit":"€"}],"formula":{"label":"Total","expr":"base * 1.21","unit":"€"}}]
+      """.trimIndent()
+
+    val parsed = MobileActionTags.parseResponse(raw)
+    assertEquals(2, parsed.actions.size)
+    val chain = parsed.actions[0] as MobileActionItem.ChainAction
+    assertEquals("Cerrar mes", chain.title)
+    assertEquals(3, chain.steps.size)
+    val wa = parsed.actions[1] as MobileActionItem.WhatsAppAction
+    assertTrue(wa.autoSend)
+
+    val speech = SpeechSanitizer.sanitizeTextForSpeech(raw)
+    assertFalse(speech.contains("ALPHA_WIDGET"))
+    assertFalse(speech.contains("ACTION_CHAIN"))
+
+    val widgetRes = MobileWidgetParser.stripAndParse(parsed.visibleText)
+    assertEquals(1, widgetRes.widgets.size)
+    assertEquals("calculator", widgetRes.widgets[0].type)
+    assertEquals(1210.0, MobileWidgetParser.evaluateSafeArithmetic(widgetRes.widgets[0].formulaExpr, mapOf("base" to 1000.0)) ?: 0.0, 0.01)
+  }
 }

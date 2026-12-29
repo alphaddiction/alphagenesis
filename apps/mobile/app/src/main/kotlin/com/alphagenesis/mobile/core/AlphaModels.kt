@@ -40,6 +40,9 @@ data class VoicePreferences(
   val biometricLockEnabled: Boolean = false,
   val callsModuleEnabled: Boolean = false,
   val highPrecisionCloudStt: Boolean = false,
+  val autoSendWhatsAppAccessibility: Boolean = false,
+  val postCallCapsuleEnabled: Boolean = true,
+  val drivingModeEnabled: Boolean = false,
 )
 
 @Serializable
@@ -147,6 +150,13 @@ sealed interface MobileActionItem {
   data class WhatsAppAction(
     val phone: String = "",
     val text: String,
+    val autoSend: Boolean = false,
+  ) : MobileActionItem
+
+  @Serializable
+  data class ChainAction(
+    val title: String,
+    val steps: List<String> = emptyList(),
   ) : MobileActionItem
 
   @Serializable

@@ -6,8 +6,8 @@ data class ParsedAssistantResponse(
 )
 
 object MobileActionTags {
-  private val completeActionRegex = Regex("""\[ACTION_(CALL|REMINDER|WHATSAPP|CALENDAR|MEMORY|PC)\|([^\]]*)]""")
-  private val trailingPartialTagRegex = Regex("""\[ACTION_[^\]]*$""")
+  private val completeActionRegex = Regex("""\[ACTION_(CALL|REMINDER|WHATSAPP|CALENDAR|MEMORY|PC|CHAIN)\|([^\]]*)]""")
+  private val trailingPartialTagRegex = Regex("""\[(?:ACTION_|ALPHA_WIDGET\|)[^\]]*$""")
 
   fun stripForStreamingPreview(raw: String): String {
     val withoutComplete = completeActionRegex.replace(raw, "")
@@ -69,7 +69,19 @@ object MobileActionTags {
       "WHATSAPP" -> {
         val text = params["text"].orEmpty()
         if (text.isBlank()) return null
-        MobileActionItem.WhatsAppAction(phone = params["phone"].orEmpty(), text = text)
+        val autoSend = params["auto"]?.equals("true", ignoreCase = true) == true
+        MobileActionItem.WhatsAppAction(phone = params["phone"].orEmpty(), text = text, autoSend = autoSend)
+      }
+      "CHAIN" -> {
+        val title = (params["title"] ?: params["name"] ?: "Cadena de acciones").trim()
+        val steps =
+          params["steps"]
+            .orEmpty()
+            .split(';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (steps.isEmpty()) return null
+        MobileActionItem.ChainAction(title = title, steps = steps)
       }
       "CALENDAR" -> {
         val title = params["title"].orEmpty()

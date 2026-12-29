@@ -67,6 +67,7 @@ object SpeechSanitizer {
 
     var cleaned = actionOsLineRegex.replace(rawText, " ")
     cleaned = mobileActionTagRegex.replace(cleaned, " ")
+    cleaned = MobileWidgetParser.stripForSpeech(cleaned)
     cleaned = fencedCodeRegex.replace(cleaned, codeBlockPlaceholder)
     cleaned = inlineCodeRegex.replace(cleaned, "$1")
     cleaned = markdownLinkRegex.replace(cleaned, "$1")

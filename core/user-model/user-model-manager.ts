@@ -240,6 +240,7 @@ export class UserModelManager implements IUserModelManager {
       },
       businessGoals: goals,
       detectedPatterns: Array.isArray(raw.detectedPatterns) ? raw.detectedPatterns : [],
+      ...(raw.styleClone ? { styleClone: raw.styleClone } : {}),
       interactionCount: typeof raw.interactionCount === 'number' ? raw.interactionCount : 0,
       updatedAt: raw.updatedAt || def.updatedAt
     };
@@ -561,12 +562,78 @@ export class UserModelManager implements IUserModelManager {
       lines.push(`Preferencias explícitas: ${profile.vocabulary.customNotes.slice(-5).join(' | ')}.`);
     }
 
+    if (profile.styleClone?.summaryText) {
+      lines.push(`Clonador de Estilo (correos/mensajes del usuario): ${profile.styleClone.summaryText}`);
+    }
+
     const activeGoals = profile.businessGoals.filter((g) => g.status !== 'achieved').slice(0, 3);
     if (activeGoals.length > 0) {
       lines.push(`Metas activas: ${activeGoals.map((g) => g.description).join('; ')}.`);
     }
 
     return lines.join('\n');
+  }
+
+  /**
+   * Analiza textos reales escritos por el usuario (emails, presupuestos, WhatsApps)
+   * y destila su firma de saludo, cierre, longitud y tono para redactar como él.
+   */
+  public async extractStyleFromSamples(userId: string, samples: string[]): Promise<IUserProfile> {
+    const cleanSamples = (samples || []).map((s) => String(s || '').trim()).filter((s) => s.length >= 12);
+    if (cleanSamples.length === 0) {
+      throw new Error('Incluye al menos un ejemplo real de email o mensaje para clonar tu estilo.');
+    }
+
+    const profile = await this.getProfile(userId);
+    let totalWords = 0;
+    let emojiHits = 0;
+    let formalHits = 0;
+    let informalHits = 0;
+    const greetings: string[] = [];
+    const closings: string[] = [];
+
+    for (const s of cleanSamples) {
+      const lines = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      totalWords += s.split(/\s+/).length;
+      if (/[\u{1F300}-\u{1FAFF}]/u.test(s)) emojiHits += 1;
+      if (/\b(estimado|atentamente|cordialmente|le\s+saluda|su\s+disposici[oó]n)\b/i.test(s)) formalHits += 1;
+      if (/\b(hola|buenas|ey|qué\s+tal|genial|un\s+abrazo|graciass?|vale)\b/i.test(s)) informalHits += 1;
+
+      if (lines[0] && lines[0].length <= 45) greetings.push(lines[0]);
+      if (lines.length >= 2 && lines[lines.length - 1].length <= 50) {
+        closings.push(lines[lines.length - 1]);
+      }
+    }
+
+    const avgWords = Math.round(totalWords / cleanSamples.length);
+    const detectedLength = avgWords <= 35 ? 'conciso' : avgWords >= 95 ? 'detallado' : 'equilibrado';
+    const detectedCloseness =
+      formalHits > informalHits ? 'formal' : informalHits > formalHits ? 'cercano' : 'equilibrado';
+    const typicalGreeting = greetings[0] || undefined;
+    const typicalClosing = closings[0] || undefined;
+    const usesEmojis = emojiHits > 0;
+
+    const parts = [
+      `Tono ${detectedCloseness}, extensión media ${avgWords} palabras (${detectedLength})`,
+      typicalGreeting ? `suele empezar con "${typicalGreeting}"` : '',
+      typicalClosing ? `suele cerrar con "${typicalClosing}"` : '',
+      usesEmojis ? 'admite emojis discretos' : 'sin emojis habituales'
+    ].filter(Boolean);
+
+    profile.toneProfile.closeness = detectedCloseness;
+    profile.toneProfile.preferredLength = detectedLength;
+    profile.styleClone = {
+      detectedCloseness,
+      detectedLength,
+      ...(typicalGreeting ? { typicalGreeting } : {}),
+      ...(typicalClosing ? { typicalClosing } : {}),
+      usesEmojis,
+      sampleCount: cleanSamples.length,
+      summaryText: parts.join(', ')
+    };
+    await this.saveProfile(profile);
+    this.publishEvent('user-model:style-cloned', { userId, sampleCount: cleanSamples.length });
+    return profile;
   }
 
   /**

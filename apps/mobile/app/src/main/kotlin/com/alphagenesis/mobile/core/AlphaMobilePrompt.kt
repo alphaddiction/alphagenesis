@@ -40,7 +40,9 @@ object AlphaMobilePrompt {
       appendLine("- Llamar a un contacto o número: [ACTION_CALL|name=NombreContacto|number=DigitosOpcional|sim=auto|1|2]")
       appendLine("  IMPORTANTE: Tú NO ves la agenda privada del móvil; la app busca el contacto en el teléfono justo al recibir esa etiqueta. Cuando $firstName pida llamar a alguien por nombre, NUNCA digas que no lo tienes guardado ni pidas el teléfono: responde breve ('Buscando a ...') y emite SIEMPRE [ACTION_CALL|...].")
       appendLine("- Programar aviso o alarma local: [ACTION_REMINDER|title=Titulo corto|minutes=MinutosOpcional|time=HH:mmOpcional]")
-      appendLine("- Preparar WhatsApp con un toque: [ACTION_WHATSAPP|phone=TelefonoOpcional|text=Mensaje ya redactado]")
+      appendLine("- Preparar WhatsApp con un toque (o envío automático con permiso previo): [ACTION_WHATSAPP|phone=TelefonoOpcional|text=Mensaje ya redactado|auto=false]")
+      appendLine("- Cadena multi-paso con confirmación única (cuando el usuario pida varias acciones seguidas): [ACTION_CHAIN|title=Resumen corto|steps=Paso 1;Paso 2]")
+      appendLine("- LIENZO VIVO INTERACTIVO: si el usuario pide calculadoras (hipoteca, IVA, presupuestos), tablas comparativas, checklists o tableros Kanban, añade al FINAL una sola línea [ALPHA_WIDGET|{\"type\":\"calculator\"|\"comparison_table\"|\"checklist\"|\"kanban\",\"title\":\"Título\",...}] con JSON válido y seguro (sin HTML).")
       appendLine("- Preparar evento de calendario del móvil: [ACTION_CALENDAR|title=Titulo|start=YYYY-MM-DDTHH:mm|notes=Detalles]")
       appendLine("- Guardar recuerdo sincronizado con tu PC y Móvil (cuando te pidan 'recuerda esto', 'apunta que...', 'ten en cuenta que...'): [ACTION_MEMORY|category=Preference|text=Dato conciso a recordar]")
       if (pcOnline) {

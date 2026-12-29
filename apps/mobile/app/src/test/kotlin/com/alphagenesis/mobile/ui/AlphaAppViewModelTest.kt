@@ -984,6 +984,45 @@ class AlphaAppViewModelTest {
     assertEquals(false, voice.lastCloudSttEnabled)
   }
 
+  @Test
+  fun postCallCapsuleDrivingModeAndTicketExpenseToPcWorkCleanly() = runTest {
+    val storage =
+      InMemorySessionStorage(
+        SessionConfig(
+          gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+          token = "ALPHA-T123-01",
+          username = "Marta",
+          deviceId = "andr_t123",
+          planSnapshot = CloudPlanSnapshot(planName = "Alpha Pulse"),
+          voicePrefs = VoicePreferences(callsModuleEnabled = true, postCallCapsuleEnabled = true),
+        ),
+      )
+    val gw =
+      FakeGatewayService(
+        pcStatus = PcBridgeStatus(pcOnline = true, remoteEnabled = true, pcHostname = "WORK-PC"),
+      )
+    val vm = AlphaAppViewModel(storage, gw, NoopVoiceController(), splashDelayMs = 0L)
+    advanceUntilIdle()
+
+    // 1. Cápsula post-llamada aparece tras finalizar llamada
+    vm.triggerPostCallCapsule(42)
+    assertEquals(42, vm.uiState.value.postCallDurationSeconds)
+    vm.startPostCallDictation(42)
+    assertEquals(null, vm.uiState.value.postCallDurationSeconds)
+    assertTrue(vm.uiState.value.hubBannerSuccess.orEmpty().contains("42s"))
+
+    // 2. Modo conducción activa speakReplies y persiste
+    vm.updateVoicePreferences { it.copy(drivingModeEnabled = true) }
+    assertTrue(vm.uiState.value.session.voicePrefs.drivingModeEnabled)
+
+    // 3. Enviar ticket al Excel del PC usa el asistente + [ACTION_PC|...]
+    vm.sendTicketExpenseToPc(
+      PendingAttachment(displayName = "ticket_cafeteria.jpg", mimeType = "image/jpeg", base64Data = "ZmFrZQ=="),
+    )
+    advanceUntilIdle()
+    assertTrue(vm.uiState.value.messages.any { it.text.contains("ticket_cafeteria.jpg") })
+  }
+
   private class FakeControllableVoiceController : VoiceController {
     private val _speaking = MutableStateFlow<String?>(null)
     private val _listening = MutableStateFlow(false)
