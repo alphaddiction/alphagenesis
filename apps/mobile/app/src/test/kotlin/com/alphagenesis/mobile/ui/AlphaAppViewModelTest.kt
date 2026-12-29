@@ -1023,6 +1023,31 @@ class AlphaAppViewModelTest {
     assertTrue(vm.uiState.value.messages.any { it.text.contains("ticket_cafeteria.jpg") })
   }
 
+  @Test
+  fun easyModePreferencePersistsAndTogglesCleanly() = runTest {
+    val storage =
+      InMemorySessionStorage(
+        SessionConfig(
+          gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+          token = "ALPHA-T6-EASY",
+          username = "Carmen",
+          deviceId = "andr_t6",
+          voicePrefs = VoicePreferences(easyModeEnabled = false),
+        ),
+      )
+    val vm = AlphaAppViewModel(storage, FakeGatewayService(), NoopVoiceController(), splashDelayMs = 0L)
+    advanceUntilIdle()
+
+    assertFalse(vm.uiState.value.session.voicePrefs.easyModeEnabled)
+    vm.updateVoicePreferences { it.copy(easyModeEnabled = true) }
+    assertTrue(vm.uiState.value.session.voicePrefs.easyModeEnabled)
+    assertTrue(storage.load().voicePrefs.easyModeEnabled)
+
+    vm.updateVoicePreferences { it.copy(easyModeEnabled = false) }
+    assertFalse(vm.uiState.value.session.voicePrefs.easyModeEnabled)
+    assertFalse(storage.load().voicePrefs.easyModeEnabled)
+  }
+
   private class FakeControllableVoiceController : VoiceController {
     private val _speaking = MutableStateFlow<String?>(null)
     private val _listening = MutableStateFlow(false)

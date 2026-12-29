@@ -37,7 +37,26 @@ jobs:
       - name: Generate Delta Manifest & Incremental Payload
         run: node scripts/generate-delta-release.js
 
+      - name: Decode Windows Authenticode Certificate (if configured)
+        id: win_signing
+        shell: pwsh
+        env:
+          CERT_B64: ${{ secrets.WIN_CSC_LINK_BASE64 }}
+        run: |
+          if ($env:CERT_B64) {
+            $certOut = Join-Path $env:RUNNER_TEMP "alpha-win-codesign.pfx"
+            [IO.File]::WriteAllBytes($certOut, [Convert]::FromBase64String($env:CERT_B64))
+            Add-Content -Path $env:GITHUB_ENV -Value "CSC_LINK=$certOut"
+            Add-Content -Path $env:GITHUB_ENV -Value "WIN_CSC_LINK=$certOut"
+            Write-Output "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            Write-Output "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
       - name: Package Windows NSIS Installer
+        env:
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: npx electron-builder --win --publish never
 
       - name: Stage Windows Release Assets

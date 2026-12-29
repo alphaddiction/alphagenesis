@@ -11,6 +11,7 @@ try {
 }
 const configManager = require('./config-manager');
 const deltaUpdater = require('./delta-updater');
+const holoUpdateHud = require('./holo-update-hud');
 
 const DEFAULT_UPDATE_FEED_URL = 'https://github.com/alphaddiction/alphagenesis/releases/latest/download';
 
@@ -185,6 +186,25 @@ class AppAutoUpdater {
       const win = this.getMainWindow();
       if (win && !win.isDestroyed()) {
         win.webContents.send('app-update-status', this.state);
+      }
+      if (!this.customFetchForTests && typeof this.customPackagedForTests !== 'boolean') {
+        if (this.state.status === 'downloading') {
+          holoUpdateHud.showOrUpdate({
+            title: `Actualizando a v${this.state.availableVersion || 'Nueva'}`,
+            badge: this.state.mode === 'delta' ? 'Actualización Delta Rápida' : 'Actualización Completa',
+            percent: this.state.downloadPercent || 8,
+            message: this.state.message || 'Descargando archivos...'
+          });
+        } else if (this.state.status === 'downloaded') {
+          holoUpdateHud.showOrUpdate({
+            title: `Lista para instalar v${this.state.availableVersion || ''}`,
+            badge: this.state.mode === 'delta' ? 'Parche Verificado SHA-256' : 'Instalador Verificado',
+            percent: 100,
+            message: this.state.message || 'Listo para reiniciar y aplicar.'
+          });
+        } else if (this.state.status === 'error' || this.state.status === 'not-available') {
+          holoUpdateHud.close();
+        }
       }
     } catch {}
     return this.state;
@@ -375,6 +395,14 @@ class AppAutoUpdater {
     // Aplicar solo archivos modificados en segundos tras cerrar Electron/Next
     if (this.stagedDelta && this.stagedDelta.planPath && fs.existsSync(this.stagedDelta.planPath)) {
       try {
+        if (!this.customFetchForTests && typeof this.customPackagedForTests !== 'boolean') {
+          holoUpdateHud.showOrUpdate({
+            title: `Aplicando Alpha v${this.stagedDelta.version || ''}`,
+            badge: 'Modo Holo-HUD Silencioso',
+            percent: 100,
+            message: 'Sustituyendo archivos actualizados y relanzando Alpha...'
+          });
+        }
         if (app) app.isQuitting = true;
         this.beforeQuitInstall();
         let exitScheduled = false;
@@ -413,11 +441,19 @@ class AppAutoUpdater {
     }
 
     try {
+      if (!this.customFetchForTests && typeof this.customPackagedForTests !== 'boolean') {
+        holoUpdateHud.showOrUpdate({
+          title: `Instalando Alpha v${this.state.availableVersion || ''}`,
+          badge: 'Instalación Silenciosa Holo-HUD',
+          percent: 100,
+          message: 'Aplicando actualización en segundo plano...'
+        });
+      }
       if (app) app.isQuitting = true;
       this.beforeQuitInstall();
       setTimeout(() => {
-        this.autoUpdater.quitAndInstall(false, true);
-      }, 250);
+        this.autoUpdater.quitAndInstall(true, true);
+      }, 350);
       return true;
     } catch (err) {
       this.updateState({

@@ -181,6 +181,11 @@ contextBridge.exposeInMainWorld('alphaAPI', {
   customSkillsDelete: (skillId) => ipcRenderer.invoke('custom-skills-delete', skillId),
   financialRadarScan: (payload) => ipcRenderer.invoke('financial-radar-scan', payload),
   shieldAnalyze: (payload) => ipcRenderer.invoke('shield-analyze', payload),
+  wellbeingAuditBurnout: (payload) => ipcRenderer.invoke('wellbeing-audit-burnout', payload),
+  continuityVaultMeta: () => ipcRenderer.invoke('continuity-vault-meta'),
+  continuityVaultGeneratePhrase: () => ipcRenderer.invoke('continuity-vault-generate-phrase'),
+  continuityVaultSeal: (payload) => ipcRenderer.invoke('continuity-vault-seal', payload),
+  continuityVaultUnlock: (payload) => ipcRenderer.invoke('continuity-vault-unlock', payload),
   selectDirectory: (options) => ipcRenderer.invoke('select-directory', options),
   windowControl: (mode) => ipcRenderer.invoke('window-control', mode),
   quitApp: () => ipcRenderer.invoke('quit-app')

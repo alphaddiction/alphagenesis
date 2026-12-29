@@ -97,11 +97,13 @@ class ConfigManager {
       whatsappCloudEnabled: false,
       whatsappPhoneNumberId: '',
       whatsappCloudToken: '',
+      easyModeEnabled: false,
       profileAvatarDataUrl: '',
       userConsents: {
         voiceCapture: true,
         continuousListening: false,
         ambientListening: false,
+        antiBurnoutEnabled: false,
         audioCloudTransmission: true,
         audioSampleStorage: true,
         cloudFallback: true,
@@ -161,6 +163,7 @@ class ConfigManager {
       persistentMemory: true,
       adaptiveUserModel: true,
       emotionalAdaptation: false,
+      antiBurnoutEnabled: false,
       voiceProsodyAnalysis: false,
       voiceSpeakerVerification: false,
       screenCapture: true,
@@ -172,6 +175,7 @@ class ConfigManager {
       ...(patchConsents && typeof patchConsents === 'object' ? patchConsents : {})
     };
     next.emotionalAdaptation = next.emotionalAdaptation === true;
+    next.antiBurnoutEnabled = next.antiBurnoutEnabled === true;
     next.voiceProsodyAnalysis = next.voiceProsodyAnalysis === true;
     next.voiceSpeakerVerification = next.voiceSpeakerVerification === true;
 

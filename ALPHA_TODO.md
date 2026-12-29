@@ -165,7 +165,7 @@
 - [ ] **Modo 100 % Offline en 1 Clic + Modo Empresa sin Terminal + Audit Log SHA-256:** conmutación total a Ollama + Whisper + voz local, bloqueo de `shell_execute` para puestos no técnicos y trazabilidad criptográfica.
 - [ ] **Separación Trabajo / Personal por Dual-SIM + Alpha Concierge (`Atención 24/7 con Academy`):** aislar contextos por línea SIM y permitir en Enterprise atención externa controlada usando solo reglas aprobadas con paso rápido al móvil ante dudas.
 
-### 🌱 Tanda 6 (`v0.4.1` / `v1.0` · Continuidad, Bienestar y Acabado Final)
-- [ ] **Director Anti-Burnout y Ritmo de Energía (`Opt-in Local`):** detectar maratones de trabajo/reuniones sin pausas y proponer reorganización equilibrada de bloques y descansos en Calendar.
-- [ ] **Bóveda de Continuidad / Legado Digital Cifrado:** paquete operativo cifrado con guía de cuentas activas, facturación y desbloqueo por frase de 12 palabras para una persona de confianza ante imprevistos graves.
-- [ ] **Holo-HUD en Actualizaciones Windows + Modo Sencillo Ultra-Limpio (Mayores) + Firma Authenticode.**
+### 🌱 Tanda 6 (`v0.4.0` · Continuidad, Bienestar y Acabado Final)
+- [x] **Director Anti-Burnout y Ritmo de Energía (`Opt-in Local`):** detectar maratones de trabajo/reuniones sin pausas y proponer reorganización equilibrada de bloques y descansos en Calendar.
+- [x] **Bóveda de Continuidad / Legado Digital Cifrado:** paquete operativo cifrado con guía de cuentas activas, facturación y desbloqueo por frase de 12 palabras para una persona de confianza ante imprevistos graves.
+- [x] **Holo-HUD en Actualizaciones Windows + Modo Sencillo Ultra-Limpio (Mayores) + Firma Authenticode.**

@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/alphaddiction/alphagenesis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v0.3.0%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.3.0" />
+    <img src="https://img.shields.io/badge/Release-v0.4.0%20Windows%20%2B%20Android-6366f1?style=for-the-badge" alt="Release v0.4.0" />
   </a>
   <img src="https://img.shields.io/badge/Android-Modo%20Voz%20%2B%20Dual%20SIM-8b5cf6?style=for-the-badge" alt="Android Modo Voz y Dual SIM" />
   <img src="https://img.shields.io/badge/Voz-Streaming%20%2B%20Neural-06b6d4?style=for-the-badge" alt="Voz Neural" />
@@ -36,12 +36,13 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 ---
 
-## 🚀 Lo que Alpha hace por ti hoy (`v0.3.0`)
+## 🚀 Lo que Alpha hace por ti hoy (`v0.4.0`)
 
-> **Novedad en `v0.3.0` — Automatización Real en 1 Frase, Cerebro Vivo `Alpha Academy`, Escudos y Lienzo Interactivo (Windows + Android):**  
-> Con **`v0.3.0`**, Alpha da el salto completo de asistente conversacional a operativo autónomo con control humano en 1 clic: **encadena varios pasos con 1 sola confirmación**, automatiza **WhatsApp Personal (Android) o WhatsApp Business Cloud API**, apunta tickets de gastos y partes con fotos directamente en tu Excel/PDF del PC, incorpora **Widget Android + Cápsula Post-Llamada (15s) + Modo Conducción**, estrena **Alpha Academy + Clonador de Estilo**, **Máquina del Tiempo** para deshacer cambios en archivos Office en 1 clic, **Escudos anti-phishing/IBAN/contratos/letra pequeña**, **Misiones Vivas Programadas**, **Auto-Skills en 1 clic** y **Lienzo Vivo interactivo** (calculadoras, comparadores, checklists y Kanban dentro del propio chat PC y móvil).
+> **Novedad en `v0.4.0` — Continuidad, Bienestar Humano y Modo Sencillo (Windows + Android):**  
+> **`v0.4.0`** completa la arquitectura de cuidado práctico y accesibilidad: añade el **Modo Sencillo Ultra-Limpio** en Windows y Android (botones gigantes, letra grande, alto contraste y vuelta en 1 clic), el **Director Anti-Burnout (`Opt-in Local`)** que detecta jornadas sin pausas y propone descansos confirmados (apagable al instante diciendo *«Alpha no me controles»*), la **Bóveda de Continuidad / Legado Digital Cifrado** (`AES-256-GCM` + frase secreta de 12 palabras para tu persona de confianza) y **actualizaciones en Windows con interfaz holográfica Holo-HUD** e infraestructura lista para firma Authenticode.
 
-### 📱 Alpha Móvil (Android · Voz Principal, Post-Llamada, Widget y Puente con PC)
+### 📱 Alpha Móvil (Android · Voz Principal, Modo Sencillo, Widget y Puente con PC)
+- **Modo Sencillo Ultra-Limpio (`v0.4.0` · Windows + Android):** activa en 1 toque letras grandes, botones amplios (*Hablar con Alpha*, *Escuchar*, *Mi día*, *Hacer una llamada*) y burbujas de alta legibilidad pensadas para mayores o lectura rápida sin distracciones.
 - **Widget Rápido, Modo Conducción y Cápsula Post-Llamada (`v0.3.0`):** añade el **Widget de Android** (`Hablar` y `Resumen del día`) en tu pantalla de inicio, activa botones gigantes en **Modo Coche**, captura acuerdos por voz al instante durante **15s tras colgar** una llamada (`Cápsula Post-Llamada`) y envía fotos de tickets o partes directos al **Excel de gastos / Dosier PDF** de tu PC conectado.
 - **WhatsApp Automático Dual y Cadenas en 1 Toque (`v0.3.0`):** confirma mensajes preparados o activa el envío automático opcional en **WhatsApp personal (Android)** o vía **Meta Cloud API**, y ejecuta cadenas de múltiples pasos con **1 sola confirmación**, además de **Lienzo Vivo interactivo** (sliders, checklists y tablas) dentro de las burbujas del chat.
 - **Nuevo HUD despejado y presencia holográfica (`v0.2.3`):** cabecera limpia en 2 niveles (`ALPHA + Plan` arriba y conmutador `Voz | Chat + Audio` centrado debajo), botón destacado `Hablar`, burbujas translúcidas sobre el orbe levitante del PC, buscador instantáneo en `PC Remoto`, pestañas de ajustes (`Esencial`, `Móvil y App`, `Ayuda y Plan`) y textos en español natural (`Resumen del día`).
@@ -86,6 +87,11 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 - **Notion Sync integrado:** busca páginas, consulta bases de datos, crea registros y actualiza propiedades directamente desde el chat.
 - **Asistencia en escritorio y web:** lectura de portapapeles, consulta segura de páginas web con protección anti-SSRF y análisis visual de pantalla bajo demanda explícita.
 
+### 🌱 Bienestar Humano, Legado Digital y Cuidado Sin Presiones (`v0.4.0`)
+- **Director Anti-Burnout y Ritmo de Energía (`Opt-in Local`):** desactivado por defecto y apagable al instante diciendo **«Alpha no me controles»**; si lo activas en *Privacidad* o desde la pestaña *Salud*, revisa tus bloques seguidos en Google Calendar y recordatorios para sugerirte pausas saludables — nunca modifica tu agenda sin confirmación.
+- **Bóveda de Continuidad / Legado Digital Cifrado (`AES-256-GCM`):** guarda cifrado localmente (con **cero secretos en texto plano** en disco y desbloqueo por frase de **12 palabras**) tu mapa de cuentas clave, obligaciones recurrentes, persona de confianza e instrucciones urgentes ante cualquier imprevisto.
+- **Actualizaciones con Holo-HUD en Windows (`v0.4.0`):** las descargas y reinstalaciones en Windows sustituyen la ventana plana clásica por el panel holográfico flotante de Alpha y preparan el flujo automatizado de firma digital **Authenticode**.
+
 ### 🧠 Cercano, Personal y Adaptativo
 - **Inteligencia emocional discreta (`v0.1.12`):** interruptor independiente y desactivado por defecto en PC y móvil; si decides activarlo, Alpha adapta brevedad, tono y detalle al detectar sobrecarga, frustración o entusiasmo en la sesión actual, descartando al instante cualquier malinterpretación si se lo corriges y sin guardar perfiles emocionales permanentes.
 - **Memoria persistente bajo tu control:** Alpha recuerda preferencias, contexto de tus proyectos y hábitos (si lo autorizas), y puedes consultar, editar o borrar cualquier recuerdo en todo momento.
@@ -99,6 +105,8 @@ Disponible como aplicación nativa para **Windows** y **Android**, con estética
 
 | Le dices o le compartes a Alpha... | Qué hace Alpha por ti automáticamente |
 | :--- | :--- |
+| *«Alpha, ¿llevo demasiadas horas seguidas de reuniones hoy?»* *(Windows)* | Si activaste el **Director Anti-Burnout (Opt-in)**, analiza tus bloques seguidos y franjas nocturnas, te propone pausas de recuperación (sin tocar Calendar sin tu permiso) y se apaga al instante si le dices *«Alpha no me controles»*. |
+| *«Quiero dejar lista mi Bóveda de Continuidad»* o activas *Modo Sencillo* *(Windows + Android)* | Cifra tus instrucciones de emergencia y cuentas clave en local con **AES-256-GCM** bajo una frase de 12 palabras, o transforma toda la pantalla en botones gigantes de alta legibilidad en 1 clic. |
 | *«Oye Alpha, mira qué tengo ahora en el PC o pásame al móvil el PDF del presupuesto para mandarlo por WhatsApp»* *(Android → Windows)* | Comprueba si tu ordenador está encendido, consulta tu espacio de trabajo en vivo, te envía capturas o documentos de hasta **20 MB** al caché del móvil tras tu confirmación si son archivos personales y activa al toque los botones **Abrir** y **Compartir**. |
 | *Recibes un PDF por WhatsApp en la calle -> Compartir → Alpha* *(Android)* | Lee el documento de forma segura sin copiar nada y te resume por voz los importes o cláusulas importantes en el modo manos libres. |
 | *«Alpha, llama a Carlos por la SIM 2 y recuérdame en 20 minutos enviarle los datos»* *(Android)* | Localiza el contacto, selecciona la línea SIM correspondiente y te muestra la tarjeta de confirmación antes de marcar, programando además la alarma de aviso. |
@@ -149,21 +157,18 @@ Alpha está diseñado para acompañarte desde tus primeras pruebas hasta flujos 
 
 Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que llega:
 
-### ⏭️ Fase `v0.2.x` — Voz Sin Descargas y Conectores Ampliados
+### ⏭️ Conectores Ampliados y Tiendas Oficiales
 - **Activación de Creación Visual de Imágenes y Clonación Vocal en la Nube:** generación gráfica integrada y perfiles vocales de alta naturalidad sin necesidad de GPUs ni instalaciones locales pesadas.
-- **Extensión del Marketplace dinámico para conectores externos de terceros:** ampliar el catálogo (hoy ya activo con Notion, Google Calendar/Gmail y el puente en vivo con VS Code) con nuevos servicios bajo permisos granulares aislados.
-- **Instalador Windows con firma comercial (Authenticode) y distribución Play Store en móvil.**
+- **Extensión del Marketplace dinámico para conectores externos de terceros:** ampliar el catálogo (hoy ya activo con Notion, Google Calendar/Gmail, WhatsApp Business y el puente en vivo con VS Code) con nuevos servicios bajo permisos granulares aislados.
+- **Activación del certificado comercial Authenticode en CI y publicación en Play Store móvil.**
 
-### 🏢 Fase `v0.3.x` — Omnipresencia PC ↔ Móvil, Blindaje y Modo 100 % Offline
+### 🏢 Relevo Omnipresente PC ↔ Móvil y Modo 100 % Offline
 - **Relevo Vivo y App-Cast Táctil PC ↔ Móvil:** heredar documentos abiertos entre pantallas, firmar PDFs en limpio desde la calle, memoria espacial con cámara y modo grabación sin cobertura.
 - **Modo Privacidad Absoluta Offline y Audit Log:** inferencia 100 % local (Ollama + Whisper + síntesis local), Búnker visual al compartir pantalla, modo Empresa sin consola y trazabilidad criptográfica completa.
 
-### 📱 Fase `v1.x` — iOS y Cuidado Humano Real
+### 📱 iOS y Wearables de Salud
 - **Alpha en iOS:** experiencia nativa en iPhone y iPad integrada con tu ecosistema PC y Android.
-- **Módulo opcional de Bienestar y Salud *(«tecnología que cuida sin sustituir a las personas»)*:**
-  - Activación 100 % voluntaria y apagable al instante con una frase (*"Alpha, no me controles"*).
-  - Pensado para aliviar carga mental, recordar pausas o mediciones cotidianas y conectar a futuro con wearables compatibles (**Health Connect**, **Apple HealthKit**).
-  - **Siempre como puente humano:** nunca intenta sustituir a un familiar, amigo o médico, sino acompañar con empatía y acercar al usuario a sus **contactos de confianza** y recursos reales de apoyo cuando haga falta.
+- **Integración voluntaria con wearables (**Health Connect** y **Apple HealthKit**):** ampliar el seguimiento opcional de descanso ya estrenado en `v0.4.0` manteniendo siempre la regla de puente humano hacia contactos de confianza y sin sustituir nunca a familiares ni profesionales médicos.
 
 ---
 
@@ -173,20 +178,20 @@ Alpha Genesis evoluciona de forma continua por fases. Esto es lo próximo que ll
 > Las nuevas actualizaciones se publican de forma continua desde la pestaña **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 
 ### En Windows (PC)
-1. Descarga **`Alpha-Setup-0.3.0.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Descarga **`Alpha-Setup-0.4.0.exe`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Ejecuta el instalador inteligente **Alpha Genesis**.
 3. Introduce tu token de acceso, crea tu cuenta y **guarda a buen recaudo tu frase de recuperación de 12 palabras**.
-4. Ajusta tus **consentimientos de privacidad** (puedes activar o apagar cuando quieras el puente remoto PC ↔ Móvil), elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
+4. Ajusta tus **consentimientos de privacidad** (puedes activar o apagar cuando quieras el puente remoto PC ↔ Móvil y el Director Anti-Burnout), elige tu carpeta de trabajo y empieza a hablar o escribirle a Alpha.
 
 ### En Android (Móvil)
-1. Si ya tienes `v0.1.8` o superior instalada, abre **Ajustes -> Móvil y App -> Buscar actualización -> Descargar e instalar `0.3.0`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.3.0.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
+1. Si ya tienes `v0.1.8` o superior instalada, abre **Ajustes -> Móvil y App -> Buscar actualización -> Descargar e instalar `0.4.0`** desde dentro de la propia app para actualizar encima sin desinstalar ni perder tus datos; si partes desde cero o desde una versión anterior a `0.1.8`, descarga **`Alpha-Mobile-0.4.0.apk`** desde **[Releases](https://github.com/alphaddiction/alphagenesis/releases/latest)**.
 2. Autoriza la instalación si Android te lo pide la primera vez.
 3. Escribe tu nombre y activa la aplicación con tu **token Alpha** *(al compartir el mismo token entre PC y móvil en planes multidispositivo se habilita automáticamente el puente en vivo PC ↔ Móvil)*.
-4. Empieza hablando directamente con el orbe en **Modo Voz**, activa si lo deseas la escucha en segundo plano diciendo **«Alpha…»**, y revisa la opción de **Batería sin restricciones** y **Memoria compartida** en *Ajustes*.
+4. Empieza hablando directamente con el orbe en **Modo Voz**, activa si lo deseas **Modo Sencillo** en *Ajustes* para lectura con letras grandes o la escucha en segundo plano diciendo **«Alpha…»**, y revisa las opciones de **Batería sin restricciones** y **Memoria compartida**.
 
 ---
 
 <p align="center">
   <strong>Alpha Genesis</strong> · Tecnología cercana, productividad real y control en tus manos.<br />
-  <sub>Alpha Genesis Lab · Versión actual v0.3.0</sub>
+  <sub>Alpha Genesis Lab · Versión actual v0.4.0</sub>
 </p>

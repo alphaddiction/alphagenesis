@@ -279,6 +279,12 @@ fun ControlSheet(
           checked = session.voicePrefs.highPrecisionCloudStt,
           onCheckedChange = { checked -> onUpdateVoicePrefs { it.copy(highPrecisionCloudStt = checked) } },
         )
+        SheetToggleRow(
+          title = "Modo Sencillo (Letra grande y botones claros)",
+          subtitle = "Pantalla ultra limpia para mayores o lectura rápida sin complicaciones",
+          checked = session.voicePrefs.easyModeEnabled,
+          onCheckedChange = { checked -> onUpdateVoicePrefs { it.copy(easyModeEnabled = checked) } },
+        )
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Text(
@@ -765,7 +771,7 @@ fun ControlSheet(
             "Puente PC ↔ Móvil (Pulse y Empresa)" to "Mira el estado de tu Windows en vivo, consulta archivos, pide capturas o descarga documentos de hasta 20 MB del PC directo al móvil para abrirlos o compartirlos por WhatsApp o Correo.",
             "Reuniones y Resumen del día" to "Dicta notas de una reunión para extraer decisiones y tareas (exportables a Word/PDF, Notion o Calendar) y escucha tu Resumen del día.",
             "Llamadas Dual-SIM, Post-Llamada y Compartir" to "Llama eligiendo SIM con confirmación, captura acuerdos en 1 toque tras colgar (Cápsula 15s), fija el Widget rápido en tu pantalla, comparte fotos/tickets para apuntarlos en Excel del PC y usa WhatsApp bajo confirmación.",
-            "Lienzo Vivo, Cadenas y Seguridad" to "Interactúa con calculadoras, checklists y Kanban dentro del chat, encadena pasos en 1 frase y mantén cifrado KeyStore AES-256-GCM y Botón de Emergencia. No abre archivos de sistema/ejecutables ni sustituye a médicos."
+            "Lienzo Vivo, Modo Sencillo y Seguridad" to "Interactúa con checklists y Kanban en el chat, activa Modo Sencillo con botones gigantes y letra grande en 1 toque, usa Anti-Burnout/Bóveda cifrada en PC y mantén KeyStore AES-256-GCM y Emergencia."
           ).forEach { (itemTitle, itemBody) ->
             Column(
               modifier =

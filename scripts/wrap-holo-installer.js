@@ -249,6 +249,52 @@ async function rebuildBlockMapAndUpdateInfo(exePath, existingUpdateInfo) {
   return resolvedInfo;
 }
 
+async function trySignAuthenticodeIfConfigured(exePath) {
+  const cscLink = String(process.env.CSC_LINK || process.env.WIN_CSC_LINK || '').trim();
+  const cscPass = String(process.env.CSC_KEY_PASSWORD || process.env.WIN_CSC_KEY_PASSWORD || '').trim();
+  if (!cscLink || !fs.existsSync(cscLink)) {
+    return { signed: false, reason: 'no_cert' };
+  }
+
+  const sdkRoots = [
+    'C:\\Program Files (x86)\\Windows Kits\\10\\bin',
+    'C:\\Program Files\\Windows Kits\\10\\bin'
+  ];
+  let signtoolPath = null;
+  for (const base of sdkRoots) {
+    if (!fs.existsSync(base)) continue;
+    const versions = fs.readdirSync(base).filter((d) => /^\d+\./.test(d)).sort().reverse();
+    for (const v of versions) {
+      const candidate = path.join(base, v, 'x64', 'signtool.exe');
+      if (fs.existsSync(candidate)) {
+        signtoolPath = candidate;
+        break;
+      }
+    }
+    if (signtoolPath) break;
+  }
+  if (!signtoolPath) {
+    console.warn('[HoloInstaller] CSC_LINK presente pero no se encontró signtool.exe en el SDK.');
+    return { signed: false, reason: 'no_signtool' };
+  }
+
+  const args = [
+    'sign',
+    '/f',
+    cscLink,
+    ...(cscPass ? ['/p', cscPass] : []),
+    '/fd',
+    'SHA256',
+    '/tr',
+    'http://timestamp.digicert.com',
+    '/td',
+    'SHA256',
+    exePath
+  ];
+  execFileSync(signtoolPath, args, { stdio: 'inherit' });
+  return { signed: true, signtoolPath };
+}
+
 async function artifactBuildCompleted(event) {
   if (!event || !event.file) return;
   const filePath = String(event.file);
@@ -289,6 +335,11 @@ async function artifactBuildCompleted(event) {
 
     moveFileSyncSafe(filePath, payloadBackupPath);
     assembleSfxExecutable(stubExePath, payloadBackupPath, filePath);
+
+    const signOutcome = await trySignAuthenticodeIfConfigured(filePath);
+    if (signOutcome.signed) {
+      console.log('[HoloInstaller] Firma Authenticode SHA-256 aplicada al instalador Holo-HUD.');
+    }
 
     const updated = await rebuildBlockMapAndUpdateInfo(filePath, event.updateInfo);
     const sizeMb = (updated.size / (1024 * 1024)).toFixed(1);

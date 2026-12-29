@@ -953,6 +953,29 @@ export class CapabilityPolicyEngine {
         };
       }
 
+      if (toolName === 'continuity_vault_manage') {
+        const op = String(args?.operation || 'meta').toLowerCase();
+        if (op === 'meta' || op === 'generate_phrase') {
+          return {
+            decision: 'allow',
+            allowSession: true,
+            riskReason: 'Consulta de estado de la Bóveda de Continuidad cifrada o generación de frase temporal.',
+            requiresConfirmation: false,
+            taintedTurn: tainted
+          };
+        }
+        return {
+          decision: 'confirm',
+          allowSession: false,
+          riskReason:
+            op === 'unlock'
+              ? 'Descifrar la Bóveda de Continuidad Digital con tu frase secreta requiere confirmación puntual.'
+              : 'Sellar/sobrescribir la Bóveda de Continuidad Digital requiere confirmación puntual.',
+          requiresConfirmation: true,
+          taintedTurn: tainted
+        };
+      }
+
       if (toolName === 'scheduled_mission_manage' || toolName === 'custom_skill_manage') {
         const op = String(args?.operation || 'list').toLowerCase();
         if (op === 'list' || (toolName === 'custom_skill_manage' && op === 'run')) {

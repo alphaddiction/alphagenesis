@@ -30,6 +30,7 @@ export interface UserConsents {
   persistentMemory: boolean;
   adaptiveUserModel: boolean;
   emotionalAdaptation?: boolean;
+  antiBurnoutEnabled?: boolean;
   voiceProsodyAnalysis?: boolean;
   voiceSpeakerVerification?: boolean;
   cloudFallback: boolean;
@@ -419,6 +420,10 @@ export function HelpConsentsModal({
                     {
                       title: 'Leer archivos, agenda, llamadas y WhatsApp bajo tu permiso',
                       desc: 'Arrastra PDFs o tickets para apuntarlos en Excel, dicta partes con fotos, automatiza envíos por WhatsApp (móvil o Business API), programa misiones y usa Dual-SIM o widget rápido en Android.'
+                    },
+                    {
+                      title: 'Bienestar Anti-Burnout, Bóveda de Continuidad y Modo Sencillo',
+                      desc: 'Recibe alertas opt-in si acumulas maratones de reuniones sin descansos (desactivable diciendo «Alpha no me controles»), protege tu legado digital cifrado AES-256-GCM con frase de 12 palabras y activa Modo Sencillo con botones gigantes y alta legibilidad.'
                     }
                   ].map((item) => (
                     <div key={item.title} className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 space-y-1">

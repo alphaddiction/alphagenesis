@@ -4099,6 +4099,69 @@ ipcMain.handle('shield-analyze', async (_event, payload) => {
   }
 });
 
+ipcMain.handle('wellbeing-audit-burnout', async (_event, payload) => {
+  try {
+    const { cfg } = resolveMainOfficeScope();
+    const { runLiveAntiBurnoutAudit } = require('../../core/wellbeing/anti-burnout-director');
+    const enabled = payload?.forceCheck === true ? true : Boolean(cfg?.userConsents?.antiBurnoutEnabled);
+    const result = await runLiveAntiBurnoutAudit({
+      enabled,
+      dateIso: payload?.dateIso ? String(payload.dateIso) : undefined
+    });
+    return { ok: true, result };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Error auditando bienestar anti-burnout' };
+  }
+});
+
+ipcMain.handle('continuity-vault-meta', async () => {
+  try {
+    const { continuityVaultService } = require('../../core/security-os/continuity-vault');
+    return { ok: true, meta: continuityVaultService.getMetadata() };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Error leyendo metadatos de bóveda' };
+  }
+});
+
+ipcMain.handle('continuity-vault-generate-phrase', async () => {
+  try {
+    const { generateRecoveryPhrase12 } = require('../../core/security-os/continuity-vault');
+    return { ok: true, phrase12Words: generateRecoveryPhrase12() };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Error generando frase de recuperación' };
+  }
+});
+
+ipcMain.handle('continuity-vault-seal', async (_event, payload) => {
+  try {
+    const { continuityVaultService } = require('../../core/security-os/continuity-vault');
+    const meta = continuityVaultService.sealContinuityVault({
+      phrase12Words: String(payload?.phrase12Words || ''),
+      payload: {
+        ownerName: String(payload?.ownerName || 'Propietario'),
+        trustedContactName: String(payload?.trustedContactName || ''),
+        trustedContactChannel: String(payload?.trustedContactChannel || ''),
+        emergencyInstructions: String(payload?.emergencyInstructions || ''),
+        activeAccounts: Array.isArray(payload?.activeAccounts) ? payload.activeAccounts : [],
+        recurringObligations: Array.isArray(payload?.recurringObligations) ? payload.recurringObligations : []
+      }
+    });
+    return { ok: true, meta };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Error sellando bóveda de continuidad' };
+  }
+});
+
+ipcMain.handle('continuity-vault-unlock', async (_event, payload) => {
+  try {
+    const { continuityVaultService } = require('../../core/security-os/continuity-vault');
+    const unlocked = continuityVaultService.unlockContinuityVault(String(payload?.phrase12Words || ''));
+    return { ok: true, payload: unlocked };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'No se pudo descifrar la bóveda' };
+  }
+});
+
 ipcMain.handle('window-control', async (event, mode) => {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (mode === 'minimize') {

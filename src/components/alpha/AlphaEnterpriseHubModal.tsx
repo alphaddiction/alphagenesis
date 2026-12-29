@@ -2,11 +2,13 @@
 
 import { useEffect, useState } from 'react';
 import {
+  Activity,
   BookOpen,
   Check,
   Clock,
   Cpu,
   History,
+  Lock,
   Play,
   Plus,
   RotateCcw,
@@ -18,7 +20,7 @@ import {
 
 export interface AlphaEnterpriseHubModalProps {
   isOpen: boolean;
-  initialTab?: 'academy' | 'timemachine' | 'missions' | 'skills' | 'shields';
+  initialTab?: 'academy' | 'timemachine' | 'missions' | 'skills' | 'shields' | 'continuity';
   onClose: () => void;
   onNotify?: (msg: string) => void;
 }
@@ -29,7 +31,7 @@ export default function AlphaEnterpriseHubModal({
   onClose,
   onNotify
 }: AlphaEnterpriseHubModalProps) {
-  const [tab, setTab] = useState<'academy' | 'timemachine' | 'missions' | 'skills' | 'shields'>(initialTab);
+  const [tab, setTab] = useState<'academy' | 'timemachine' | 'missions' | 'skills' | 'shields' | 'continuity'>(initialTab);
 
   // Academy State
   const [courses, setCourses] = useState<any[]>([]);
@@ -65,17 +67,32 @@ export default function AlphaEnterpriseHubModal({
   const [shieldSender, setShieldSender] = useState('');
   const [shieldOutput, setShieldOutput] = useState<any>(null);
 
+  // Tanda 6: Bienestar Anti-Burnout + Bóveda de Continuidad CIFRADA
+  const [burnoutAudit, setBurnoutAudit] = useState<any>(null);
+  const [burnoutLoading, setBurnoutLoading] = useState(false);
+  const [vaultMeta, setVaultMeta] = useState<any>(null);
+  const [vaultPhrase, setVaultPhrase] = useState('');
+  const [vaultOwner, setVaultOwner] = useState('');
+  const [vaultContact, setVaultContact] = useState('');
+  const [vaultContactChannel, setVaultContactChannel] = useState('');
+  const [vaultInstructions, setVaultInstructions] = useState('');
+  const [vaultAccountsText, setVaultAccountsText] = useState('');
+  const [vaultObligationsText, setVaultObligationsText] = useState('');
+  const [vaultUnlockedData, setVaultUnlockedData] = useState<any>(null);
+  const [vaultFeedback, setVaultFeedback] = useState('');
+
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
 
   const loadAll = async () => {
     try {
-      const [acRes, tmRes, miRes, skRes] = await Promise.all([
+      const [acRes, tmRes, miRes, skRes, cvRes] = await Promise.all([
         window.alphaAPI?.academyList?.(),
         window.alphaAPI?.timeMachineList?.({ limit: 30 }),
         window.alphaAPI?.missionsList?.(),
-        window.alphaAPI?.customSkillsList?.()
+        window.alphaAPI?.customSkillsList?.(),
+        window.alphaAPI?.continuityVaultMeta?.()
       ]);
       if (acRes?.ok) {
         setCourses(acRes.courses || []);
@@ -84,6 +101,7 @@ export default function AlphaEnterpriseHubModal({
       if (tmRes?.ok) setSnapshots(tmRes.snapshots || []);
       if (miRes?.ok) setMissions(miRes.missions || []);
       if (skRes?.ok) setSkills(skRes.skills || []);
+      if (cvRes?.ok) setVaultMeta(cvRes.meta || null);
     } catch {}
   };
 
@@ -255,7 +273,8 @@ export default function AlphaEnterpriseHubModal({
             { id: 'timemachine', label: `Máquina del Tiempo (${snapshots.length})`, icon: History },
             { id: 'missions', label: `Misiones Vivas (${missions.filter((m) => m.enabled).length})`, icon: Clock },
             { id: 'skills', label: `Auto-Skills (${skills.length})`, icon: Cpu },
-            { id: 'shields', label: 'Escudos y Radar', icon: ShieldCheck }
+            { id: 'shields', label: 'Escudos y Radar', icon: ShieldCheck },
+            { id: 'continuity', label: 'Continuidad y Salud', icon: Activity }
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -686,6 +705,233 @@ export default function AlphaEnterpriseHubModal({
                   {JSON.stringify(shieldOutput, null, 2)}
                 </pre>
               )}
+            </div>
+          )}
+
+          {tab === 'continuity' && (
+            <div className="space-y-5">
+              {/* Director Anti-Burnout */}
+              <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.04] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-emerald-300 font-mono flex items-center gap-1.5">
+                      <Activity className="w-4 h-4" />
+                      Director Anti-Burnout y Ritmo de Energía (Opt-in Local)
+                    </div>
+                    <p className="text-[11px] text-gray-300 mt-0.5">
+                      Analiza bloques seguidos en Google Calendar y recordatorios para proponer descansos reales sin tocar tu agenda sin permiso.
+                      Di &ldquo;Alpha no me controles&rdquo; en cualquier momento para desactivarlo.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={burnoutLoading}
+                    onClick={async () => {
+                      setBurnoutLoading(true);
+                      try {
+                        const res = await window.alphaAPI?.wellbeingAuditBurnout?.({ forceCheck: true });
+                        if (res?.ok) setBurnoutAudit(res.result);
+                      } finally {
+                        setBurnoutLoading(false);
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-400/40 text-emerald-100 font-bold text-[11px]"
+                  >
+                    {burnoutLoading ? 'Analizando jornada...' : 'Analizar Carga de Hoy'}
+                  </button>
+                </div>
+
+                {burnoutAudit && (
+                  <div className="p-3.5 rounded-xl bg-black/45 border border-white/10 space-y-2">
+                    <div className="flex flex-wrap gap-4 text-[11px] text-gray-200">
+                      <span>Nivel: <strong className="text-emerald-300 uppercase">{burnoutAudit.overloadLevel}</strong></span>
+                      <span>Citas hoy: <strong>{burnoutAudit.meetingCount}</strong></span>
+                      <span>Total programado: <strong>{burnoutAudit.totalScheduledMinutes} min</strong></span>
+                      <span>Racha continua máx.: <strong>{burnoutAudit.longestContinuousStreakMinutes} min</strong></span>
+                    </div>
+                    {Array.isArray(burnoutAudit.alerts) && burnoutAudit.alerts.length > 0 && (
+                      <ul className="list-disc pl-4 space-y-1 text-amber-200">
+                        {burnoutAudit.alerts.map((al: string, idx: number) => (
+                          <li key={idx}>{al}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {Array.isArray(burnoutAudit.breakProposals) && burnoutAudit.breakProposals.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="text-[11px] font-bold text-cyan-300">Descansos propuestos (solo sugerencia):</div>
+                        {burnoutAudit.breakProposals.map((bp: any, idx: number) => (
+                          <div key={idx} className="p-2 rounded-lg bg-white/[0.03] border border-white/10 text-[11px] text-gray-200">
+                            <span className="font-bold text-white">{bp.title}</span> ({bp.durationMinutes} min) — {bp.reason}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Bóveda de Continuidad / Legado Digital Cifrado */}
+              <div className="p-4 rounded-xl border border-purple-500/30 bg-purple-500/[0.04] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-purple-200 font-mono flex items-center gap-1.5">
+                      <Lock className="w-4 h-4 text-purple-300" />
+                      Bóveda de Continuidad / Legado Digital Cifrado (AES-256-GCM)
+                    </div>
+                    <p className="text-[11px] text-gray-300 mt-0.5">
+                      Tu información operativa crítica se cifra localmente con scrypt + AES-256-GCM usando una frase secreta de 12 palabras.
+                      Cero secretos en texto plano en disco.
+                    </p>
+                  </div>
+                  <div className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-black/40 border border-white/10 text-cyan-200">
+                    {vaultMeta?.configured
+                      ? `Sellada (${vaultMeta.vaultId}) · Contacto: ${vaultMeta.trustedContactName || 'N/D'}`
+                      : 'Sin bóveda sellada todavía'}
+                  </div>
+                </div>
+
+                {vaultFeedback && (
+                  <div className="px-3 py-2 rounded-lg bg-black/50 border border-white/15 text-[11px] text-amber-200">
+                    {vaultFeedback}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="space-y-2 p-3 rounded-xl bg-black/30 border border-white/10">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-white">1. Sellar o Actualizar Bóveda</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const r = await window.alphaAPI?.continuityVaultGeneratePhrase?.();
+                          if (r?.ok && r.phrase12Words) {
+                            setVaultPhrase(r.phrase12Words);
+                            setVaultFeedback('Frase de 12 palabras generada. Cópiala en papel o lugar físico seguro antes de sellar.');
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-purple-600/30 hover:bg-purple-600/50 border border-purple-400/40 text-[10px] font-bold text-white"
+                      >
+                        Generar Frase 12 Palabras
+                      </button>
+                    </div>
+                    <input
+                      value={vaultPhrase}
+                      onChange={(e) => setVaultPhrase(e.target.value)}
+                      placeholder="Frase secreta de 12 palabras..."
+                      className="w-full px-3 py-2 rounded-lg bg-black/50 border border-white/15 text-amber-200 font-mono text-[11px]"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        value={vaultOwner}
+                        onChange={(e) => setVaultOwner(e.target.value)}
+                        placeholder="Tu nombre"
+                        className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white"
+                      />
+                      <input
+                        value={vaultContact}
+                        onChange={(e) => setVaultContact(e.target.value)}
+                        placeholder="Persona de confianza"
+                        className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white"
+                      />
+                    </div>
+                    <input
+                      value={vaultContactChannel}
+                      onChange={(e) => setVaultContactChannel(e.target.value)}
+                      placeholder="Teléfono o email de la persona de confianza"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white"
+                    />
+                    <textarea
+                      value={vaultAccountsText}
+                      onChange={(e) => setVaultAccountsText(e.target.value)}
+                      placeholder="Cuentas clave (1 por línea: Servicio | Pista/Email | Dónde recuperar)"
+                      rows={2}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white"
+                    />
+                    <textarea
+                      value={vaultObligationsText}
+                      onChange={(e) => setVaultObligationsText(e.target.value)}
+                      placeholder="Obligaciones/Pagos recurrentes (1 por línea: Concepto | Proveedor | Nota)"
+                      rows={2}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white"
+                    />
+                    <textarea
+                      value={vaultInstructions}
+                      onChange={(e) => setVaultInstructions(e.target.value)}
+                      placeholder="Instrucciones claras paso a paso en caso de emergencia..."
+                      rows={2}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const activeAccounts = vaultAccountsText
+                          .split(/\r?\n/)
+                          .map((l) => l.trim())
+                          .filter(Boolean)
+                          .map((l) => {
+                            const [service = '', identifierOrHint = '', recoveryLocation = ''] = l.split('|').map((s) => s.trim());
+                            return { service, identifierOrHint, recoveryLocation };
+                          });
+                        const recurringObligations = vaultObligationsText
+                          .split(/\r?\n/)
+                          .map((l) => l.trim())
+                          .filter(Boolean)
+                          .map((l) => {
+                            const [concept = '', provider = '', notes = ''] = l.split('|').map((s) => s.trim());
+                            return { concept, provider, notes };
+                          });
+                        const res = await window.alphaAPI?.continuityVaultSeal?.({
+                          phrase12Words: vaultPhrase,
+                          ownerName: vaultOwner || 'Propietario',
+                          trustedContactName: vaultContact,
+                          trustedContactChannel: vaultContactChannel,
+                          emergencyInstructions: vaultInstructions,
+                          activeAccounts,
+                          recurringObligations
+                        });
+                        if (res?.ok) {
+                          setVaultMeta(res.meta);
+                          setVaultFeedback('Bóveda cifrada y sellada con éxito. Guarda la frase en un lugar seguro.');
+                          onNotify?.('Bóveda de Continuidad sellada.');
+                        } else {
+                          setVaultFeedback(res?.error || 'Error sellando la bóveda.');
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-lg bg-gradient-to-r from-purple-600 to-cyan-600 text-white font-bold"
+                    >
+                      Sellar Bóveda Cifrada (AES-256-GCM)
+                    </button>
+                  </div>
+
+                  <div className="space-y-2 p-3 rounded-xl bg-black/30 border border-white/10">
+                    <div className="font-bold text-white">2. Abrir / Verificar con Frase de 12 Palabras</div>
+                    <p className="text-[11px] text-gray-400">
+                      Solo se descifra temporalmente en pantalla cuando introduces tu frase exacta.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setVaultUnlockedData(null);
+                        const res = await window.alphaAPI?.continuityVaultUnlock?.({ phrase12Words: vaultPhrase });
+                        if (res?.ok) {
+                          setVaultUnlockedData(res.payload);
+                          setVaultFeedback('Bóveda descifrada en memoria temporal.');
+                        } else {
+                          setVaultFeedback(res?.error || 'Frase incorrecta.');
+                        }
+                      }}
+                      className="px-3 py-2 rounded-lg bg-cyan-600/30 hover:bg-cyan-600/50 border border-cyan-400/40 text-cyan-100 font-bold"
+                    >
+                      Descifrar con la Frase Escrita
+                    </button>
+                    {vaultUnlockedData && (
+                      <pre className="p-3 rounded-lg bg-black/60 border border-emerald-500/30 text-[11px] text-emerald-200 max-h-64 overflow-y-auto whitespace-pre-wrap">
+                        {JSON.stringify(vaultUnlockedData, null, 2)}
+                      </pre>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </div>

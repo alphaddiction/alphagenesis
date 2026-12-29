@@ -43,6 +43,7 @@ data class VoicePreferences(
   val autoSendWhatsAppAccessibility: Boolean = false,
   val postCallCapsuleEnabled: Boolean = true,
   val drivingModeEnabled: Boolean = false,
+  val easyModeEnabled: Boolean = false,
 )
 
 @Serializable

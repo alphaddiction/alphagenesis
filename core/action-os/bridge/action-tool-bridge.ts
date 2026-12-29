@@ -26,6 +26,11 @@ import { customSkillsRegistry } from '../skills/custom-skills-registry';
 import { academyStore } from '../../knowledge/academy-store';
 import { timeMachineService } from '../../security-os/time-machine';
 import {
+  continuityVaultService,
+  generateRecoveryPhrase12
+} from '../../security-os/continuity-vault';
+import { runLiveAntiBurnoutAudit } from '../../wellbeing/anti-burnout-director';
+import {
   auditContractDiff,
   crossCheckContradictions,
   scanPhishingAndIban,
@@ -1730,6 +1735,37 @@ export class ActionToolBridge {
             keys: { type: 'STRING' }
           },
           required: ['action']
+        }
+      },
+      {
+        name: 'wellbeing_anti_burnout_audit',
+        description:
+          'Director Anti-Burnout (Opt-in): analiza la carga de citas en Google Calendar y recordatorios del día para detectar maratones sin pausas y proponer bloques de descanso saludables.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            dateIso: { type: 'STRING', description: 'Fecha YYYY-MM-DD a auditar (opcional, por defecto hoy).' },
+            forceCheck: { type: 'BOOLEAN', description: 'Opcional si el usuario lo pidió expresamente en este turno.' }
+          }
+        }
+      },
+      {
+        name: 'continuity_vault_manage',
+        description:
+          'Bóveda de Continuidad / Legado Digital Cifrado (AES-256-GCM): consulta metadatos ("meta"), genera frase de 12 palabras ("generate_phrase"), sella ("seal") o descifra con la frase secreta ("unlock").',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            operation: { type: 'STRING', description: '"meta", "generate_phrase", "seal", "unlock".' },
+            phrase12Words: { type: 'STRING', description: 'Frase secreta de recuperación (12 palabras).' },
+            ownerName: { type: 'STRING' },
+            trustedContactName: { type: 'STRING' },
+            trustedContactChannel: { type: 'STRING' },
+            emergencyInstructions: { type: 'STRING' },
+            activeAccounts: { type: 'ARRAY', items: { type: 'OBJECT' } },
+            recurringObligations: { type: 'ARRAY', items: { type: 'OBJECT' } }
+          },
+          required: ['operation']
         }
       }
     );
@@ -4554,6 +4590,56 @@ export class ActionToolBridge {
             toolName
           });
           break;
+        }
+
+        case 'wellbeing_anti_burnout_audit': {
+          const cfgMgr = serviceRegistry.has('core:config-manager')
+            ? serviceRegistry.get<any>('core:config-manager')
+            : null;
+          const antiBurnoutOptIn =
+            cfgMgr?.get?.('userConsents')?.antiBurnoutEnabled === true ||
+            Boolean(toolArgs?.forceCheck);
+          const userId = await this.resolveActiveUserId();
+          result = await runLiveAntiBurnoutAudit({
+            enabled: antiBurnoutOptIn,
+            dateIso: toolArgs?.dateIso ? String(toolArgs.dateIso) : undefined,
+            userId
+          });
+          break;
+        }
+
+        case 'continuity_vault_manage': {
+          const op = String(toolArgs?.operation || 'meta').toLowerCase();
+          if (op === 'meta') {
+            result = continuityVaultService.getMetadata();
+            break;
+          }
+          if (op === 'generate_phrase') {
+            result = {
+              phrase12Words: generateRecoveryPhrase12(),
+              note: 'Guarda esta frase en papel o lugar seguro fuera del ordenador. Sin ella no podrá abrirse la bóveda.'
+            };
+            break;
+          }
+          if (op === 'seal') {
+            result = continuityVaultService.sealContinuityVault({
+              phrase12Words: String(toolArgs?.phrase12Words || ''),
+              payload: {
+                ownerName: String(toolArgs?.ownerName || 'Propietario'),
+                trustedContactName: String(toolArgs?.trustedContactName || ''),
+                trustedContactChannel: String(toolArgs?.trustedContactChannel || ''),
+                emergencyInstructions: String(toolArgs?.emergencyInstructions || ''),
+                activeAccounts: Array.isArray(toolArgs?.activeAccounts) ? toolArgs.activeAccounts : [],
+                recurringObligations: Array.isArray(toolArgs?.recurringObligations) ? toolArgs.recurringObligations : []
+              }
+            });
+            break;
+          }
+          if (op === 'unlock') {
+            result = continuityVaultService.unlockContinuityVault(String(toolArgs?.phrase12Words || ''));
+            break;
+          }
+          throw new Error(`Operación de Bóveda de Continuidad no soportada: "${op}".`);
         }
 
         default:

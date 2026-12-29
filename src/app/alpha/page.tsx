@@ -170,7 +170,7 @@ export default function AlphaStandalonePage() {
   const [showMeetingsModal, setShowMeetingsModal] = useState<boolean>(false);
   const [meetingsModalTab, setMeetingsModalTab] = useState<'meetings' | 'routines'>('meetings');
   const [showEnterpriseHubModal, setShowEnterpriseHubModal] = useState<boolean>(false);
-  const [enterpriseHubTab, setEnterpriseHubTab] = useState<'academy' | 'timemachine' | 'missions' | 'skills' | 'shields'>('academy');
+  const [enterpriseHubTab, setEnterpriseHubTab] = useState<'academy' | 'timemachine' | 'missions' | 'skills' | 'shields' | 'continuity'>('academy');
   const [pendingAcademyBadgeCount, setPendingAcademyBadgeCount] = useState<number>(0);
   const meetingCaptureResolverRef = useRef<((transcript: string) => void) | null>(null);
 
@@ -365,6 +365,7 @@ export default function AlphaStandalonePage() {
   const [newTokenNote, setNewTokenNote] = useState<string>('');
   const [newTokenSingleUse, setNewTokenSingleUse] = useState<boolean>(true);
   const [remoteBridgeEnabled, setRemoteBridgeEnabled] = useState<boolean>(true);
+  const [easyModeEnabled, setEasyModeEnabled] = useState<boolean>(false);
   const [remoteBridgeStatus, setRemoteBridgeStatus] = useState<any>(null);
   const [creatorAuthority, setCreatorAuthority] = useState<any>(null);
   const [notionTokenInput, setNotionTokenInput] = useState<string>('');
@@ -531,6 +532,7 @@ export default function AlphaStandalonePage() {
     persistentMemory: true,
     adaptiveUserModel: true,
     emotionalAdaptation: false,
+    antiBurnoutEnabled: false,
     voiceProsodyAnalysis: false,
     voiceSpeakerVerification: false,
     cloudFallback: true,
@@ -609,6 +611,7 @@ export default function AlphaStandalonePage() {
     localAiEndpoint?: string;
     developerMode?: boolean;
     soundEnabled?: boolean;
+    easyModeEnabled?: boolean;
     voiceShortcut?: string;
     wakeWord?: string;
     stopWord?: string;
@@ -745,6 +748,7 @@ export default function AlphaStandalonePage() {
           setCloudGatewayTokenConfigured(Boolean(cfg.cloudGatewayTokenConfigured));
           setCloudGatewayTokenPreview(cfg.cloudGatewayTokenPreview || '');
           setRemoteBridgeEnabled(cfg.remoteBridgeEnabled !== false);
+          setEasyModeEnabled(Boolean(cfg.easyModeEnabled));
           window.alphaAPI?.remoteBridgeGetStatus?.().then(setRemoteBridgeStatus).catch(() => {});
           setVaultStatus(cfg.vaultStatus || null);
           setUpdateFeedUrl(cfg.updateFeedUrl || 'https://github.com/alphaddiction/alphagenesis/releases/latest/download');
@@ -3999,6 +4003,35 @@ export default function AlphaStandalonePage() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setEnterpriseHubTab('continuity');
+                    setShowEnterpriseHubModal(true);
+                  }}
+                  title="Director Anti-Burnout (Opt-in) y Bóveda de Continuidad Cifrada"
+                  className="px-2.5 py-2 rounded-xl border bg-white/[0.02] border-white/10 text-gray-300 hover:border-emerald-400/40 hover:text-white text-[10px] font-mono font-bold uppercase tracking-wider transition-all flex items-center gap-1.5"
+                >
+                  <Activity className="w-3.5 h-3.5 text-emerald-300" />
+                  <span>Salud</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextEasy = !easyModeEnabled;
+                    setEasyModeEnabled(nextEasy);
+                    window.alphaAPI?.saveConfig?.({ easyModeEnabled: nextEasy }).catch(() => {});
+                  }}
+                  title="Modo Sencillo Ultra-Limpio: letras grandes, alto contraste y botones claros"
+                  className={`px-2.5 py-2 rounded-xl border text-[10px] font-mono font-bold uppercase tracking-wider transition-all flex items-center gap-1.5 ${
+                    easyModeEnabled
+                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.25)]'
+                      : 'bg-white/[0.02] border-white/10 text-gray-300 hover:border-emerald-400/35 hover:text-white'
+                  }`}
+                >
+                  <CheckCircle className="w-3.5 h-3.5 text-emerald-300" />
+                  <span>{easyModeEnabled ? 'Salir Sencillo' : 'Modo Sencillo'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setIsJarvisMode((v) => !v)}
                   title={isJarvisMode ? "Volver al modo Chat con texto" : "Activar Modo Voz (100% voz sin texto)"}
                   className={`px-3 py-2 rounded-xl border text-[10px] font-mono font-bold uppercase tracking-wider transition-all duration-300 flex items-center gap-1.5 ${
@@ -4058,7 +4091,7 @@ export default function AlphaStandalonePage() {
                   : 'text-gray-400 bg-white/[0.02] border-white/5 hover:border-white/15'
               }`}
             >
-              <span>v{appUpdateState?.currentVersion || systemUpdateInfo?.currentVersion || '0.1.0'}</span>
+              <span>v{appUpdateState?.currentVersion || systemUpdateInfo?.currentVersion || '0.4.0'}</span>
               {(appUpdateState?.status === 'available' || appUpdateState?.status === 'downloaded') && (
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
               )}
@@ -4083,8 +4116,150 @@ export default function AlphaStandalonePage() {
 
         {/* Tab Contents */}
         <div className="flex-1 overflow-y-auto p-8 relative flex flex-col">
+          {/* MODO SENCILLO ULTRA-LIMPIO (Mayores y accesibilidad visual en Windows) */}
+          {activeTab === 'chat' && easyModeEnabled && (
+            <div className="max-w-4xl w-full mx-auto flex-1 flex flex-col justify-between gap-6">
+              <div className="p-5 rounded-2xl bg-[#0b0d1b] border-2 border-emerald-400/50 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-2xl font-black text-white tracking-tight">
+                    Hola {username || 'amigo'}, ¿en qué te ayudo ahora?
+                  </h2>
+                  <p className="text-sm text-emerald-200 mt-1">
+                    Modo Sencillo activo · Letra grande, alto contraste y pasos claros.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEasyModeEnabled(false);
+                    window.alphaAPI?.saveConfig?.({ easyModeEnabled: false }).catch(() => {});
+                  }}
+                  className="px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 border-2 border-white/30 text-sm font-bold text-white"
+                >
+                  Volver a Modo Normal
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <button
+                  type="button"
+                  disabled={isTranscribing}
+                  onClick={async () => {
+                    if (isTranscribing) return;
+                    if (isListening) shouldRearmMicRef.current = false;
+                    await voiceManager.toggleListening();
+                  }}
+                  className={`p-5 rounded-2xl border-2 text-left transition-all flex flex-col gap-2 ${
+                    isListening
+                      ? 'bg-rose-600/35 border-rose-400 text-white animate-pulse'
+                      : 'bg-indigo-600/30 hover:bg-indigo-600/45 border-indigo-400/60 text-white'
+                  }`}
+                >
+                  <Mic className="w-7 h-7 text-cyan-300" />
+                  <span className="text-lg font-extrabold">{isListening ? 'Dejar de Escuchar' : 'Hablar con Alpha'}</span>
+                  <span className="text-xs text-gray-200">Pulsa y di lo que necesitas en voz alta</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const lastAlpha = [...messages].reverse().find((m) => m.role === 'assistant' && m.content);
+                    if (lastAlpha) void voiceManager.speak(lastAlpha.content);
+                  }}
+                  className="p-5 rounded-2xl border-2 bg-cyan-600/20 hover:bg-cyan-600/35 border-cyan-400/50 text-left text-white transition-all flex flex-col gap-2"
+                >
+                  <Volume2 className="w-7 h-7 text-cyan-300" />
+                  <span className="text-lg font-extrabold">Repetir Respuesta</span>
+                  <span className="text-xs text-gray-200">Lee en voz alta el último mensaje</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isTyping || Boolean(emergencyState?.frozen)}
+                  onClick={() => void handleSendMessage('Hazme un resumen muy claro y sencillo de lo que tengo pendiente hoy.')}
+                  className="p-5 rounded-2xl border-2 bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/55 text-left text-white transition-all flex flex-col gap-2 disabled:opacity-40"
+                >
+                  <Sun className="w-7 h-7 text-amber-300" />
+                  <span className="text-lg font-extrabold">Resumen de Hoy</span>
+                  <span className="text-xs text-gray-200">Citas, avisos y tareas importantes</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEnterpriseHubTab('continuity');
+                    setShowEnterpriseHubModal(true);
+                  }}
+                  className="p-5 rounded-2xl border-2 bg-emerald-600/20 hover:bg-emerald-600/35 border-emerald-400/50 text-left text-white transition-all flex flex-col gap-2"
+                >
+                  <Activity className="w-7 h-7 text-emerald-300" />
+                  <span className="text-lg font-extrabold">Salud y Legado</span>
+                  <span className="text-xs text-gray-200">Descansos y Bóveda cifrada</span>
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-[220px] max-h-[380px] overflow-y-auto space-y-4 p-4 rounded-2xl bg-[#070914] border border-white/15">
+                {messages.length === 0 ? (
+                  <p className="text-lg text-gray-300 text-center py-10">
+                    Aquí aparecerán nuestras respuestas con letra grande para leerlas sin esfuerzo.
+                  </p>
+                ) : (
+                  messages.slice(-4).map((msg, idx) => (
+                    <div
+                      key={idx}
+                      className={`p-4 rounded-2xl border-2 space-y-2 ${
+                        msg.role === 'assistant'
+                          ? 'bg-[#0e1326] border-cyan-400/40 text-white'
+                          : 'bg-purple-900/30 border-purple-400/40 text-purple-50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black uppercase tracking-wider text-cyan-300">
+                          {msg.role === 'assistant' ? 'Alpha dice:' : 'Tú dijiste:'}
+                        </span>
+                        {msg.role === 'assistant' && msg.content && (
+                          <button
+                            type="button"
+                            onClick={() => void voiceManager.speak(msg.content)}
+                            className="px-3 py-1 rounded-lg bg-cyan-500/25 border border-cyan-300/50 text-xs font-bold text-white"
+                          >
+                            Escuchar
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-lg leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="flex items-center gap-3 p-3 rounded-2xl bg-[#0b0d1b] border-2 border-white/25">
+                <input
+                  type="text"
+                  value={inputMessage}
+                  onChange={(e) => setInputMessage(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSendMessage();
+                    }
+                  }}
+                  placeholder="Escribe aquí con letras grandes lo que necesites..."
+                  className="flex-1 bg-transparent px-4 py-3 text-lg text-white placeholder-gray-400 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSendMessage()}
+                  className="px-7 py-4 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-600 text-black font-black text-lg hover:opacity-95"
+                >
+                  Enviar
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* A. CHAT TAB */}
-          {activeTab === 'chat' && isJarvisMode && (
+          {activeTab === 'chat' && !easyModeEnabled && isJarvisMode && (
             <div className="flex-1 flex flex-col items-center justify-center relative h-full select-none">
               {/* Fondo radial reactivo estilo Jarvis */}
               <div className="relative flex items-center justify-center my-6">
@@ -4247,7 +4422,7 @@ export default function AlphaStandalonePage() {
             </div>
           )}
 
-          {activeTab === 'chat' && !isJarvisMode && (
+          {activeTab === 'chat' && !easyModeEnabled && !isJarvisMode && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 flex-grow h-full overflow-hidden">
               {/* Chat Column (con zona Drag & Drop segura para documentos humanos) */}
               <div
@@ -7134,6 +7309,55 @@ export default function AlphaStandalonePage() {
                       }`}
                     >
                       {userConsents.emotionalAdaptation === true && userConsents.voiceProsodyAnalysis === true ? 'Desactivar' : 'Activar'}
+                    </button>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 flex items-center justify-between gap-3 md:col-span-2">
+                    <div>
+                      <div className="text-xs font-bold text-white font-mono">Director Anti-Burnout y Ritmo de Energía (Opt-in Local)</div>
+                      <div className="text-[10px] text-gray-400">
+                        {userConsents.antiBurnoutEnabled === true
+                          ? 'Activo (Opt-in): detecta bloques sin pausa en Calendar/recordatorios y propone descansos confirmados. Di «Alpha no me controles» para apagarlo al instante.'
+                          : 'Desactivado por defecto: Alpha nunca vigila ni interviene en tu horario salvo que lo actives aquí.'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void toggleUserConsentKey('antiBurnoutEnabled')}
+                      className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border shrink-0 ${
+                        userConsents.antiBurnoutEnabled === true
+                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                          : 'bg-white/5 border-white/15 text-gray-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {userConsents.antiBurnoutEnabled === true ? 'Desactivar' : 'Activar'}
+                    </button>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-[#05050a] border border-white/10 flex items-center justify-between gap-3 md:col-span-2">
+                    <div>
+                      <div className="text-xs font-bold text-white font-mono">Modo Sencillo Ultra-Limpio (Letra grande y botones claros)</div>
+                      <div className="text-[10px] text-gray-400">
+                        {easyModeEnabled
+                          ? 'Activo: muestra botones grandes, alto contraste y mensajes amplios para leer con máxima claridad.'
+                          : 'Desactivado: usa el panel estándar de trabajo con múltiples vistas.'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextVal = !easyModeEnabled;
+                        setEasyModeEnabled(nextVal);
+                        window.alphaAPI?.saveConfig?.({ easyModeEnabled: nextVal }).catch(() => {});
+                        addLog(`Modo Sencillo ${nextVal ? 'activado' : 'desactivado'}.`);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase border shrink-0 ${
+                        easyModeEnabled
+                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                          : 'bg-white/5 border-white/15 text-gray-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {easyModeEnabled ? 'Desactivar' : 'Activar'}
                     </button>
                   </div>
 

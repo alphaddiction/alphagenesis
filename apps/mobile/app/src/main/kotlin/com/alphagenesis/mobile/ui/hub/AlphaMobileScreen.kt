@@ -465,7 +465,20 @@ fun AlphaMobileScreen(
         )
       }
 
-      if (uiState.isVoiceMode) {
+      if (uiState.session.voicePrefs.easyModeEnabled) {
+        EasyModeMobileStage(
+          modifier = Modifier.weight(1f).fillMaxWidth().widthIn(max = 720.dp),
+          uiState = uiState,
+          voiceStageState = voiceStageState,
+          isListeningVoice = isListeningVoice,
+          speakingMessageId = speakingMessageId,
+          onToggleListening = onToggleListening,
+          onSendMessage = { prompt -> onSendMessage(prompt) },
+          onUpdateComposer = onUpdateComposer,
+          onToggleSpeakMessage = onToggleSpeakMessage,
+          onExitEasyMode = { onUpdateVoicePrefs { it.copy(easyModeEnabled = false) } },
+        )
+      } else if (uiState.isVoiceMode) {
         VoiceModeStage(
           modifier = Modifier.weight(1f).fillMaxWidth().widthIn(max = 720.dp),
           uiState = uiState,
@@ -3000,6 +3013,249 @@ private fun MeetingsBriefingModalSheet(
             }
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun EasyModeMobileStage(
+  modifier: Modifier = Modifier,
+  uiState: AlphaUiState,
+  voiceStageState: VoiceStageState,
+  isListeningVoice: Boolean,
+  speakingMessageId: String?,
+  onToggleListening: () -> Unit,
+  onSendMessage: (String?) -> Unit,
+  onUpdateComposer: (String) -> Unit,
+  onToggleSpeakMessage: (ChatMessage) -> Unit,
+  onExitEasyMode: () -> Unit,
+) {
+  val scrollState = rememberScrollState()
+  val lastReply = uiState.messages.lastOrNull { it.role == MessageRole.ASSISTANT && it.text.isNotBlank() }
+
+  Column(
+    modifier =
+      modifier
+        .padding(horizontal = 16.dp, vertical = 8.dp)
+        .verticalScroll(scrollState),
+    verticalArrangement = Arrangement.spacedBy(14.dp),
+  ) {
+    Row(
+      modifier =
+        Modifier.fillMaxWidth()
+          .clip(RoundedCornerShape(18.dp))
+          .background(AlphaEmerald.copy(alpha = 0.16f))
+          .border(1.5.dp, AlphaEmerald.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
+          .padding(horizontal = 16.dp, vertical = 14.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+        Text(
+          text = "Modo Sencillo activo",
+          color = TextPrimary,
+          fontSize = 19.sp,
+          fontWeight = FontWeight.ExtraBold,
+        )
+        Text(
+          text = "Letras grandes y botones claros",
+          color = TextSecondary,
+          fontSize = 13.5.sp,
+        )
+      }
+      OutlinedButton(
+        onClick = onExitEasyMode,
+        shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.5.dp, ObsidianBorder),
+      ) {
+        Text("Salir", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+      }
+    }
+
+    Button(
+      onClick = onToggleListening,
+      modifier = Modifier.fillMaxWidth().height(72.dp),
+      shape = RoundedCornerShape(20.dp),
+      colors =
+        ButtonDefaults.buttonColors(
+          containerColor = if (isListeningVoice) AlphaCoral else AlphaIndigo,
+        ),
+    ) {
+      Icon(
+        imageVector = if (isListeningVoice) Icons.Rounded.Stop else Icons.Rounded.Mic,
+        contentDescription = null,
+        tint = TextPrimary,
+        modifier = Modifier.size(28.dp),
+      )
+      Spacer(modifier = Modifier.width(12.dp))
+      val stateHint =
+        when (voiceStageState) {
+          VoiceStageState.LISTENING -> "Escuchando"
+          VoiceStageState.THINKING -> "Pensando"
+          VoiceStageState.SPEAKING -> "Hablando"
+          VoiceStageState.PAUSED_CALL -> "En llamada"
+          VoiceStageState.IDLE -> "Listo"
+        }
+      Text(
+        text =
+          if (isListeningVoice) "Dejar de escuchar ($stateHint)"
+          else "Hablar con Alpha ahora",
+        color = TextPrimary,
+        fontSize = 18.sp,
+        fontWeight = FontWeight.Bold,
+      )
+    }
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Button(
+        onClick = { if (lastReply != null) onToggleSpeakMessage(lastReply) },
+        enabled = lastReply != null,
+        modifier = Modifier.weight(1f).height(64.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = ObsidianCard),
+      ) {
+        Icon(
+          imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+          contentDescription = null,
+          tint = AlphaCyan,
+          modifier = Modifier.size(22.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Escuchar", color = TextPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+      }
+
+      Button(
+        onClick = { onSendMessage("Dime en palabras muy sencillas qué tengo hoy pendiente.") },
+        enabled = !uiState.isSending,
+        modifier = Modifier.weight(1f).height(64.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = ObsidianCard),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Psychology,
+          contentDescription = null,
+          tint = AlphaGold,
+          modifier = Modifier.size(22.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Mi día", color = TextPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+      }
+    }
+
+    Button(
+      onClick = { onSendMessage("Quiero hacer una llamada de teléfono, pregúntame a quién.") },
+      enabled = !uiState.isSending,
+      modifier = Modifier.fillMaxWidth().height(60.dp),
+      shape = RoundedCornerShape(18.dp),
+      colors = ButtonDefaults.buttonColors(containerColor = ObsidianElevated),
+    ) {
+      Icon(Icons.Rounded.Call, contentDescription = null, tint = AlphaEmerald, modifier = Modifier.size(22.dp))
+      Spacer(modifier = Modifier.width(10.dp))
+      Text("Hacer una llamada", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+    }
+
+    Column(
+      modifier =
+        Modifier.fillMaxWidth()
+          .clip(RoundedCornerShape(20.dp))
+          .background(ObsidianCard)
+          .border(1.dp, ObsidianBorder, RoundedCornerShape(20.dp))
+          .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Text(
+        text = "Última conversación",
+        color = AlphaCyan,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Bold,
+      )
+      val recent = uiState.messages.takeLast(4)
+      if (recent.isEmpty()) {
+        Text(
+          text = "Pulsa «Hablar con Alpha ahora» o escribe abajo con letras grandes.",
+          color = TextSecondary,
+          fontSize = 16.sp,
+          lineHeight = 23.sp,
+        )
+      } else {
+        recent.forEach { msg ->
+          val isAssistant = msg.role == MessageRole.ASSISTANT
+          Column(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (isAssistant) ObsidianElevated else AlphaIndigo.copy(alpha = 0.24f))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = if (isAssistant) "Alpha:" else "Tú:",
+                color = if (isAssistant) AlphaCyan else AlphaGold,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+              )
+              if (isAssistant && msg.text.isNotBlank()) {
+                OutlinedButton(
+                  onClick = { onToggleSpeakMessage(msg) },
+                  shape = RoundedCornerShape(10.dp),
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                  Text(
+                    text = if (speakingMessageId == msg.id) "Parar" else "Escuchar",
+                    color = TextPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+              }
+            }
+            Text(
+              text = msg.text,
+              color = TextPrimary,
+              fontSize = 16.5.sp,
+              lineHeight = 24.sp,
+            )
+          }
+        }
+      }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      OutlinedTextField(
+        value = uiState.composerText,
+        onValueChange = onUpdateComposer,
+        modifier = Modifier.fillMaxWidth(),
+        placeholder = { Text("Escribe aquí con letra grande...", color = TextMuted, fontSize = 16.sp) },
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextPrimary, fontSize = 17.sp),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+        keyboardActions = KeyboardActions(onSend = { onSendMessage(null) }),
+        colors =
+          OutlinedTextFieldDefaults.colors(
+            focusedTextColor = TextPrimary,
+            unfocusedTextColor = TextPrimary,
+            focusedBorderColor = AlphaCyan,
+            unfocusedBorderColor = ObsidianBorder,
+          ),
+      )
+      Button(
+        onClick = { onSendMessage(null) },
+        enabled = uiState.composerText.isNotBlank() && !uiState.isSending,
+        modifier = Modifier.fillMaxWidth().height(56.dp),
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = AlphaEmerald),
+      ) {
+        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = ObsidianVoid, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Enviar", color = ObsidianVoid, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
       }
     }
   }

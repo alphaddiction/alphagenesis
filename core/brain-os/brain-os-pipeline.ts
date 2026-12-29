@@ -354,6 +354,13 @@ export class BrainOS {
 
     // 2. Recuperar contexto histórico relevante desde Memory OS y User Model (respetando consentimientos)
     const userConsents = consentConfigManager?.get?.('userConsents');
+    if (/\b(?:alpha\s+no\s+me\s+controles|desactiva(?:r)?\s+anti[- ]?burnout)\b/i.test(message)) {
+      try {
+        if (consentConfigManager?.set) {
+          consentConfigManager.set('userConsents', { ...(userConsents || {}), antiBurnoutEnabled: false });
+        }
+      } catch {}
+    }
     const persistentMemoryAllowed = userConsents?.persistentMemory !== false;
     const adaptiveUserModelAllowed = userConsents?.adaptiveUserModel !== false;
     const emotionalAdaptationAllowed = userConsents?.emotionalAdaptation === true;
@@ -596,6 +603,7 @@ export class BrainOS {
         '- Si el usuario pide varias acciones concatenadas (ej. leer documento -> actualizar Excel -> redactar/enviar), agrúpalas con `chain_plan_execute` para pedir UNA sola confirmación global en lugar de múltiples diálogos.\n' +
         '- Si el usuario te corrige una preferencia o fija una regla de empresa y NO existe ya aprobada, puedes proponerla en su bandeja de revisión mediante `academy_manage_rules` (`operation="suggest"`), nunca dándola por aprobada hasta que la confirme.\n' +
         '- Para comparar contratos/presupuestos usa `audit_contract_diff`; para detectar fraudes bancarios o cambios de IBAN usa `verify_iban_and_phishing`; para decisiones estratégicas usa `council_three_perspectives`; para cartas oficiales/multas usa `translate_legal_fine_print`; para huecos de facturas o suscripciones usa `financial_radar_scan`; para restaurar archivos previos usa `office_time_machine_list` / `office_time_machine_diff` / `office_time_machine_undo`.\n' +
+        '- Para ritmo saludable / evitar maratones usa `wellbeing_anti_burnout_audit` (estrictamente opt-in; si el usuario dice "Alpha no me controles", respeta su decisión al instante). Para la Bóveda de Continuidad / Legado Digital cifrado con 12 palabras usa `continuity_vault_manage`.\n' +
         '- LIENZO VIVO INTERACTIVO: cuando el usuario necesite calcular hipotecas, presupuestos comparativos, checklists de viaje/obra o tableros Kanban visuales dentro del chat, añade al FINAL de tu respuesta exactamente UN bloque válido con el formato:\n' +
         '  [ALPHA_WIDGET|{"type":"calculator"|"comparison_table"|"checklist"|"kanban","title":"Título claro","inputs":[{"id":"precio","label":"Importe (€)","value":1200,"min":0,"max":50000,"step":50}],"formula":{"label":"Total con IVA (21%)","expr":"precio * 1.21","unit":"€"},"columns":["Concepto","Opción A","Opción B"],"rows":[["Mensualidad","29 €","49 €"]],"items":[{"text":"Revisar contrato","done":false}],"columnsKanban":{"Pendiente":["Tarea 1"],"En curso":[],"Hecho":[]}}]\n' +
         '  Incluye únicamente las claves del tipo elegido (JSON estricto en una sola línea dentro de `[ALPHA_WIDGET|...]`, nunca HTML ni scripts).\n';

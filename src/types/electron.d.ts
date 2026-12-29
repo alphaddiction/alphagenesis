@@ -86,6 +86,7 @@ export interface AlphaConfig {
   homeWorkspaceAuthorized?: boolean;
   homeWorkspaceRestrictedWarning?: boolean;
   soundEnabled?: boolean;
+  easyModeEnabled?: boolean;
   helpSeen?: boolean;
   userConsents?: {
     voiceCapture?: boolean;
@@ -96,6 +97,7 @@ export interface AlphaConfig {
     persistentMemory?: boolean;
     adaptiveUserModel?: boolean;
     emotionalAdaptation?: boolean;
+    antiBurnoutEnabled?: boolean;
     voiceProsodyAnalysis?: boolean;
     voiceSpeakerVerification?: boolean;
     cloudFallback?: boolean;
@@ -871,6 +873,27 @@ export interface AlphaAPI {
     kind: 'iban_phishing' | 'contract_diff' | 'contradictions' | 'legal_fine_print' | 'council';
     payload: Record<string, unknown>;
   }): Promise<{ ok: boolean; result?: any; error?: string }>;
+  wellbeingAuditBurnout?(payload?: { dateIso?: string; forceCheck?: boolean }): Promise<{
+    ok: boolean;
+    result?: any;
+    error?: string;
+  }>;
+  continuityVaultMeta?(): Promise<{ ok: boolean; meta?: any; error?: string }>;
+  continuityVaultGeneratePhrase?(): Promise<{ ok: boolean; phrase12Words?: string; error?: string }>;
+  continuityVaultSeal?(payload: {
+    phrase12Words: string;
+    ownerName: string;
+    trustedContactName: string;
+    trustedContactChannel: string;
+    emergencyInstructions: string;
+    activeAccounts: Array<{ service: string; identifierOrHint: string; recoveryLocation: string }>;
+    recurringObligations: Array<{ concept: string; provider: string; notes: string }>;
+  }): Promise<{ ok: boolean; meta?: any; error?: string }>;
+  continuityVaultUnlock?(payload: { phrase12Words: string }): Promise<{
+    ok: boolean;
+    payload?: any;
+    error?: string;
+  }>;
   selectDirectory(options?: { defaultPath?: string; title?: string }): Promise<string | null>;
   windowControl(mode: 'minimize' | 'hide-to-tray' | 'show'): Promise<boolean>;
   quitApp(): Promise<boolean>;

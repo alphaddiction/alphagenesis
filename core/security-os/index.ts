@@ -11,6 +11,7 @@ export * from './policy-engine';
 export * from './emergency-mode';
 export * from './document-finder';
 export * from './time-machine';
+export * from './continuity-vault';
 export * from './behavior-security-service';
 export * from './data-security-service';
 export * from './identity-security-service';
