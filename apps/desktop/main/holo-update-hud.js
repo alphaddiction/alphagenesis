@@ -116,7 +116,8 @@ class HoloUpdateHudWindow {
         show: true,
         webPreferences: {
           contextIsolation: true,
-          nodeIntegration: false
+          nodeIntegration: false,
+          sandbox: true
         }
       });
       this.win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(this.buildHtml())}`);

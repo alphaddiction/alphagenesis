@@ -123,9 +123,26 @@ interface IAuthStoreSchema {
   activeSession: IAuthSessionRecord | null;
 }
 
+export function computeLocalDeviceIdentity(): { deviceId: string; hostname: string } {
+  const hostname = os.hostname() || 'unknown-host';
+  let osUser = 'user';
+  try {
+    osUser = os.userInfo().username || 'user';
+  } catch {}
+  const raw = `${hostname}|${osUser}|${os.platform()}|${os.arch()}`;
+  const deviceId = `dev_${crypto.createHash('sha256').update(raw).digest('hex').slice(0, 12)}`;
+  return { deviceId, hostname };
+}
+
+export interface IAuthStorageCodec {
+  encrypt: (plainJson: string) => string;
+  decrypt: (cipherText: string) => string;
+}
+
 export class PreSessionAuthService {
   private static instance: PreSessionAuthService;
   private storageFilePath: string = '';
+  private storageCodec: IAuthStorageCodec | null = null;
   private memoryStore: IAuthStoreSchema = {
     accounts: {},
     tokens: {},
@@ -177,26 +194,48 @@ export class PreSessionAuthService {
   }
 
   private getDeviceContext(): { deviceId: string; hostname: string } {
-    const hostname = os.hostname() || 'unknown-host';
-    let osUser = 'user';
-    try {
-      osUser = os.userInfo().username || 'user';
-    } catch {}
-    const raw = `${hostname}|${osUser}|${os.platform()}|${os.arch()}`;
-    const deviceId = `dev_${crypto.createHash('sha256').update(raw).digest('hex').slice(0, 12)}`;
-    return { deviceId, hostname };
+    return computeLocalDeviceIdentity();
+  }
+
+  /**
+   * Permite inyectar un códec de cifrado en reposo (p. ej. Windows DPAPI / Electron safeStorage).
+   * Recarga el almacén desde disco si existe para descifrar o migrar copias heredadas.
+   */
+  public setStorageCodec(codec: IAuthStorageCodec | null): void {
+    this.storageCodec = codec || null;
+    if (this.storageCodec && this.storageFilePath && fs.existsSync(this.storageFilePath)) {
+      this.loadStore();
+    }
   }
 
   private loadStore(): IAuthStoreSchema {
     if (this.storageFilePath && fs.existsSync(this.storageFilePath)) {
       try {
         const raw = fs.readFileSync(this.storageFilePath, 'utf8');
-        const parsed = JSON.parse(raw || '{}');
+        let parsed: any = JSON.parse(raw || '{}');
+        let migratedFromPlain = false;
+        if (parsed && typeof parsed.authGateSealedV1 === 'string') {
+          if (!this.storageCodec) {
+            return this.memoryStore;
+          }
+          const decryptedJson = this.storageCodec.decrypt(parsed.authGateSealedV1);
+          parsed = JSON.parse(decryptedJson || '{}');
+        } else if (
+          this.storageCodec &&
+          parsed &&
+          typeof parsed === 'object' &&
+          (parsed.accounts || parsed.tokens || parsed.activeSession)
+        ) {
+          migratedFromPlain = true;
+        }
         this.memoryStore = {
           accounts: parsed.accounts || {},
           tokens: parsed.tokens || {},
           activeSession: parsed.activeSession || null
         };
+        if (migratedFromPlain) {
+          this.saveStore(this.memoryStore);
+        }
       } catch {
         // Mantener copia en memoria
       }
@@ -210,7 +249,18 @@ export class PreSessionAuthService {
     try {
       const dir = path.dirname(this.storageFilePath);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(this.storageFilePath, JSON.stringify(store, null, 2), 'utf8');
+      const plainJson = JSON.stringify(store, null, 2);
+      const serialized = this.storageCodec
+        ? JSON.stringify(
+            {
+              schemaVersion: 1,
+              authGateSealedV1: this.storageCodec.encrypt(plainJson)
+            },
+            null,
+            2
+          )
+        : plainJson;
+      fs.writeFileSync(this.storageFilePath, serialized, 'utf8');
     } catch {
       // Respaldado en memoria si el disco bloquea escritura
     }

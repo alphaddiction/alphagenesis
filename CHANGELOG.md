@@ -4,6 +4,17 @@ Registro cronológico basado en las etiquetas (`git tag`) y confirmaciones verif
 
 ---
 
+## En desarrollo (`main` tras `v0.4.0`)
+
+### Endurecimiento de seguridad, estabilidad y pruebas (`Red Team` / CI)
+- **Protección de rutas Win32/NTFS (`path-guard.ts`):** rechazo explícito de flujos alternativos NTFS (`::$DATA`, `:$DATA` o `:` tras la unidad) y segmentos con puntos o espacios finales en rutas sensibles, workspace y núcleo inmutable.
+- **Guarda segura para IPC directo de archivos (`safe-direct-ipc.ts`):** validación de `EmergencyMode`, bloqueo de scripts/binarios y snapshot previo en `TimeMachine` para `fs-write-file` y `fs-delete`.
+- **Esquemas Zod en canales IPC modernos (`ipc-security.js`):** validación de cargas para `auth-gate-*`, `continuity-vault-*`, `shield-analyze`, `financial-radar-scan`, `academy-*`, `missions-*`, `custom-skills-*`, `time-machine-*`, `office-preview-file`, `office-update-excel-cell`, `whatsapp-cloud-*`, etc.
+- **Sellado DPAPI opcional de `AuthGate` y cabecera de dispositivo Desktop:** soporte `PreSessionAuthService.setStorageCodec` (`authGateSealedV1` con `electron.safeStorage` en Escritorio) y envío de `X-Alpha-Device-Id` en `GoogleAuthentication` y `GoogleAIProvider` hacia el Cloud Gateway.
+- **Estabilidad Desktop, dependencias y Android Post-Call:** corregido el alcance de variables en `security-emergency-unfreeze` y añadido paro de `scheduledMissionsService` en emergencia; `sandbox: true` en `HoloUpdateHudWindow`; declarados `sharp` y `@napi-rs/canvas` en `package.json`; temporizador coroutine real de `15 s` en `triggerPostCallCapsule` (`AlphaAppViewModel.kt`); y nueva suite `core/security-os/tests/red-team.test.ts` integrada en el workflow Windows de CI.
+
+---
+
 ## `v0.4.0` (2026-12-30)
 
 ### Novedades

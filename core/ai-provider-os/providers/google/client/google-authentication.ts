@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { serviceRegistry } from '../../../../genesis-core/service-registry';
+import { computeLocalDeviceIdentity } from '../../../../identity-os/auth-gate/pre-session-auth';
 
 const DEFAULT_CLOUD_GATEWAY_URL = 'https://alpha-cloud-gateway.alphagenesis.workers.dev';
 
@@ -99,6 +100,10 @@ export class GoogleAuthentication {
     };
   }
 
+  public static getDeviceId(): string {
+    return computeLocalDeviceIdentity().deviceId;
+  }
+
   public static isCloudGatewayPreferred(): boolean {
     const cloud = this.getCloudGatewayConfig();
     if (!cloud.enabled) return false;
@@ -117,7 +122,8 @@ export class GoogleAuthentication {
       const response = await fetch(`${cleanUrl}/v1/verify`, {
         method: 'GET',
         headers: {
-          Authorization: `Bearer ${cleanToken}`
+          Authorization: `Bearer ${cleanToken}`,
+          'X-Alpha-Device-Id': this.getDeviceId()
         },
         signal: AbortSignal.timeout(8000)
       });

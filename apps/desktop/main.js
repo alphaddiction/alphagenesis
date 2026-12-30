@@ -622,6 +622,19 @@ function setupAutoStart() {
 // ==========================================
 
 app.whenReady().then(async () => {
+  try {
+    const { safeStorage } = require('electron');
+    if (safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()) {
+      const { preSessionAuth } = require('../../core/identity-os');
+      preSessionAuth.setStorageCodec({
+        encrypt: (plain) => safeStorage.encryptString(String(plain || '')).toString('base64'),
+        decrypt: (cipherB64) => safeStorage.decryptString(Buffer.from(String(cipherB64 || ''), 'base64'))
+      });
+    }
+  } catch (err) {
+    console.warn('[AuthGate] No se pudo enlazar safeStorage DPAPI para auth-gate.json:', err?.message || err);
+  }
+
   // Habilitar permisos de micrófono, medios y portapapeles para la ventana de Alpha
   const allowedPermissions = new Set([
     'media',
@@ -1702,6 +1715,10 @@ function ensureEmergencyModeBindings() {
         routineBriefingService.stopWatcher();
       } catch {}
       try {
+        const { scheduledMissionsService } = require('../../core/action-os/timers/scheduled-missions-service');
+        scheduledMissionsService.stop();
+      } catch {}
+      try {
         for (const t of desktopTimerService.listTimers()) {
           if (t.status === 'scheduled') {
             desktopTimerService.cancelTimer(t.timerId);
@@ -2061,14 +2078,31 @@ ipcMain.handle('fs-read-file', async (event, path) => {
   return filesystemOS.readFile(path);
 });
 
-ipcMain.handle('fs-write-file', async (event, { path, content }) => {
+ipcMain.handle('fs-write-file', async (event, { path: targetPath, content }) => {
+  const { safeDirectFsWrite } = require('../../core/filesystem-os/safe-direct-ipc');
   const { filesystemOS } = require('../../core/genesis-core');
-  return filesystemOS.writeFile(path, content);
+  const { cfg, workspaceDir } = resolveMainOfficeScope();
+  const authorizedRoots = Array.isArray(cfg?.authorizedFolders) ? cfg.authorizedFolders : [];
+  return safeDirectFsWrite({
+    targetPath,
+    content: String(content ?? ''),
+    workspacePath: workspaceDir,
+    authorizedRoots,
+    writeFn: (resolvedPath, nextContent) => filesystemOS.writeFile(resolvedPath, nextContent)
+  });
 });
 
-ipcMain.handle('fs-delete', async (event, path) => {
+ipcMain.handle('fs-delete', async (event, targetPath) => {
+  const { safeDirectFsDelete } = require('../../core/filesystem-os/safe-direct-ipc');
   const { filesystemOS } = require('../../core/genesis-core');
-  return filesystemOS.delete(path);
+  const { cfg, workspaceDir } = resolveMainOfficeScope();
+  const authorizedRoots = Array.isArray(cfg?.authorizedFolders) ? cfg.authorizedFolders : [];
+  return safeDirectFsDelete({
+    targetPath,
+    workspacePath: workspaceDir,
+    authorizedRoots,
+    deleteFn: (resolvedPath) => filesystemOS.delete(resolvedPath)
+  });
 });
 
 ipcMain.handle('fs-list-directory', async (event, path) => {
@@ -3298,6 +3332,8 @@ ipcMain.handle('security-emergency-unfreeze', async () => {
   const { emergencyModeManager } = require('../../core/security-os');
   const nextState = emergencyModeManager.unfreeze();
   try {
+    const iconPath = getAppIconPath();
+    const { eventBus: coreEventBus } = require('../../core/genesis-core');
     const { agendaReminderService } = require('../../core/action-os/timers/agenda-reminder-service');
     agendaReminderService.startWatcher(30000);
 

@@ -97,7 +97,8 @@ export class GoogleAIProvider implements IAIProvider {
         url: `${cloud.url}/v1/gemini/${encodeURIComponent(model)}:${action}`,
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${cloud.token}`
+          Authorization: `Bearer ${cloud.token}`,
+          'X-Alpha-Device-Id': GoogleAuthentication.getDeviceId()
         },
         targetLabel: `Alpha Cloud Gateway (${cloud.url})`
       };

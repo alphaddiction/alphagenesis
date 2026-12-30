@@ -34,6 +34,14 @@ jobs:
           node scripts/tests/delta-updater.test.js
           node scripts/tests/holo-installer-sfx.test.js
 
+      - name: Run Core Security, Red Team & Gateway Tests
+        run: |
+          .\node_modules\.bin\jiti.cmd core/security-os/tests/security-os.test.ts
+          .\node_modules\.bin\jiti.cmd core/security-os/tests/red-team.test.ts
+          .\node_modules\.bin\jiti.cmd core/action-os/tests/approval-gate.test.ts
+          .\node_modules\.bin\jiti.cmd core/identity-os/tests/pre-session-auth.test.ts
+          .\node_modules\.bin\jiti.cmd cloud/gateway/tests/gateway-admin.test.ts
+
       - name: Generate Delta Manifest & Incremental Payload
         run: node scripts/generate-delta-release.js
 

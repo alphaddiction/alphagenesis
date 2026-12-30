@@ -243,7 +243,251 @@ const IPC_PAYLOAD_SCHEMAS = {
     ])
     .or(z.tuple([])),
   'copy-text-to-clipboard': z.tuple([z.union([z.string(), z.number()])]),
-  'window-control': z.tuple([z.enum(['minimize', 'hide-to-tray', 'show'])])
+  'window-control': z.tuple([z.enum(['minimize', 'hide-to-tray', 'show'])]),
+  'auth-gate-status': z.tuple([]),
+  'auth-gate-activate': z.tuple([
+    z.object({
+      username: z.string().trim().min(2).max(120),
+      email: z.string().trim().email().max(254),
+      password: z.string().min(8).max(512),
+      activationToken: z.string().trim().min(4).max(512),
+      rememberSession: z.boolean().optional()
+    })
+  ]),
+  'auth-gate-login': z.tuple([
+    z.object({
+      identifier: z.string().trim().min(1).max(254),
+      password: z.string().min(1).max(512),
+      rememberSession: z.boolean().optional()
+    })
+  ]),
+  'auth-gate-recover': z.tuple([
+    z.object({
+      identifier: z.string().trim().min(1).max(254),
+      recoveryWords: z.union([
+        z.string().trim().min(1).max(1024),
+        z.array(z.string().trim().min(1).max(64)).min(1).max(24)
+      ]),
+      newPassword: z.string().min(8).max(512)
+    })
+  ]),
+  'auth-gate-revoke-lock': z.tuple([
+    z.object({
+      identifier: z.string().trim().min(1).max(254),
+      recoveryWords: z.union([
+        z.string().trim().min(1).max(1024),
+        z.array(z.string().trim().min(1).max(64)).min(1).max(24)
+      ])
+    })
+  ]),
+  'auth-gate-logout': z.tuple([]),
+  'auth-gate-issue-token': z
+    .tuple([
+      z
+        .object({
+          plan: z.enum(['free', 'pro', 'enterprise']).optional(),
+          note: z.string().max(300).nullish(),
+          allowBootstrap: z.boolean().optional()
+        })
+        .nullish()
+    ])
+    .or(z.tuple([])),
+  'auth-gate-list-tokens': z.tuple([]),
+  'app-update-get-state': z.tuple([]),
+  'app-update-check': z
+    .tuple([z.string().max(1024).nullish()])
+    .or(z.tuple([])),
+  'app-update-download': z.tuple([]),
+  'app-update-install': z.tuple([]),
+  'discord-connect': z
+    .tuple([
+      z
+        .object({
+          token: z.string().max(1024).nullish(),
+          workspaceDir: z.string().max(1024).nullish()
+        })
+        .nullish()
+    ])
+    .or(z.tuple([])),
+  'office-preview-file': z.tuple([
+    z.object({
+      targetPath: z.string().trim().min(1).max(1024),
+      sheetName: z.string().max(120).nullish()
+    })
+  ]),
+  'office-update-excel-cell': z.tuple([
+    z
+      .object({
+        targetPath: z.string().trim().min(1).max(1024),
+        sheetName: z.string().max(120).nullish(),
+        cell: z.string().trim().min(1).max(32).nullish(),
+        value: z.union([z.string().max(20000), z.number(), z.boolean(), z.null()]).optional(),
+        updates: z
+          .array(
+            z.object({
+              cell: z.string().trim().min(1).max(32),
+              value: z.union([z.string().max(20000), z.number(), z.boolean(), z.null()]),
+              numFmt: z.string().max(120).nullish()
+            })
+          )
+          .max(500)
+          .optional()
+      })
+      .refine((v) => Boolean(v.cell || (Array.isArray(v.updates) && v.updates.length > 0)), 'Indica celda o lista de cambios.')
+  ]),
+  'whatsapp-cloud-save': z.tuple([
+    z.object({
+      phoneNumberId: z.string().trim().min(3).max(120),
+      accessToken: z.string().max(2048),
+      enabled: z.boolean().optional()
+    })
+  ]),
+  'whatsapp-cloud-disconnect': z.tuple([]),
+  'academy-list': z.tuple([]),
+  'academy-upsert-course': z.tuple([
+    z
+      .object({
+        courseId: z.string().max(160).nullish(),
+        id: z.string().max(160).nullish(),
+        title: z.string().trim().min(1).max(200),
+        category: z.string().max(120).nullish(),
+        description: z.string().max(4000).nullish()
+      })
+      .passthrough()
+  ]),
+  'academy-add-rule': z.tuple([
+    z
+      .object({
+        courseId: z.string().max(160).nullish(),
+        title: z.string().trim().min(1).max(240),
+        content: z.string().trim().min(1).max(12000),
+        category: z.string().max(120).nullish(),
+        status: z.enum(['pending', 'approved', 'rejected']).optional(),
+        sourceType: z.string().max(80).nullish()
+      })
+      .passthrough()
+  ]),
+  'academy-review-rule': z.tuple([
+    z.object({
+      ruleId: z.string().trim().min(1).max(160),
+      decision: z.enum(['approve', 'reject', 'edit']),
+      patch: z
+        .object({
+          title: z.string().max(240).optional(),
+          content: z.string().max(12000).optional(),
+          category: z.string().max(120).optional()
+        })
+        .optional()
+    })
+  ]),
+  'academy-delete-rule': z.tuple([z.string().trim().min(1).max(160)]),
+  'academy-import-text': z.tuple([
+    z.object({
+      courseTitle: z.string().trim().min(1).max(200),
+      rawText: z.string().trim().min(1).max(200000),
+      category: z.string().max(120).nullish(),
+      autoApprove: z.boolean().nullish()
+    })
+  ]),
+  'academy-roleplay-eval': z.tuple([
+    z.object({
+      courseId: z.string().max(160).nullish(),
+      scenario: z.string().trim().min(1).max(4000),
+      responseDraft: z.string().trim().min(1).max(8000)
+    })
+  ]),
+  'user-model-clone-style': z.tuple([
+    z.object({
+      samples: z.array(z.string().max(20000)).min(1).max(30)
+    })
+  ]),
+  'time-machine-list': z
+    .tuple([
+      z
+        .object({
+          targetPath: z.string().max(1024).nullish(),
+          limit: z.number().int().min(1).max(200).nullish()
+        })
+        .nullish()
+    ])
+    .or(z.tuple([])),
+  'time-machine-diff': z.tuple([z.object({ snapshotId: z.string().trim().min(1).max(160) })]),
+  'time-machine-undo': z.tuple([z.object({ snapshotId: z.string().trim().min(1).max(160) })]),
+  'missions-list': z.tuple([]),
+  'missions-upsert': z.tuple([
+    z
+      .object({
+        missionId: z.string().max(160).nullish(),
+        id: z.string().max(160).nullish(),
+        title: z.string().trim().min(1).max(200),
+        prompt: z.string().trim().min(1).max(8000),
+        scheduleType: z.string().max(64).nullish(),
+        timeHHmm: z.string().max(16).nullish(),
+        dailyTimeHHmm: z.string().max(16).nullish(),
+        intervalMinutes: z.number().min(1).max(43200).nullish(),
+        enabled: z.boolean().optional()
+      })
+      .passthrough()
+  ]),
+  'missions-delete': z.tuple([z.string().trim().min(1).max(160)]),
+  'missions-run-now': z.tuple([z.string().trim().min(1).max(160)]),
+  'custom-skills-list': z.tuple([]),
+  'custom-skills-upsert': z.tuple([
+    z
+      .object({
+        skillId: z.string().max(160).nullish(),
+        id: z.string().max(160).nullish(),
+        name: z.string().trim().min(1).max(160),
+        triggerPhrase: z.string().max(240).nullish(),
+        stepsTemplate: z.array(z.string().max(1000)).max(30).optional(),
+        steps: z.array(z.string().max(1000)).max(30).optional(),
+        enabled: z.boolean().optional()
+      })
+      .passthrough()
+  ]),
+  'custom-skills-delete': z.tuple([z.string().trim().min(1).max(160)]),
+  'financial-radar-scan': z.tuple([
+    z.object({
+      mode: z.enum(['monthly_gaps', 'subscriptions_anomalies']),
+      targetMonth: z.string().max(32).nullish(),
+      rawText: z.string().max(200000).nullish(),
+      entries: z.array(z.unknown()).max(1000).nullish()
+    })
+  ]),
+  'shield-analyze': z.tuple([
+    z.object({
+      kind: z.enum(['iban_phishing', 'contract_diff', 'contradictions', 'legal_fine_print', 'council']),
+      payload: z.record(z.string(), z.unknown())
+    })
+  ]),
+  'wellbeing-audit-burnout': z
+    .tuple([
+      z
+        .object({
+          dateIso: z.string().max(64).nullish(),
+          forceCheck: z.boolean().nullish()
+        })
+        .nullish()
+    ])
+    .or(z.tuple([])),
+  'continuity-vault-meta': z.tuple([]),
+  'continuity-vault-generate-phrase': z.tuple([]),
+  'continuity-vault-seal': z.tuple([
+    z.object({
+      phrase12Words: z.string().trim().min(12).max(1024),
+      ownerName: z.string().max(160).nullish(),
+      trustedContactName: z.string().max(160).nullish(),
+      trustedContactChannel: z.string().max(240).nullish(),
+      emergencyInstructions: z.string().max(12000).nullish(),
+      activeAccounts: z.array(z.record(z.string(), z.unknown())).max(100).optional(),
+      recurringObligations: z.array(z.record(z.string(), z.unknown())).max(100).optional()
+    })
+  ]),
+  'continuity-vault-unlock': z.tuple([
+    z.object({
+      phrase12Words: z.string().trim().min(12).max(1024)
+    })
+  ])
 };
 
 /**

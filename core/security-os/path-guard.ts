@@ -141,9 +141,7 @@ export function buildAuthorizedRoots(workspacePath?: string, extraRoots?: string
  * Impide de forma determinista el acceso a archivos de entorno, claves, secretos o directorios críticos.
  */
 export function assertNotBlockedSensitivePath(canonicalTarget: string, operation: PathOperation = 'read'): void {
-  if (!canonicalTarget || canonicalTarget.includes('\0')) {
-    throw new Error('Ruta inválida detectada por política de seguridad.');
-  }
+  assertWindowsSafePathSyntax(canonicalTarget);
 
   // Bloquear rutas UNC / red Windows (\\servidor\recurso) o espacios de nombres \\?\
   if (/^\\\\/.test(canonicalTarget)) {
@@ -212,6 +210,7 @@ export function assertNotImmutableAlphaCorePath(
   operation: PathOperation = 'read'
 ): void {
   if (operation !== 'write' && operation !== 'delete') return;
+  assertWindowsSafePathSyntax(canonicalTarget);
   for (const rule of IMMUTABLE_ALPHA_CORE_PATTERNS) {
     if (rule.pattern.test(canonicalTarget)) {
       throw new Error(
@@ -353,19 +352,44 @@ export function combineProjectFolderAndTargetPath(
 /**
  * Resuelve y valida una ruta dentro de las carpetas autorizadas bloqueando `..`, rutas absolutas externas y symlinks.
  */
+/**
+ * Bloquea sintaxis Win32/NTFS ambigua usada para evadir filtros por extensión o nombre:
+ * - Flujos alternativos de datos (ADS): `::$DATA`, `:$DATA` o cualquier `:` tras la letra de unidad.
+ * - Puntos o espacios finales en segmentos de ruta (`archivo.js.`, `auth-gate.json. `).
+ */
+export function assertWindowsSafePathSyntax(targetPath: string): void {
+  if (!targetPath || targetPath.includes('\0')) {
+    throw new Error('Ruta inválida detectada por política de seguridad.');
+  }
+  if (/^\\\\/.test(targetPath)) {
+    throw new Error('Acceso denegado: no se permiten rutas de red UNC.');
+  }
+  const withoutDrive = targetPath.replace(/^[A-Za-z]:/, '');
+  if (withoutDrive.includes(':')) {
+    throw new Error(
+      'Acceso denegado: ruta inválida por flujo alternativo NTFS (ADS) o carácter ":" no permitido.'
+    );
+  }
+  const segments = withoutDrive.split(/[/\\]+/).filter(Boolean);
+  for (const seg of segments) {
+    if (seg === '.' || seg === '..') continue;
+    if (/[. ]$/.test(seg)) {
+      throw new Error(
+        'Acceso denegado: ruta inválida por puntos o espacios finales en un segmento de archivo o carpeta.'
+      );
+    }
+  }
+}
+
 export function resolveSafeWorkspacePath(options: ISafePathOptions): ISafePathResult {
-  const cleanTarget = String(options.targetPath || '').trim();
+  const rawSansLeading = String(options.targetPath || '').replace(/^[\s\r\n]+|[\r\n]+$/g, '');
+  const cleanTarget = rawSansLeading.trim();
   const operation: PathOperation = options.operation || 'read';
 
   if (!cleanTarget) {
     throw new Error('Debes especificar una ruta de archivo válida.');
   }
-  if (cleanTarget.includes('\0')) {
-    throw new Error('Ruta inválida: contiene caracteres nulos.');
-  }
-  if (/^\\\\/.test(cleanTarget)) {
-    throw new Error('Acceso denegado: no se permiten rutas de red UNC.');
-  }
+  assertWindowsSafePathSyntax(rawSansLeading);
 
   const authorizedRoots = buildAuthorizedRoots(options.workspacePath, options.authorizedRoots);
   const primaryRoot = authorizedRoots[0];

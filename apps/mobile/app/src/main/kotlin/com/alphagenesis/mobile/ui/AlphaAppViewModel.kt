@@ -173,6 +173,7 @@ class AlphaAppViewModel(
   private var backgroundConsecutiveErrors = 0
   private var backgroundReArmJob: Job? = null
   private var startupUpdateChecked = false
+  private var postCallAutoDismissJob: Job? = null
 
   init {
     bootstrapSession()
@@ -2445,17 +2446,35 @@ class AlphaAppViewModel(
     }
   }
 
-  fun triggerPostCallCapsule(durationSeconds: Int) {
+  fun triggerPostCallCapsule(durationSeconds: Int, autoDismissDelayMs: Long = 15_000L) {
     val st = _uiState.value
     if (!st.session.voicePrefs.callsModuleEnabled || !st.session.voicePrefs.postCallCapsuleEnabled) return
+    postCallAutoDismissJob?.cancel()
     _uiState.update { it.copy(postCallDurationSeconds = durationSeconds) }
+    if (autoDismissDelayMs > 0L) {
+      postCallAutoDismissJob =
+        viewModelScope.launch {
+          delay(autoDismissDelayMs)
+          _uiState.update { current ->
+            if (current.postCallDurationSeconds == durationSeconds) {
+              current.copy(postCallDurationSeconds = null)
+            } else {
+              current
+            }
+          }
+        }
+    }
   }
 
   fun dismissPostCallCapsule() {
+    postCallAutoDismissJob?.cancel()
+    postCallAutoDismissJob = null
     _uiState.update { it.copy(postCallDurationSeconds = null) }
   }
 
   fun startPostCallDictation(durationSeconds: Int) {
+    postCallAutoDismissJob?.cancel()
+    postCallAutoDismissJob = null
     _uiState.update {
       it.copy(
         postCallDurationSeconds = null,
@@ -2490,6 +2509,8 @@ class AlphaAppViewModel(
 
   override fun onCleared() {
     capturingMeetingVoiceNote = false
+    postCallAutoDismissJob?.cancel()
+    postCallAutoDismissJob = null
     affectiveTracker.clearAllSessions()
     voice.release()
     super.onCleared()

@@ -28,7 +28,7 @@ export interface IToolPolicyEvaluation {
   shellPolicy?: IShellPolicyResult;
 }
 
-const SCRIPT_OR_BINARY_EXTENSIONS = new Set<string>([
+export const SCRIPT_OR_BINARY_EXTENSIONS = new Set<string>([
   '.exe',
   '.dll',
   '.bat',

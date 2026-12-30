@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -1021,6 +1022,33 @@ class AlphaAppViewModelTest {
     )
     advanceUntilIdle()
     assertTrue(vm.uiState.value.messages.any { it.text.contains("ticket_cafeteria.jpg") })
+  }
+
+  @Test
+  fun postCallCapsuleAutoDismissesAfter15Seconds() = runTest {
+    val storage =
+      InMemorySessionStorage(
+        SessionConfig(
+          gatewayUrl = "https://alpha-cloud-gateway.alphagenesis.workers.dev",
+          token = "ALPHA-T-POSTCALL-15S",
+          username = "Lucía",
+          deviceId = "andr_postcall",
+          voicePrefs = VoicePreferences(callsModuleEnabled = true, postCallCapsuleEnabled = true),
+        ),
+      )
+    val vm = AlphaAppViewModel(storage, FakeGatewayService(), NoopVoiceController(), splashDelayMs = 0L)
+    runCurrent()
+
+    vm.triggerPostCallCapsule(38)
+    assertEquals(38, vm.uiState.value.postCallDurationSeconds)
+
+    advanceTimeBy(14_500L)
+    runCurrent()
+    assertEquals(38, vm.uiState.value.postCallDurationSeconds)
+
+    advanceTimeBy(600L)
+    runCurrent()
+    assertEquals(null, vm.uiState.value.postCallDurationSeconds)
   }
 
   @Test

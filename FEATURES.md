@@ -39,7 +39,7 @@ Inventario completo de capacidades de **Alpha Genesis (`v0.4.0`)** clasificado e
 ### Suite Ofimática Real: Excel (`.xlsx`), Word (`.docx`) y PDF básico + Vista Previa
 - **Qué hace:** Crea carpetas en workspace, lee documentos (`.xlsx`, `.xlsm`, `.csv`, `.docx`, `.pdf` hasta `25 MB` / `45.000` caracteres), genera Excel con formato y fórmulas traducidas del español (`=SUMA`→`=SUM`, `=PROMEDIO`, `=SI`, `=BUSCARV`, etc.), genera documentos Word corporativos o rellena plantillas `{{clave}}`, genera PDFs paginados y ofrece panel lateral de vista previa (`v0.1.2` → `v0.2.0`).
 - **Requisitos:** Carpeta de trabajo autorizada.
-- **Limitaciones:** El visor previo de Excel está acotado a `120` filas × `20` columnas y solo evalúa en vivo fórmulas simples (`SUM`, `AVERAGE`, `COUNT` y aritmética básica); el visor PDF limita el payload base64 a `12 MB`. Editar celdas directamente desde el panel lateral valida ruta pero no pasa por `ActionToolBridge` ni crea copia en `TimeMachine`.
+- **Limitaciones:** El visor previo de Excel está acotado a `120` filas × `20` columnas y solo evalúa en vivo fórmulas simples (`SUM`, `AVERAGE`, `COUNT` y aritmética básica); el visor PDF limita el payload base64 a `12 MB`. Editar celdas directamente desde el panel lateral valida ruta y guarda copia previa en `TimeMachine`, aunque no muestra el modal interactivo de `ActionToolBridge`.
 
 ### Puente en vivo PC ↔ Móvil y envío de archivos hasta 20 MiB
 - **Qué hace:** En planes multidispositivo (`Pulse` / `Enterprise` / `Core`) compartiendo token, consulta estado de Windows, ventanas, chats recientes, aprueba acciones delicadas desde Android con 1 toque, transmite respuestas por WebSocket y transfiere documentos desde el PC hasta `20 MiB` a la caché privada del móvil para abrirlos o compartirlos (`v0.1.24` → `v0.2.2`).
@@ -59,7 +59,7 @@ Inventario completo de capacidades de **Alpha Genesis (`v0.4.0`)** clasificado e
 ### Alpha Academy, Máquina del Tiempo y Lienzo Vivo Interactivo
 - **Qué hace:** Cola humana *Aprobar / Editar / Rechazar* para reglas de negocio en JSON local (`academy-store.ts`), clonador básico de estilo de redacción, backups previos verificados con SHA-256 para deshacer cambios en un clic (`time-machine.ts`, máx. `250` copias de `<= 25 MiB`) y widgets interactivos dentro del chat (`LiveCanvasWidget`: calculadora, comparativa, checklist y Kanban) (`v0.3.0`).
 - **Requisitos:** Uso desde UI o herramientas autorizadas.
-- **Limitaciones:** `TimeMachine` protege herramientas ejecutadas vía `ActionToolBridge`, no ediciones directas de IPC (`fs-write-file`, `office-update-excel-cell`) ni comandos de terminal. El roleplay en Academy puntúa por solapamiento léxico simple (`>= 25 %`).
+- **Limitaciones:** `TimeMachine` protege herramientas ejecutadas vía `ActionToolBridge`, `office-update-excel-cell` y escrituras/borrados directos IPC (`fs-write-file`, `fs-delete` vía `safe-direct-ipc`), mientras los comandos de terminal (`shell_execute`) no generan copia previa. El roleplay en Academy puntúa por solapamiento léxico simple (`>= 25 %`).
 
 ### Director Anti-Burnout y Ritmo de Energía (`Opt-in Local`)
 - **Qué hace:** Desactivado por defecto; si se activa manualmente en *Privacidad* o *Salud*, revisa bloques seguidos de recordatorios locales, Google Calendar (si está conectado) e histograma horario de uso para alertar sobre jornadas sin pausas y proponer descansos sin modificar el calendario automáticamente. Se desactiva al instante diciendo `"Alpha no me controles"` (`v0.4.0`).
@@ -92,7 +92,7 @@ Inventario completo de capacidades de **Alpha Genesis (`v0.4.0`)** clasificado e
 
 ## 3. Funciones Experimentales
 
-- **Clonación visual de PDF y Visual Diff (`v0.1.4`):** soporta solo hasta **4 páginas** por documento, valida borradores desde un **70 %** de coincidencia visual de tinta (`inkRecallPct`), requiere ejecutarse dentro de Electron (`printToPDF`), depende de fuentes del sistema y utiliza `@napi-rs/canvas` y `sharp` no listados directamente en `package.json`. No ofrece fidelidad visual total ni equivalencia tipográfica idéntica.
+- **Clonación visual de PDF y Visual Diff (`v0.1.4`):** soporta solo hasta **4 páginas** por documento, valida borradores desde un **70 %** de coincidencia visual de tinta (`inkRecallPct`), requiere ejecutarse dentro de Electron (`printToPDF`), depende de fuentes del sistema y utiliza las librerías nativas `@napi-rs/canvas` y `sharp`. No ofrece fidelidad visual total ni equivalencia tipográfica idéntica.
 - **Piloto Visual Windows sobre apps sin API (`v0.3.0`):** manipula interfaz de Windows por coordenadas `(x, y)` y foco de ventana mediante PowerShell + `user32.dll` (`SendKeys`), siempre con confirmación puntual previa (`<= 300` caracteres). No usa árbol semántico de accesibilidad UI Automation.
 - **Filtro/verificación acústica de locutor (`v0.1.12`):** heurística por bandas espectrales y pitch sobre PCM de 16 bits. Ante grabaciones cortas o entornos ruidosos (`SNR < 4,5 dB`) adopta modo permisivo (*fail-open*); no es autenticación biométrica de alta seguridad.
 - **Envío automático en WhatsApp Personal Android (`v0.3.0`):** depende de activar el Servicio de Accesibilidad y de selectores de UI de WhatsApp; puede fallar tras actualizaciones de WhatsApp.
@@ -107,7 +107,7 @@ Inventario completo de capacidades de **Alpha Genesis (`v0.4.0`)** clasificado e
   - El *Consejo de 3 Mentes* combina plantillas estáticas y cálculo de ratio presupuestario (no lanza un debate real entre tres modelos).
 - **Radar Financiero (`radarMonthlyGaps` y `radarSubscriptionsAndAnomalies`, `v0.3.0`):** detecta huecos mensuales deduciendo proveedor y mes **solo a partir de los nombres de archivo**, sin leer facturas por dentro; la detección de suscripciones opera sobre listas de texto aportadas. No constituye contabilidad certificada ni asesoramiento financiero.
 - **Ollama / Endpoint Local, OpenAI y Claude (`Desconectado en chat activo`):** las opciones aparecen en menús de Escritorio, pero `BrainOS` solo tiene registrados Gemini, Groq y OpenRouter; usar `Local` en el chat actual redirige a Gemini en lugar de a Ollama `:11434`.
-- **Cápsula Post-Llamada, Briefing programado y Modo Conducción en Android (`v0.3.0`):** la tarjeta post-llamada no tiene temporizador real que la cierre automáticamente a los 15 segundos; la hora `08:30` en UI de Briefing no programa alarma recurrente; *Modo Conducción* solo amplía el botón principal y activa lectura hablada (sin Android Auto).
+- **Cápsula Post-Llamada, Briefing programado y Modo Conducción en Android (`v0.3.0` → `main`):** la cápsula post-llamada cierra automáticamente a los 15 segundos tras finalizar la llamada mediante temporizador coroutine en `AlphaAppViewModel`; la hora `08:30` en UI de Briefing sigue sin programar alarma recurrente; *Modo Conducción* amplía el botón principal y activa lectura hablada (sin Android Auto).
 
 ---
 
