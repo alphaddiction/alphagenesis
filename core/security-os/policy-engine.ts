@@ -953,6 +953,16 @@ export class CapabilityPolicyEngine {
         };
       }
 
+      if (toolName === 'security_redteam_audit') {
+        return {
+          decision: 'allow',
+          allowSession: true,
+          riskReason: 'Auditoría Red Team de solo lectura sobre entorno aislado (sin modificar el núcleo).',
+          requiresConfirmation: false,
+          taintedTurn: tainted
+        };
+      }
+
       if (toolName === 'continuity_vault_manage') {
         const op = String(args?.operation || 'meta').toLowerCase();
         if (op === 'meta' || op === 'generate_phrase') {

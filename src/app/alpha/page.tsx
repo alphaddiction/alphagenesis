@@ -352,6 +352,13 @@ export default function AlphaStandalonePage() {
   const [authGateChecked, setAuthGateChecked] = useState<boolean>(false);
   const [issuedTokens, setIssuedTokens] = useState<any[]>([]);
   const [telemetryReports, setTelemetryReports] = useState<any[]>([]);
+  const [telemetrySummary, setTelemetrySummary] = useState<{
+    totalReports: number;
+    uniqueDevicesCount: number;
+    uniqueTokensCount: number;
+    widespreadCount: number;
+    isolatedCount: number;
+  } | null>(null);
   const [telemetryLoading, setTelemetryLoading] = useState<boolean>(false);
   const [newTokenPlan, setNewTokenPlan] = useState<'free' | 'pro' | 'enterprise' | 'owner'>('pro');
   const [lastIssuedToken, setLastIssuedToken] = useState<string>('');
@@ -788,6 +795,7 @@ export default function AlphaStandalonePage() {
                 window.alphaAPI?.cloudAdminTelemetryList?.().then((telRes) => {
                   if (telRes?.ok && Array.isArray(telRes.reports)) {
                     setTelemetryReports(telRes.reports);
+                    setTelemetrySummary(telRes.summary || null);
                   }
                 }).catch(() => {});
               }
@@ -9169,6 +9177,7 @@ export default function AlphaStandalonePage() {
                               const telRes = await window.alphaAPI.cloudAdminTelemetryList?.();
                               if (telRes?.ok && Array.isArray(telRes.reports)) {
                                 setTelemetryReports(telRes.reports);
+                                setTelemetrySummary(telRes.summary || null);
                               }
                               const cr = await window.alphaAPI.creatorAuthorityStatus?.(workspaceDir);
                               setCreatorAuthority(cr || null);
@@ -9201,6 +9210,7 @@ export default function AlphaStandalonePage() {
                             setCloudAdminVerified(false);
                             setIssuedTokens([]);
                             setTelemetryReports([]);
+                            setTelemetrySummary(null);
                             setLastIssuedToken('');
                             setCloudAdminMsg('Modo Alpha Administrator bloqueado en este equipo.');
                             const cr = await window.alphaAPI?.creatorAuthorityStatus?.(workspaceDir);
@@ -9405,7 +9415,7 @@ export default function AlphaStandalonePage() {
                           Telemetría de Fallos Remotos (Caja Negra)
                         </h4>
                         <p className="text-[9px] text-gray-500 font-mono">
-                          Errores anónimos enviados automáticamente desde copias activas (tuyas o de tu amigo) vía Cloudflare KV.
+                          Dispositivo exacto, usuario, alcance (aislado vs general) y token completo de soporte desde Cloudflare KV.
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
@@ -9419,6 +9429,7 @@ export default function AlphaStandalonePage() {
                               const res = await window.alphaAPI.cloudAdminTelemetryList();
                               if (res?.ok && Array.isArray(res.reports)) {
                                 setTelemetryReports(res.reports);
+                                setTelemetrySummary(res.summary || null);
                               } else if (res?.error) {
                                 setCloudAdminMsg(`Error telemetría: ${res.error}`);
                               }
@@ -9437,6 +9448,7 @@ export default function AlphaStandalonePage() {
                             onClick={async () => {
                               await window.alphaAPI?.cloudAdminTelemetryClear?.();
                               setTelemetryReports([]);
+                              setTelemetrySummary(null);
                             }}
                             className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-[9px] font-mono uppercase text-rose-300"
                           >
@@ -9446,16 +9458,35 @@ export default function AlphaStandalonePage() {
                       </div>
                     </div>
 
+                    {telemetrySummary && telemetryReports.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 text-[9px] font-mono">
+                        <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-gray-300">
+                          Dispositivos únicos: <strong className="text-white">{telemetrySummary.uniqueDevicesCount}</strong>
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-gray-300">
+                          Tokens afectados: <strong className="text-white">{telemetrySummary.uniqueTokensCount}</strong>
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/20 text-cyan-200">
+                          Aislados: <strong>{telemetrySummary.isolatedCount}</strong>
+                        </span>
+                        {telemetrySummary.widespreadCount > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-200">
+                            Fallos generales: <strong>{telemetrySummary.widespreadCount}</strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
                     {telemetryReports.length === 0 ? (
                       <div className="p-3 rounded-lg bg-black/30 border border-white/5 text-[10px] font-mono text-gray-500">
                         Sin reportes de fallos pendientes en Cloudflare KV.
                       </div>
                     ) : (
-                      <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                      <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                         {telemetryReports.slice(0, 30).map((rep) => (
                           <div
                             key={rep.id}
-                            className="p-2.5 rounded-lg bg-black/45 border border-white/10 text-[10px] font-mono space-y-1"
+                            className="p-2.5 rounded-lg bg-black/45 border border-white/10 text-[10px] font-mono space-y-1.5"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-1.5">
@@ -9470,9 +9501,24 @@ export default function AlphaStandalonePage() {
                                 >
                                   {rep.severity}
                                 </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[8px] uppercase font-bold border ${
+                                    rep.scopeClassification === 'widespread'
+                                      ? 'bg-rose-500/15 border-rose-500/30 text-rose-200'
+                                      : rep.scopeClassification === 'single_token_multi_device'
+                                        ? 'bg-amber-500/15 border-amber-500/30 text-amber-200'
+                                        : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-200'
+                                  }`}
+                                >
+                                  {rep.scopeClassification === 'widespread'
+                                    ? `General (${rep.affectedTokensCount || 1} tokens · ${rep.affectedDevicesCount || 1} disp.)`
+                                    : rep.scopeClassification === 'single_token_multi_device'
+                                      ? `Multi-disp. (${rep.affectedDevicesCount || 1} disp.)`
+                                      : 'Aislado (1 disp.)'}
+                                </span>
                                 <span className="text-purple-300">[{rep.source}]</span>
                                 <span className="text-gray-400">
-                                  v{rep.appVersion} · {rep.platform}/{rep.arch} · {rep.tokenPrefix}
+                                  v{rep.appVersion} · {rep.platform}/{rep.arch}
                                 </span>
                               </div>
                               <div className="flex items-center gap-2">
@@ -9491,6 +9537,71 @@ export default function AlphaStandalonePage() {
                                 </button>
                               </div>
                             </div>
+
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[9px] text-gray-300 bg-white/[0.03] px-2 py-1 rounded border border-white/5">
+                              <span>
+                                Dispositivo:{' '}
+                                <strong className="text-white">{rep.deviceName || 'Sin nombre'}</strong>
+                                {rep.deviceId ? <span className="text-gray-400"> ({rep.deviceId})</span> : null}
+                              </span>
+                              <span>
+                                Usuario/Nota:{' '}
+                                <strong className="text-cyan-200">
+                                  {rep.activatedUsername || rep.tokenNote || `Plan ${rep.plan}`}
+                                </strong>
+                                {rep.activatedEmail ? <span className="text-gray-400"> ({rep.activatedEmail})</span> : null}
+                              </span>
+                              {rep.tokenRevoked && (
+                                <span className="px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 font-bold uppercase text-[8px]">
+                                  Revocado
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[9px] bg-black/40 px-2 py-1 rounded border border-white/5">
+                              <span className="text-amber-200 break-all select-all">
+                                Token: <strong className="text-white">{rep.fullToken || `${rep.tokenPrefix} (antiguo/sin sellar)`}</strong>
+                              </span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {rep.fullToken && (
+                                  <button
+                                    type="button"
+                                    onClick={() => copyToClipboard(rep.fullToken, `tel-${rep.id}`)}
+                                    className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[8px] uppercase text-cyan-200"
+                                  >
+                                    {copiedId === `tel-${rep.id}` ? 'Copiado' : 'Copiar token'}
+                                  </button>
+                                )}
+                                {rep.tokenId && String(rep.tokenId).startsWith('tok_') && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await window.alphaAPI?.cloudAdminRevokeToken?.({
+                                        tokenId: rep.tokenId,
+                                        revoked: !rep.tokenRevoked
+                                      });
+                                      const telRes = await window.alphaAPI?.cloudAdminTelemetryList?.();
+                                      if (telRes?.ok && Array.isArray(telRes.reports)) {
+                                        setTelemetryReports(telRes.reports);
+                                        setTelemetrySummary(telRes.summary || null);
+                                      }
+                                      const listRes = await window.alphaAPI?.cloudAdminListTokens?.();
+                                      if (listRes?.ok && Array.isArray(listRes.tokens)) {
+                                        setIssuedTokens(listRes.tokens);
+                                      }
+                                    }}
+                                    className={`px-2 py-0.5 rounded text-[8px] uppercase ${
+                                      rep.tokenRevoked
+                                        ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200'
+                                        : 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-200'
+                                    }`}
+                                  >
+                                    {rep.tokenRevoked ? 'Reactivar' : 'Revocar'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
                             <div className="text-gray-200 break-words">{rep.message}</div>
                             {rep.stack && (
                               <details className="text-[9px] text-gray-400">

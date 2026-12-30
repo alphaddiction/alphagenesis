@@ -9,7 +9,10 @@
         "build": "prisma generate && next build --webpack",
         "start": "next start",
         "pack:win": "npm run build && electron-builder --win",
-        "lint": "eslint"
+        "lint": "eslint",
+        "test:redteam": "node scripts/run-security-tests.js --redteam",
+        "test:security": "node scripts/run-security-tests.js --security",
+        "test:docs": "node scripts/run-security-tests.js --docs"
     },
     "dependencies": {
         "@napi-rs/canvas": "^0.1.80",

@@ -24,6 +24,8 @@ export interface IDiagnosticEntry {
   appVersion: string;
   platform: string;
   arch: string;
+  deviceId?: string;
+  deviceName?: string;
   sentToCloud?: boolean;
 }
 
@@ -42,4 +44,6 @@ export interface IDiagnosticsRuntimeSnapshot {
   cloudGatewayToken: string;
   telemetryConsentGranted: boolean;
   appVersion: string;
+  deviceId?: string;
+  deviceName?: string;
 }

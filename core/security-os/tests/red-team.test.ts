@@ -7,7 +7,9 @@ import {
   assertNotBlockedSensitivePath,
   assertNotImmutableAlphaCorePath,
   turnTaintRegistry,
-  emergencyModeManager
+  emergencyModeManager,
+  capabilityPolicyEngine,
+  runSecurityRedTeamAudit
 } from '../index';
 import { timeMachineService } from '../time-machine';
 import { ActionToolBridge } from '../../action-os/bridge/action-tool-bridge';
@@ -309,6 +311,30 @@ async function runRedTeamSuite(): Promise<void> {
       assert.strictEqual(promptSeen, 1);
       ActionToolBridge.setApprovalHandler(null);
       turnTaintRegistry.clear(reqId);
+    });
+
+    await recordCheck('6C. Herramienta security_redteam_audit es solo lectura, respeta Emergencia y ejecuta smoke stateless', async () => {
+      const normalEval = capabilityPolicyEngine.evaluateTool({
+        toolName: 'security_redteam_audit',
+        args: { scope: 'redteam' },
+        workspacePath: wsDir
+      });
+      assert.strictEqual(normalEval.decision, 'allow');
+      assert.strictEqual(normalEval.requiresConfirmation, false);
+
+      await emergencyModeManager.activate({ reason: 'RedTeam Audit Lock Check' });
+      const frozenEval = capabilityPolicyEngine.evaluateTool({
+        toolName: 'security_redteam_audit',
+        args: { scope: 'redteam' },
+        workspacePath: wsDir
+      });
+      assert.strictEqual(frozenEval.decision, 'deny');
+      emergencyModeManager.unfreeze();
+
+      const statelessAudit = await runSecurityRedTeamAudit({ scope: 'redteam', forceStateless: true });
+      assert.strictEqual(statelessAudit.ok, true);
+      assert.strictEqual(statelessAudit.auditMode, 'packaged_stateless_smoke');
+      assert.ok(statelessAudit.passedChecks >= 3);
     });
   } finally {
     try {

@@ -9,6 +9,7 @@ export * from './path-guard';
 export * from './shell-policy';
 export * from './policy-engine';
 export * from './emergency-mode';
+export * from './redteam-audit';
 export * from './document-finder';
 export * from './time-machine';
 export * from './continuity-vault';

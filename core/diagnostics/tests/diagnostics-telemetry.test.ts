@@ -73,7 +73,9 @@ async function runDiagnosticsTelemetryTests(): Promise<void> {
         cloudGatewayUrl: 'https://gateway.local',
         cloudGatewayToken: 'ALPHA-AMIGO-TEST',
         telemetryConsentGranted: true,
-        appVersion: '0.1.2'
+        appVersion: '0.1.2',
+        deviceId: 'dev_pcamigo01',
+        deviceName: 'PC-AMIGO-LAB'
       }),
       fetchFn: (async (url, init) => {
         const req = new Request(String(url), init);
@@ -144,23 +146,101 @@ async function runDiagnosticsTelemetryTests(): Promise<void> {
     assert.equal(adminReadRes.status, 200);
     const adminData = (await adminReadRes.json()) as {
       ok: boolean;
-      reports: Array<{ id: string; source: string; message: string; tokenPrefix: string; appVersion: string }>;
+      summary: {
+        totalReports: number;
+        uniqueDevicesCount: number;
+        uniqueTokensCount: number;
+        widespreadCount: number;
+        isolatedCount: number;
+      };
+      reports: Array<{
+        id: string;
+        source: string;
+        message: string;
+        tokenPrefix: string;
+        fullToken?: string;
+        tokenNote?: string;
+        deviceId?: string;
+        deviceName?: string;
+        appVersion: string;
+        scopeClassification?: string;
+        affectedDevicesCount?: number;
+        affectedTokensCount?: number;
+      }>;
     };
     assert.equal(adminData.ok, true);
     assert.equal(adminData.reports.length, 1);
     assert.equal(adminData.reports[0].source, 'google');
     assert.equal(adminData.reports[0].appVersion, '0.1.2');
     assert.ok(adminData.reports[0].message.includes('[ALPHA_TOKEN]'));
+    assert.equal(adminData.reports[0].deviceId, 'dev_pcamigo01');
+    assert.equal(adminData.reports[0].deviceName, 'PC-AMIGO-LAB');
+    assert.equal(adminData.reports[0].fullToken, 'ALPHA-AMIGO-TEST');
+    assert.equal(adminData.reports[0].tokenNote, 'Amigo Tester');
+    assert.equal(adminData.reports[0].scopeClassification, 'isolated_device');
+    assert.equal(adminData.summary.uniqueDevicesCount, 1);
 
-    // Resolver/limpiar reporte por ID
-    const delReq = new Request(`https://gateway.local/v1/admin/telemetry?id=${encodeURIComponent(adminData.reports[0].id)}`, {
-      method: 'DELETE',
-      headers: { 'X-Alpha-Admin': 'SUPER-ADMIN-SECRET' }
-    });
-    const delRes = await worker.fetch(delReq, env);
+    // Verificar que KV en reposo NO guarda el token completo en texto plano (va sellado con ts1.*)
+    const errKeys = await kv.list({ prefix: 'err:', limit: 10 });
+    assert.equal(errKeys.keys.length, 1);
+    const rawKvEntry = (await kv.get(errKeys.keys[0].name)) || '';
+    assert.ok(!rawKvEntry.includes('ALPHA-AMIGO-TEST'), 'KV err:* no debe contener fullToken en claro');
+    assert.ok(rawKvEntry.includes('ts1.'), 'KV err:* debe sellar tokenSealed con AES-GCM');
+
+    // Simular un segundo token/dispositivo sufriendo el mismo fallo -> clasificacion widespread
+    await worker.fetch(
+      new Request('https://gateway.local/v1/admin/tokens', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Alpha-Admin': 'SUPER-ADMIN-SECRET'
+        },
+        body: JSON.stringify({ customToken: 'ALPHA-SEGUNDO-02', plan: 'pro', note: 'Movil Soporte' })
+      }),
+      env
+    );
+    await worker.fetch(
+      new Request('https://gateway.local/v1/telemetry/errors', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Alpha-Token': 'ALPHA-SEGUNDO-02',
+          'X-Alpha-Device-Id': 'andr_movil02'
+        },
+        body: JSON.stringify({
+          severity: 'error',
+          source: 'google',
+          code: 'CALENDAR_FAIL',
+          message: 'Fallo al crear cita con token [ALPHA_TOKEN] en C:\\Users\\[USER]\\docs',
+          appVersion: '0.4.0',
+          platform: 'android',
+          arch: 'arm64',
+          deviceId: 'andr_movil02',
+          deviceName: 'Pixel 9 Pro'
+        })
+      }),
+      env
+    );
+    const widespreadRes = await worker.fetch(adminReadReq, env);
+    const widespreadData = (await widespreadRes.json()) as typeof adminData;
+    assert.equal(widespreadData.reports.length, 2);
+    assert.equal(widespreadData.summary.uniqueDevicesCount, 2);
+    assert.equal(widespreadData.summary.uniqueTokensCount, 2);
+    assert.equal(widespreadData.reports[0].scopeClassification, 'widespread');
+    assert.equal(widespreadData.reports[0].fullToken, 'ALPHA-SEGUNDO-02');
+    assert.equal(widespreadData.reports[0].deviceName, 'Pixel 9 Pro');
+
+    // Limpiar todos los reportes
+    const delRes = await worker.fetch(
+      new Request('https://gateway.local/v1/admin/telemetry', {
+        method: 'DELETE',
+        headers: { 'X-Alpha-Admin': 'SUPER-ADMIN-SECRET' }
+      }),
+      env
+    );
     assert.equal(delRes.status, 200);
     const delJson = (await delRes.json()) as { ok: boolean; deletedCount: number };
-    assert.equal(delJson.deletedCount, 1);
+    assert.equal(delJson.deletedCount, 2);
 
     const adminAfter = await worker.fetch(adminReadReq, env);
     const adminAfterJson = (await adminAfter.json()) as { reports: unknown[] };

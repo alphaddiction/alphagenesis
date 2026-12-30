@@ -146,6 +146,7 @@ interface GatewayService {
     source: String,
     message: String,
     stack: String? = null,
+    deviceName: String? = null,
   )
 
   suspend fun fetchSharedMemories(
@@ -681,12 +682,16 @@ class AlphaGatewayClient(
     source: String,
     message: String,
     stack: String?,
+    deviceName: String?,
   ) {
     withContext(Dispatchers.IO) {
       runCatching {
         if (token.isBlank()) return@runCatching
         val baseUrl = normalizeAndValidateGatewayUrl(gatewayUrl)
         val redactedMsg = message.replace(Regex("""ALPHA-[A-Za-z0-9._-]+"""), "ALPHA-***").take(800)
+        val resolvedDeviceName =
+          deviceName?.trim()?.takeIf { it.isNotBlank() }?.take(80)
+            ?: runCatching { android.os.Build.MODEL?.trim() }.getOrNull()?.takeIf { !it.isNullOrBlank() }?.take(80)
         val payload =
           buildJsonObject {
             put("severity", JsonPrimitive("error"))
@@ -698,6 +703,10 @@ class AlphaGatewayClient(
             put("appVersion", JsonPrimitive(appVersion.take(32)))
             put("platform", JsonPrimitive("android"))
             put("arch", JsonPrimitive(System.getProperty("os.arch") ?: "arm64"))
+            put("deviceId", JsonPrimitive(deviceId.take(64)))
+            if (!resolvedDeviceName.isNullOrBlank()) {
+              put("deviceName", JsonPrimitive(resolvedDeviceName))
+            }
           }
         val request =
           Request.Builder()

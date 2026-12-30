@@ -48,6 +48,7 @@ import {
 import { resolveSafeWorkspacePath } from '../../security-os/path-guard';
 import { findUserDocumentsSafe } from '../../security-os/document-finder';
 import { emergencyModeManager } from '../../security-os/emergency-mode';
+import { runSecurityRedTeamAudit } from '../../security-os/redteam-audit';
 import { vscodeBridgeService } from '../../mcp';
 import { IMAGE_GENERATION_ENABLED } from '../../../shared/plans-config';
 
@@ -1766,6 +1767,20 @@ export class ActionToolBridge {
             recurringObligations: { type: 'ARRAY', items: { type: 'OBJECT' } }
           },
           required: ['operation']
+        }
+      },
+      {
+        name: 'security_redteam_audit',
+        description:
+          'Ejecuta una auditoría de seguridad y pruebas Red Team en modo solo lectura/aislado ("redteam" rápida o "full" batería completa + enlaces) para comprobar defensas sin modificar archivos del núcleo.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            scope: {
+              type: 'STRING',
+              description: '"redteam" (por defecto, solo batería Red Team) o "full" (toda la suite de seguridad, sintaxis y enlaces).'
+            }
+          }
         }
       }
     );
@@ -4640,6 +4655,12 @@ export class ActionToolBridge {
             break;
           }
           throw new Error(`Operación de Bóveda de Continuidad no soportada: "${op}".`);
+        }
+
+        case 'security_redteam_audit': {
+          const scope = String(toolArgs?.scope || 'redteam').toLowerCase() === 'full' ? 'full' : 'redteam';
+          result = await runSecurityRedTeamAudit({ scope });
+          break;
         }
 
         default:

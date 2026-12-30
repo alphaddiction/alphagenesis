@@ -29,18 +29,10 @@ jobs:
       - name: Generate Prisma & Build Next.js
         run: npm run build
 
-      - name: Verify Delta Updater & Holo SFX Installer Scripts
+      - name: Verify Delta Updater & Security / Red Team / Docs Suites
         run: |
           node scripts/tests/delta-updater.test.js
-          node scripts/tests/holo-installer-sfx.test.js
-
-      - name: Run Core Security, Red Team & Gateway Tests
-        run: |
-          .\node_modules\.bin\jiti.cmd core/security-os/tests/security-os.test.ts
-          .\node_modules\.bin\jiti.cmd core/security-os/tests/red-team.test.ts
-          .\node_modules\.bin\jiti.cmd core/action-os/tests/approval-gate.test.ts
-          .\node_modules\.bin\jiti.cmd core/identity-os/tests/pre-session-auth.test.ts
-          .\node_modules\.bin\jiti.cmd cloud/gateway/tests/gateway-admin.test.ts
+          npm run test:security
 
       - name: Generate Delta Manifest & Incremental Payload
         run: node scripts/generate-delta-release.js

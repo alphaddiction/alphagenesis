@@ -625,6 +625,7 @@ class AlphaAppViewModel(
           source = "android-crash-box",
           message = message,
           stack = stack,
+          deviceName = deviceModelLabel,
         )
       }
     }
@@ -1208,6 +1209,7 @@ class AlphaAppViewModel(
                 source = "android-chat",
                 message = err.message ?: "Error desconocido en chat móvil",
                 stack = err.stackTraceToString(),
+                deviceName = deviceModelLabel,
               )
             }
             val errMsg = err.message ?: "No se pudo completar la respuesta."

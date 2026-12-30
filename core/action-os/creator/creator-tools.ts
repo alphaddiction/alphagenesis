@@ -283,6 +283,7 @@ export async function fetchCreatorTelemetryReports(
   return {
     kvConfigured: Boolean(data.kvConfigured),
     count: Array.isArray(data.reports) ? data.reports.length : 0,
+    summary: data.summary || null,
     reports: Array.isArray(data.reports) ? data.reports : []
   };
 }

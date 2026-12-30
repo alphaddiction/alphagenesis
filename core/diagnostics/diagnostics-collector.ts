@@ -5,6 +5,7 @@ import * as crypto from 'crypto';
 import { ContextSanitizer } from '../../shared/utils/sanitizer';
 import { serviceRegistry } from '../genesis-core/service-registry';
 import { eventBus } from '../genesis-core/event-bus';
+import { computeLocalDeviceIdentity } from '../identity-os/auth-gate/pre-session-auth';
 import {
   DiagnosticSeverity,
   DiagnosticSource,
@@ -107,11 +108,14 @@ function defaultRuntimeSnapshot(): IDiagnosticsRuntimeSnapshot {
     }
   } catch {}
 
+  const localDevice = computeLocalDeviceIdentity();
   return {
     cloudGatewayUrl,
     cloudGatewayToken,
     telemetryConsentGranted,
-    appVersion: readPackageVersion()
+    appVersion: readPackageVersion(),
+    deviceId: localDevice.deviceId,
+    deviceName: localDevice.hostname
   };
 }
 
@@ -238,6 +242,9 @@ export class DiagnosticsCollector {
 
   public record(input: IDiagnosticRecordInput): IDiagnosticEntry {
     const snap = this.runtimeSnapshotFn();
+    const localDevice = !snap.deviceId || !snap.deviceName ? computeLocalDeviceIdentity() : null;
+    const deviceId = String(snap.deviceId || localDevice?.deviceId || '').trim().slice(0, 64);
+    const deviceName = String(snap.deviceName || localDevice?.hostname || '').trim().slice(0, 80);
     const cleanMessage = sanitizeDiagnosticText(input.message || 'Error desconocido').slice(0, 800);
     const cleanStack = input.stack ? sanitizeDiagnosticText(input.stack).slice(0, 2800) : undefined;
     const entry: IDiagnosticEntry = {
@@ -252,6 +259,8 @@ export class DiagnosticsCollector {
       appVersion: snap.appVersion,
       platform: process.platform,
       arch: process.arch,
+      ...(deviceId ? { deviceId } : {}),
+      ...(deviceName ? { deviceName } : {}),
       sentToCloud: false
     };
 
@@ -308,7 +317,9 @@ export class DiagnosticsCollector {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'X-Alpha-Token': snap.cloudGatewayToken
+            'X-Alpha-Token': snap.cloudGatewayToken,
+            ...(entry.deviceId ? { 'X-Alpha-Device-Id': entry.deviceId } : {}),
+            'X-Alpha-Platform': entry.platform
           },
           body: JSON.stringify({
             id: entry.id,
@@ -321,7 +332,9 @@ export class DiagnosticsCollector {
             context: entry.context,
             appVersion: entry.appVersion,
             platform: entry.platform,
-            arch: entry.arch
+            arch: entry.arch,
+            ...(entry.deviceId ? { deviceId: entry.deviceId } : {}),
+            ...(entry.deviceName ? { deviceName: entry.deviceName } : {})
           }),
           signal: AbortSignal.timeout(6000)
         }

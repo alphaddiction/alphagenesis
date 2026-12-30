@@ -121,6 +121,12 @@ export interface StoredErrorTelemetryRecord {
   appVersion: string;
   platform: string;
   arch: string;
+  deviceId?: string;
+  deviceName?: string;
+  tokenNote?: string;
+  activatedUsername?: string;
+  activatedEmail?: string;
+  tokenSealed?: string;
 }
 
 interface HmacTokenPayload {
@@ -827,6 +833,64 @@ function generateRandomReadableToken(): string {
     return out;
   };
   return `ALPHA-${segment(4)}-${segment(4)}-${segment(4)}`;
+}
+
+async function deriveTelemetrySealKey(env: GatewayEnv): Promise<CryptoKey | null> {
+  const adminSecret = String(env.ALPHA_ADMIN_SECRET || '').trim();
+  if (!adminSecret) return null;
+  const material = new TextEncoder().encode(`alpha-telemetry-seal-v1:${adminSecret}`);
+  const digest = await crypto.subtle.digest('SHA-256', material);
+  return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function sealTelemetryToken(rawToken: string, env: GatewayEnv): Promise<string | undefined> {
+  const clean = String(rawToken || '').trim();
+  if (!clean) return undefined;
+  const key = await deriveTelemetrySealKey(env);
+  if (!key) return undefined;
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const plainBytes = new Uint8Array(new TextEncoder().encode(clean));
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv as unknown as BufferSource },
+    key,
+    plainBytes as unknown as BufferSource
+  );
+  return `ts1.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(cipherBuf))}`;
+}
+
+async function unsealTelemetryToken(
+  sealedToken: string | undefined,
+  env: GatewayEnv
+): Promise<string | undefined> {
+  if (!sealedToken || !sealedToken.startsWith('ts1.')) return undefined;
+  const parts = sealedToken.split('.');
+  if (parts.length !== 3) return undefined;
+  const key = await deriveTelemetrySealKey(env);
+  if (!key) return undefined;
+  try {
+    const iv = new Uint8Array(fromBase64Url(parts[1]));
+    const cipherBytes = new Uint8Array(fromBase64Url(parts[2]));
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as unknown as BufferSource },
+      key,
+      cipherBytes as unknown as BufferSource
+    );
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeTelemetryErrorSignature(message: string): string {
+  return String(message || '')
+    .toLowerCase()
+    .replace(/\d{4}-\d{2}-\d{2}t\d{2}:\d{2}[^\s]*/gi, '<ts>')
+    .replace(/\b[0-9a-f]{8,}\b/gi, '<hex>')
+    .replace(/\b\d+\b/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
 }
 
 function buildTokenPrefix(token: string): string {
@@ -2048,19 +2112,113 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
       }
 
       const listed = await env.ALPHA_TOKENS_KV.list({ prefix: 'err:', limit: 100 });
-      const reports: StoredErrorTelemetryRecord[] = [];
+      const rawReports: StoredErrorTelemetryRecord[] = [];
       for (const entry of listed.keys) {
         const raw = await env.ALPHA_TOKENS_KV.get(entry.name);
         if (!raw) continue;
         try {
-          reports.push(JSON.parse(raw) as StoredErrorTelemetryRecord);
+          rawReports.push(JSON.parse(raw) as StoredErrorTelemetryRecord);
         } catch {}
       }
-      reports.sort((a, b) => Date.parse(b.receivedAt || b.timestamp) - Date.parse(a.receivedAt || a.timestamp));
+      rawReports.sort((a, b) => Date.parse(b.receivedAt || b.timestamp) - Date.parse(a.receivedAt || a.timestamp));
+
+      const tokenById = new Map<string, StoredCloudTokenRecord>();
+      try {
+        const tokListed = await env.ALPHA_TOKENS_KV.list({ prefix: 'tok:', limit: 250 });
+        for (const entry of tokListed.keys) {
+          const rawTok = await env.ALPHA_TOKENS_KV.get(entry.name);
+          if (!rawTok) continue;
+          try {
+            const parsedTok = JSON.parse(rawTok) as StoredCloudTokenRecord;
+            if (parsedTok?.tokenId) {
+              tokenById.set(parsedTok.tokenId, parsedTok);
+            }
+          } catch {}
+        }
+      } catch {}
+
+      const baseEnriched = await Promise.all(
+        rawReports.map(async (rec) => {
+          const { tokenSealed, ...publicRec } = rec;
+          const fullToken = tokenSealed ? await unsealTelemetryToken(tokenSealed, env) : undefined;
+          const tokRec = tokenById.get(rec.tokenId);
+          const linked = getLinkedDevices(tokRec);
+          const matchedDevice =
+            (rec.deviceId ? linked.find((d) => d.deviceId === rec.deviceId) : undefined) ||
+            (linked.length === 1 ? linked[0] : undefined);
+
+          const resolvedDeviceId = rec.deviceId || matchedDevice?.deviceId || '';
+          const resolvedDeviceName = rec.deviceName || matchedDevice?.deviceName || '';
+          const resolvedTokenNote = rec.tokenNote || tokRec?.note || '';
+          const resolvedUsername = rec.activatedUsername || matchedDevice?.username || '';
+          const resolvedEmail = rec.activatedEmail || matchedDevice?.email || '';
+
+          return {
+            ...publicRec,
+            deviceId: resolvedDeviceId || undefined,
+            deviceName: resolvedDeviceName || undefined,
+            tokenNote: resolvedTokenNote || undefined,
+            tokenRevoked: Boolean(tokRec?.revoked),
+            activatedUsername: resolvedUsername || undefined,
+            activatedEmail: resolvedEmail || undefined,
+            ...(fullToken ? { fullToken } : {})
+          };
+        })
+      );
+
+      const groupBuckets = new Map<string, { devices: Set<string>; tokens: Set<string>; count: number }>();
+      const allDevices = new Set<string>();
+      const allTokens = new Set<string>();
+
+      for (const rep of baseEnriched) {
+        const sigKey = `${rep.source}::${rep.code || ''}::${normalizeTelemetryErrorSignature(rep.message)}`;
+        const devKey = rep.deviceId || `${rep.platform}:${rep.deviceName || rep.id}`;
+        const tokKey = rep.tokenId || rep.tokenPrefix || rep.id;
+        allDevices.add(devKey);
+        allTokens.add(tokKey);
+        let bucket = groupBuckets.get(sigKey);
+        if (!bucket) {
+          bucket = { devices: new Set<string>(), tokens: new Set<string>(), count: 0 };
+          groupBuckets.set(sigKey, bucket);
+        }
+        bucket.devices.add(devKey);
+        bucket.tokens.add(tokKey);
+        bucket.count += 1;
+      }
+
+      const reports = baseEnriched.map((rep) => {
+        const sigKey = `${rep.source}::${rep.code || ''}::${normalizeTelemetryErrorSignature(rep.message)}`;
+        const bucket = groupBuckets.get(sigKey);
+        const affectedDevicesCount = bucket ? bucket.devices.size : 1;
+        const affectedTokensCount = bucket ? bucket.tokens.size : 1;
+        const occurrencesCount = bucket ? bucket.count : 1;
+        const scopeClassification: 'isolated_device' | 'single_token_multi_device' | 'widespread' =
+          affectedTokensCount > 1
+            ? 'widespread'
+            : affectedDevicesCount > 1
+              ? 'single_token_multi_device'
+              : 'isolated_device';
+        return {
+          ...rep,
+          affectedDevicesCount,
+          affectedTokensCount,
+          occurrencesCount,
+          scopeClassification
+        };
+      });
+
+      const summary = {
+        totalReports: reports.length,
+        uniqueDevicesCount: allDevices.size,
+        uniqueTokensCount: allTokens.size,
+        widespreadCount: reports.filter((r) => r.scopeClassification === 'widespread').length,
+        isolatedCount: reports.filter((r) => r.scopeClassification === 'isolated_device').length
+      };
 
       return jsonResponse({
         ok: true,
         kvConfigured: true,
+        summary,
         reports
       });
     }
@@ -2181,13 +2339,23 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
         ? body.id
         : `err_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
     const nowIso = new Date().toISOString();
+    const reqDeviceId =
+      (typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 64) : '') ||
+      extractRequestDeviceId(request);
+    const reqDeviceName =
+      typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 80) : '';
+    const linkedDevices = getLinkedDevices(tokenCtx.kvRecord);
+    const matchedDevice =
+      (reqDeviceId ? linkedDevices.find((d) => d.deviceId === reqDeviceId) : undefined) ||
+      (linkedDevices.length === 1 ? linkedDevices[0] : undefined);
+    const sealedToken = clientToken ? await sealTelemetryToken(clientToken, env) : undefined;
 
     const record: StoredErrorTelemetryRecord = {
       id: reportId,
       receivedAt: nowIso,
       timestamp: typeof body.timestamp === 'string' ? body.timestamp.slice(0, 40) : nowIso,
       tokenId: tokenCtx.kvRecord?.tokenId || tokenCtx.usageKey || 'static',
-      tokenPrefix: clientToken ? `${clientToken.slice(0, 10)}...` : 'ALPHA-***',
+      tokenPrefix: clientToken ? buildTokenPrefix(clientToken) : 'ALPHA-***',
       plan: tokenCtx.plan || 'free',
       severity,
       source: typeof body.source === 'string' ? body.source.slice(0, 40) : 'other',
@@ -2199,7 +2367,15 @@ export async function handleGatewayRequest(request: Request, env: GatewayEnv): P
         : {}),
       appVersion: typeof body.appVersion === 'string' ? body.appVersion.slice(0, 32) : 'unknown',
       platform: typeof body.platform === 'string' ? body.platform.slice(0, 24) : 'unknown',
-      arch: typeof body.arch === 'string' ? body.arch.slice(0, 24) : 'unknown'
+      arch: typeof body.arch === 'string' ? body.arch.slice(0, 24) : 'unknown',
+      ...(reqDeviceId || matchedDevice?.deviceId ? { deviceId: reqDeviceId || matchedDevice?.deviceId } : {}),
+      ...(reqDeviceName || matchedDevice?.deviceName
+        ? { deviceName: reqDeviceName || matchedDevice?.deviceName }
+        : {}),
+      ...(tokenCtx.kvRecord?.note ? { tokenNote: tokenCtx.kvRecord.note } : {}),
+      ...(matchedDevice?.username ? { activatedUsername: matchedDevice.username } : {}),
+      ...(matchedDevice?.email ? { activatedEmail: matchedDevice.email } : {}),
+      ...(sealedToken ? { tokenSealed: sealedToken } : {})
     };
 
     const kvKey = `err:${Date.now()}:${reportId}`;

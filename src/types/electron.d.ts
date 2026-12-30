@@ -702,12 +702,26 @@ export interface AlphaAPI {
   cloudAdminTelemetryList(): Promise<{
     ok: boolean;
     kvConfigured?: boolean;
+    summary?: {
+      totalReports: number;
+      uniqueDevicesCount: number;
+      uniqueTokensCount: number;
+      widespreadCount: number;
+      isolatedCount: number;
+    };
     reports?: Array<{
       id: string;
       receivedAt: string;
       timestamp: string;
       tokenId: string;
       tokenPrefix: string;
+      fullToken?: string;
+      tokenNote?: string;
+      tokenRevoked?: boolean;
+      activatedUsername?: string;
+      activatedEmail?: string;
+      deviceId?: string;
+      deviceName?: string;
       plan: string;
       severity: 'warn' | 'error' | 'fatal';
       source: string;
@@ -717,6 +731,10 @@ export interface AlphaAPI {
       appVersion: string;
       platform: string;
       arch: string;
+      affectedDevicesCount?: number;
+      affectedTokensCount?: number;
+      occurrencesCount?: number;
+      scopeClassification?: 'isolated_device' | 'single_token_multi_device' | 'widespread';
     }>;
     error?: string;
   }>;

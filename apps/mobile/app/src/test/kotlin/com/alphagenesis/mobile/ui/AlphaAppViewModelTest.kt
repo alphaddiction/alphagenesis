@@ -1355,6 +1355,7 @@ class AlphaAppViewModelTest {
       source: String,
       message: String,
       stack: String?,
+      deviceName: String?,
     ) {
       lastTelemetrySource = source
     }

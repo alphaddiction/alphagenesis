@@ -72,7 +72,7 @@ Inventario completo de capacidades de **Alpha Genesis (`v0.4.0`)** clasificado e
 - **Limitaciones:** La frase generada automáticamente toma 12 palabras de un vocabulario interno de 48 palabras (`~67` bits de entropía). No tiene recuperación sin frase, ni envío automático ni validez legal sucesoria por sí misma.
 
 ### Seguridad Base, AuthGate, Modo Emergencia y Auto-Actualizador Windows Holo-HUD
-- **Qué hace:** Puerta de acceso con contraseña/token y 12 palabras de recuperación locales, aislamiento de rutas sensibles (`path-guard`), Electron con DPAPI (`secret-vault.js`), actualizaciones incrementales Windows (`delta-updater.js`), ventana de progreso Holo-HUD (`holo-update-hud.js`) y botón de Emergencia que congela herramientas, cierra subprocesos e intenta revocar el token (`v0.1.0` → `v0.4.0`).
+- **Qué hace:** Puerta de acceso con contraseña/token y 12 palabras de recuperación locales, aislamiento de rutas sensibles (`path-guard`), Electron con DPAPI (`secret-vault.js`), actualizaciones incrementales Windows (`delta-updater.js`), ventana de progreso Holo-HUD (`holo-update-hud.js`), botón de Emergencia que congela herramientas/subprocesos y revoca el token, batería continua Red Team en CI (`npm run test:security`, `.github/workflows/security-redteam.yml`) y herramienta de solo lectura `security_redteam_audit` (`v0.1.0` → `v0.4.0` + `main`).
 - **Limitaciones:** Detalladas punto por punto en [SECURITY.md](./SECURITY.md).
 
 ---
