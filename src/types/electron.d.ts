@@ -64,6 +64,7 @@ export interface AlphaConfig {
   googleEnabled?: boolean;
   googleUserEmail?: string;
   vscodeBridgeEnabled?: boolean;
+  vscodeBridgeAutoTypecheck?: boolean;
   vscodeBridgeUrl?: string;
   vscodeBridgeToken?: string;
   vscodeBridgeTokenConfigured?: boolean;
@@ -217,6 +218,7 @@ export interface IVscodeBridgeUiStatus {
   ok: boolean;
   configured: boolean;
   enabled: boolean;
+  autoTypecheck?: boolean;
   connected: boolean;
   extensionInstalled: boolean;
   extensionPath: string;
@@ -631,7 +633,7 @@ export interface AlphaAPI {
   notionDisconnect(): Promise<{ ok: boolean; configured: boolean; enabled: boolean }>;
   vscodeBridgeStatus(options?: { url?: string; token?: string; refresh?: boolean }): Promise<IVscodeBridgeUiStatus>;
   vscodeBridgeInstallExtension(): Promise<IVscodeBridgeUiStatus & { installOk?: boolean; installMessage?: string }>;
-  vscodeBridgeConnect(payload?: { url?: string; token?: string }): Promise<IVscodeBridgeUiStatus>;
+  vscodeBridgeConnect(payload?: { url?: string; token?: string; autoTypecheck?: boolean }): Promise<IVscodeBridgeUiStatus>;
   vscodeBridgeDisconnect(options?: { clearCustom?: boolean }): Promise<IVscodeBridgeUiStatus>;
   discordStatus(options?: { refresh?: boolean; workspaceDir?: string }): Promise<IDiscordUiStatus>;
   discordConnect(token: string): Promise<IDiscordUiStatus>;

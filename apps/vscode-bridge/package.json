@@ -41,6 +41,11 @@
           "type": "number",
           "default": 47910,
           "description": "Puerto TCP preferido en 127.0.0.1 para el servidor MCP de VS Code."
+        },
+        "alphaBridge.autoTypecheckAfterEdit": {
+          "type": "boolean",
+          "default": false,
+          "description": "Ejecutar automáticamente tsc --noEmit sobre el tsconfig.json más cercano tras guardar ediciones TypeScript aplicadas por Alpha."
         }
       }
     }

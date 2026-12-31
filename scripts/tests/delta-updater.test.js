@@ -137,6 +137,13 @@ async function runTests() {
     assert.ok(dlState.deltaSummary.includes('4 archivo(s)'));
     assert.ok(updater.stagedDelta && fs.existsSync(updater.stagedDelta.planPath));
 
+    // Verificar soporte visual opcional Holo-HUD en el script PowerShell delta generado
+    const stagedScript = fs.readFileSync(updater.stagedDelta.psScriptPath, 'utf8');
+    assert.ok(stagedScript.includes('[switch]$ShowHud'), 'apply-delta.ps1 debe declarar switch -ShowHud');
+    assert.ok(stagedScript.includes('[string]$TargetVersion'), 'apply-delta.ps1 debe declarar parámetro -TargetVersion');
+    assert.ok(stagedScript.includes('[hashtable]::Synchronized'), 'apply-delta.ps1 debe incluir estado sincronizado para HUD visual');
+    assert.ok(stagedScript.includes('DispatcherTimer'), 'apply-delta.ps1 debe incluir refresco WPF para HUD visual');
+
     // Ejecutar el script PowerShell real sobre installDir (sin waitPid ni relaunchExe para probarlo en el acto)
     if (process.platform === 'win32') {
       execFileSync(

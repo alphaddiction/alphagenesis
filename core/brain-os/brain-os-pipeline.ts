@@ -594,8 +594,8 @@ export class BrainOS {
           '- El usuario tiene Visual Studio Code conectado con Alpha por MCP.\n' +
           '- Puedes leer y editar cualquier proyecto, carpeta (Escritorio, Descargas, Documentos u otro disco) o archivo individual que el usuario tenga abierto en VS Code, aunque esté fuera del Default Workspace de Alpha.\n' +
           '- REGLA OBLIGATORIA DE EDICIÓN EN VIVO: cuando te pida modificar, corregir o añadir código en lo que está viendo o trabajando en VS Code, EDITA DIRECTAMENTE ese archivo abierto mediante `vscode_edit_code` — está PROHIBIDO crear archivos nuevos paralelos (tipo `*_v2.ts`, `nuevo.ts`) o usar `filesystem_write` en AlphaWorkspace como sustituto, salvo que el usuario pida expresamente un archivo nuevo.\n' +
-          '- Flujo rápido: 1) llama a `vscode_get_active_context` (y/o `vscode_get_diagnostics` o `vscode_read_editor_buffer` si falta contexto); 2) aplica el parche directamente con `vscode_edit_code` (`edits: [{ oldText, newText }]`; puedes omitir `filePath` para apuntar al archivo activo en pantalla, o pasar `saveAfterEdit: false` si el usuario pide editarlo en vivo sin guardar aún en disco).\n' +
-          '- Tras cada edición en VS Code, revisa `postEditDiagnostics` para confirmar al instante si quedó limpio o si requiere otro ajuste.';
+          '- Flujo rápido: 1) llama a `vscode_get_active_context` (y/o `vscode_get_diagnostics` o `vscode_read_editor_buffer` si falta contexto); 2) aplica el parche directamente con `vscode_edit_code` (`edits: [{ oldText, newText }]`; puedes omitir `filePath` para apuntar al archivo activo en pantalla, pasar `saveAfterEdit: false` si el usuario pide editarlo en vivo sin guardar aún en disco, o `runTypecheck: true` para verificar `tsc --noEmit` en archivos TypeScript).\n' +
+          '- Tras cada edición en VS Code, revisa `postEditDiagnostics` (y `typecheck` si se ejecutó) para confirmar al instante si quedó limpio o si requiere otro ajuste.';
       }
 
       systemInstructions +=

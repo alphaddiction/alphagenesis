@@ -17,12 +17,16 @@ const JITI_SECURITY_SUITES = [
   'core/ai-provider-os/providers/google/tests/cloud-gateway-routing.test.ts',
   'cloud/gateway/tests/gateway-admin.test.ts',
   'core/diagnostics/tests/diagnostics-telemetry.test.ts',
+  'core/mcp/tests/vscode-mcp-bridge.test.ts',
   'core/action-os/tests/tanda-6.test.ts',
   'core/action-os/tests/tandas-1-2-3.test.ts'
 ];
 
 const JS_SYNTAX_FILES = [
   'apps/desktop/main.js',
+  'apps/desktop/main/app-auto-updater.js',
+  'apps/desktop/main/config-manager.js',
+  'apps/desktop/main/delta-updater.js',
   'apps/desktop/main/ipc-security.js',
   'apps/desktop/main/holo-update-hud.js',
   'apps/desktop/preload.js',

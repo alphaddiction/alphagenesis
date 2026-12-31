@@ -436,9 +436,86 @@ function generatePowerShellApplierScript() {
     'param(',
     '  [Parameter(Mandatory=$true)][string]$PlanPath,',
     '  [int]$WaitPid = 0,',
-    '  [string]$RelaunchExe = ""',
+    '  [string]$RelaunchExe = "",',
+    '  [switch]$ShowHud,',
+    '  [string]$TargetVersion = ""',
     ')',
     '$ErrorActionPreference = "Stop"',
+    '$hudSync = $null',
+    '$hudRunspace = $null',
+    '$hudPs = $null',
+    '$hudHandle = $null',
+    'if ($ShowHud) {',
+    '  try {',
+    '    $hudSync = [hashtable]::Synchronized(@{ Pct = 8; Status = "Preparando archivos del parche..."; Done = $false; Version = $TargetVersion })',
+    '    $hudRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()',
+    '    $hudRunspace.ApartmentState = [System.Threading.ApartmentState]::STA',
+    '    $hudRunspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread',
+    '    $hudRunspace.Open()',
+    '    $hudRunspace.SessionStateProxy.SetVariable("HudSync", $hudSync)',
+    '    $hudPs = [System.Management.Automation.PowerShell]::Create()',
+    '    $hudPs.Runspace = $hudRunspace',
+    '    $null = $hudPs.AddScript({',
+    '      try {',
+    '        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase',
+    '        $win = New-Object System.Windows.Window',
+    '        $win.Title = "Actualizando Alpha Genesis"',
+    '        $win.Width = 440; $win.Height = 200',
+    '        $win.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterScreen',
+    '        $win.WindowStyle = [System.Windows.WindowStyle]::None',
+    '        $win.AllowsTransparency = $true; $win.Background = [System.Windows.Media.Brushes]::Transparent',
+    '        $win.ResizeMode = [System.Windows.ResizeMode]::NoResize; $win.Topmost = $true',
+    '        $card = New-Object System.Windows.Controls.Border',
+    '        $card.CornerRadius = New-Object System.Windows.CornerRadius(20)',
+    '        $card.BorderThickness = New-Object System.Windows.Thickness(1.2)',
+    '        $card.Padding = New-Object System.Windows.Thickness(26,22,26,22)',
+    '        $card.BorderBrush = [System.Windows.Media.Brushes]::DeepSkyBlue',
+    '        $card.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString("#F20A0E22")',
+    '        $stack = New-Object System.Windows.Controls.StackPanel',
+    '        $stack.VerticalAlignment = [System.Windows.VerticalAlignment]::Center',
+    '        $title = New-Object System.Windows.Controls.TextBlock',
+    '        $title.Text = "A L P H A   G E N E S I S"',
+    '        $title.FontSize = 16; $title.FontWeight = [System.Windows.FontWeights]::Bold',
+    '        $title.Foreground = [System.Windows.Media.Brushes]::White',
+    '        $title.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center',
+    '        $badge = New-Object System.Windows.Controls.TextBlock',
+    '        $verTxt = if ($HudSync.Version) { "Actualización Delta v$($HudSync.Version) · SHA-256" } else { "Actualización Delta Rápida · SHA-256" }',
+    '        $badge.Text = $verTxt; $badge.FontSize = 11',
+    '        $badge.Foreground = [System.Windows.Media.Brushes]::Cyan',
+    '        $badge.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center',
+    '        $badge.Margin = New-Object System.Windows.Thickness(0,4,0,16)',
+    '        $track = New-Object System.Windows.Controls.Border',
+    '        $track.Width = 372; $track.Height = 8; $track.CornerRadius = New-Object System.Windows.CornerRadius(4)',
+    '        $track.Background = (New-Object System.Windows.Media.BrushConverter).ConvertFromString("#151C3A")',
+    '        $track.ClipToBounds = $true',
+    '        $fill = New-Object System.Windows.Controls.Border',
+    '        $fill.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left',
+    '        $fill.CornerRadius = New-Object System.Windows.CornerRadius(4); $fill.Width = 24',
+    '        $fill.Background = New-Object System.Windows.Media.LinearGradientBrush([System.Windows.Media.Colors]::DeepSkyBlue, [System.Windows.Media.Colors]::MediumPurple, 0)',
+    '        $track.Child = $fill',
+    '        $status = New-Object System.Windows.Controls.TextBlock',
+    '        $status.Text = $HudSync.Status; $status.FontSize = 11.5',
+    '        $status.Foreground = [System.Windows.Media.Brushes]::LightSlateGray',
+    '        $status.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center',
+    '        $status.Margin = New-Object System.Windows.Thickness(0,10,0,0)',
+    '        $null = $stack.Children.Add($title); $null = $stack.Children.Add($badge)',
+    '        $null = $stack.Children.Add($track); $null = $stack.Children.Add($status)',
+    '        $card.Child = $stack; $win.Content = $card',
+    '        $timer = New-Object System.Windows.Threading.DispatcherTimer',
+    '        $timer.Interval = [TimeSpan]::FromMilliseconds(90)',
+    '        $timer.Add_Tick({',
+    '          $pct = [Math]::Max(4, [Math]::Min(100, [double]$HudSync.Pct))',
+    '          $fill.Width = [Math]::Round(372.0 * ($pct / 100.0))',
+    '          $status.Text = [string]$HudSync.Status',
+    '          if ($HudSync.Done) { $timer.Stop(); $win.Close() }',
+    '        })',
+    '        $timer.Start()',
+    '        $null = $win.ShowDialog()',
+    '      } catch {}',
+    '    })',
+    '    $hudHandle = $hudPs.BeginInvoke()',
+    '  } catch { $hudSync = $null }',
+    '}',
     'if ($WaitPid -gt 0) {',
     '  for ($i = 0; $i -lt 60; $i++) {',
     '    $p = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue',
@@ -449,6 +526,8 @@ function generatePowerShellApplierScript() {
     '$plan = Get-Content -LiteralPath $PlanPath -Raw -Encoding UTF8 | ConvertFrom-Json',
     '$copied = @()',
     '$backedUp = @()',
+    '$totalOps = [Math]::Max(1, (@($plan.changedPaths).Count + @($plan.deletedPaths).Count))',
+    '$opIndex = 0',
     'function Copy-WithRetry([string]$src, [string]$dst) {',
     '  $dir = [System.IO.Path]::GetDirectoryName($dst)',
     '  if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }',
@@ -461,6 +540,11 @@ function generatePowerShellApplierScript() {
     '}',
     'try {',
     '  foreach ($rel in $plan.changedPaths) {',
+    '    $opIndex++',
+    '    if ($hudSync) {',
+    '      $hudSync.Pct = [Math]::Min(88, [int](15 + (73.0 * $opIndex / $totalOps)))',
+    '      $hudSync.Status = "Actualizando archivo $opIndex de $totalOps..."',
+    '    }',
     '    $normRel = ($rel -replace "/", "\\\\")',
     '    $src = [System.IO.Path]::Combine($plan.filesStageDir, $normRel)',
     '    $dst = [System.IO.Path]::Combine($plan.rootDir, $normRel)',
@@ -473,6 +557,11 @@ function generatePowerShellApplierScript() {
     '    $copied += $rel',
     '  }',
     '  foreach ($delRel in $plan.deletedPaths) {',
+    '    $opIndex++',
+    '    if ($hudSync) {',
+    '      $hudSync.Pct = [Math]::Min(94, [int](15 + (79.0 * $opIndex / $totalOps)))',
+    '      $hudSync.Status = "Limpiando archivos obsoletos ($opIndex/$totalOps)..."',
+    '    }',
     '    $normDel = ($delRel -replace "/", "\\\\")',
     '    $target = [System.IO.Path]::Combine($plan.rootDir, $normDel)',
     '    if (Test-Path -LiteralPath $target) {',
@@ -482,8 +571,10 @@ function generatePowerShellApplierScript() {
     '      [System.IO.File]::Delete($target)',
     '    }',
     '  }',
+    '  if ($hudSync) { $hudSync.Pct = 96; $hudSync.Status = "Actualizando manifiesto verificado..." }',
     '  Copy-WithRetry $plan.manifestStagingPath $plan.manifestDestPath',
     '} catch {',
+    '  if ($hudSync) { $hudSync.Status = "Revirtiendo parche por seguridad..."; $hudSync.Done = $true }',
     '  try {',
     '    $errParent = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetDirectoryName($PlanPath))',
     '    $errLog = [System.IO.Path]::Combine($errParent, "last-delta-error.txt")',
@@ -496,11 +587,23 @@ function generatePowerShellApplierScript() {
     '    if (Test-Path -LiteralPath $bakFile) { try { Copy-WithRetry $bakFile $dstFile } catch {} }',
     '  }',
     '  throw',
+    '} finally {',
+    '  if ($hudSync -and -not $hudSync.Done) {',
+    '    $hudSync.Pct = 100',
+    '    $hudSync.Status = "Relanzando Alpha Genesis..."',
+    '  }',
     '}',
     'if ($RelaunchExe -and (Test-Path -LiteralPath $RelaunchExe)) {',
     '  $workDir = [System.IO.Path]::GetDirectoryName($RelaunchExe)',
     '  Start-Process -FilePath $RelaunchExe -WorkingDirectory $workDir',
     '}',
+    'if ($hudSync) {',
+    '  Start-Sleep -Milliseconds 350',
+    '  $hudSync.Done = $true',
+    '  Start-Sleep -Milliseconds 150',
+    '}',
+    'if ($hudPs -and $hudHandle) { try { $hudPs.EndInvoke($hudHandle) | Out-Null; $hudPs.Dispose() } catch {} }',
+    'if ($hudRunspace) { try { $hudRunspace.Close(); $hudRunspace.Dispose() } catch {} }',
     '$stageRoot = [System.IO.Path]::GetDirectoryName($PlanPath)',
     'try { Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {}'
   ].join('\r\n');
@@ -510,12 +613,21 @@ function escapeVbsDoubleQuoted(str) {
   return String(str || '').replace(/"/g, '""');
 }
 
-function launchDetachedDeltaApplier({ psScriptPath, planPath, waitPid, relaunchExe, onLaunched }) {
+function launchDetachedDeltaApplier({
+  psScriptPath,
+  planPath,
+  waitPid,
+  relaunchExe,
+  showHud = false,
+  targetVersion = '',
+  onLaunched
+}) {
   if (process.platform !== 'win32') {
     throw new Error('Aplicador PowerShell delta solo soportado en Windows.');
   }
 
   const cleanRelaunch = String(relaunchExe || '').trim();
+  const cleanVersion = String(targetVersion || '').replace(/[^0-9A-Za-z._-]/g, '').slice(0, 32);
   const psArgs = [
     'powershell.exe',
     '-NoProfile',
@@ -533,6 +645,12 @@ function launchDetachedDeltaApplier({ psScriptPath, planPath, waitPid, relaunchE
   ];
   if (cleanRelaunch) {
     psArgs.push('-RelaunchExe', `"${cleanRelaunch}"`);
+  }
+  if (showHud) {
+    psArgs.push('-ShowHud');
+    if (cleanVersion) {
+      psArgs.push('-TargetVersion', `"${cleanVersion}"`);
+    }
   }
   const fullPsCmd = psArgs.join(' ');
 
@@ -570,7 +688,9 @@ function launchDetachedDeltaApplier({ psScriptPath, planPath, waitPid, relaunchE
         planPath,
         '-WaitPid',
         String(waitPid || 0),
-        ...(cleanRelaunch ? ['-RelaunchExe', cleanRelaunch] : [])
+        ...(cleanRelaunch ? ['-RelaunchExe', cleanRelaunch] : []),
+        ...(showHud ? ['-ShowHud'] : []),
+        ...(showHud && cleanVersion ? ['-TargetVersion', cleanVersion] : [])
       ]
         .map((a) => `'${String(a).replace(/'/g, "''")}'`)
         .join(', ');

@@ -95,6 +95,54 @@ async function runTests() {
     assert.ok(fs.existsSync(`${hookExePath}.blockmap`), 'artifactBuildCompleted debe generar .blockmap');
     assert.ok(hookUpdateInfo.sha512 && hookUpdateInfo.size > fs.statSync(payloadExe).size, 'Debe actualizar updateInfo');
 
+    // 7. Probar resolución de modos CLI: --updated sin /S abre Holo-HUD actualización; /S conserva passthrough silencioso
+    const harnessCs = path.join(tmpDir, 'AlphaHoloHarness.cs');
+    const harnessExe = path.join(tmpDir, 'AlphaHoloHarness.exe');
+    const csSource = path.join(rootDir, 'build', 'installer', 'AlphaHoloInstaller.cs');
+    const wpfDir = path.join(path.dirname(cscPath), 'WPF');
+    fs.writeFileSync(
+      harnessCs,
+      [
+        'using System;',
+        'using System.IO;',
+        'public static class AlphaHoloHarness {',
+        '  public static int Main(string[] args) {',
+        '    var p1 = AlphaGenesisInstaller.Program.ResolveInvocationPlan(new string[] { "--updated", "/S", "--force-run" }, "setup.exe --updated /S --force-run");',
+        '    if (p1.Mode != "silent_passthrough" || !p1.HasSilentFlag) return 10;',
+        '    var p2 = AlphaGenesisInstaller.Program.ResolveInvocationPlan(new string[] { "--updated", "--force-run", "/D=C:\\\\Program Files\\\\Alpha Test", "--package-file=C:\\\\tmp\\\\pkg.nsis" }, "setup.exe --updated --force-run \\"/D=C:\\\\Program Files\\\\Alpha Test\\"");',
+        '    if (p2.Mode != "holo_update" || !p2.IsUpdateMode || p2.HasSilentFlag || !p2.HasForceRun || p2.InstallDir != "C:\\\\Program Files\\\\Alpha Test") return 11;',
+        '    var p3 = AlphaGenesisInstaller.Program.ResolveInvocationPlan(new string[] { "--updated" }, "setup.exe --updated");',
+        '    if (p3.Mode != "holo_update" || p3.IsPreview) return 12;',
+        '    var p4 = AlphaGenesisInstaller.Program.ResolveInvocationPlan(new string[] { "--preview", "--updated" }, "setup.exe --preview --updated");',
+        '    if (p4.Mode != "holo_update" || !p4.IsPreview) return 13;',
+        '    var p5 = AlphaGenesisInstaller.Program.ResolveInvocationPlan(new string[0], "setup.exe");',
+        '    if (p5.Mode != "holo_install" || p5.IsUpdateMode) return 14;',
+        '    return 0;',
+        '  }',
+        '}'
+      ].join('\n'),
+      'utf8'
+    );
+    execFileSync(
+      cscPath,
+      [
+        '/nologo',
+        '/target:exe',
+        '/main:AlphaHoloHarness',
+        `/out:${harnessExe}`,
+        `/r:${path.join(wpfDir, 'PresentationFramework.dll')}`,
+        `/r:${path.join(wpfDir, 'PresentationCore.dll')}`,
+        `/r:${path.join(wpfDir, 'WindowsBase.dll')}`,
+        '/r:System.Xaml.dll',
+        '/r:System.Windows.Forms.dll',
+        '/r:System.Drawing.dll',
+        csSource,
+        harnessCs
+      ],
+      { stdio: 'pipe' }
+    );
+    execFileSync(harnessExe, [], { stdio: 'pipe' });
+
     console.log('ALL HOLO-HUD SFX INSTALLER TESTS PASSED');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

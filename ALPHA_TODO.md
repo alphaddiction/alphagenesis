@@ -1,7 +1,8 @@
 # ALPHA GENESIS LAB — COSAS QUE HACER (ROADMAP Y PENDIENTES)
 
 > **Estado del E-commerce:** PAUSADO por decisión del fundador (su backlog específico permanece preservado en [PENDIENTES.md](./PENDIENTES.md)).  
-> **Última actualización:** 2026-12-28 (`v0.2.3`)
+> **Estado de Tanda 4 y Tanda 5:** PAUSADAS por decisión del fundador para tomar una nueva dirección en el proyecto.  
+> **Última actualización:** 2026-12-30 (`v0.4.0` + `main`)
 
 ---
 
@@ -43,7 +44,7 @@
 - [x] Botón de cierre limpio (`Salir`) y liberación automática de procesos/puerto `3001`.
 - [x] Empaquetado instalable Windows (`electron-builder` NSIS en `electron-builder.json`) y canal de actualizaciones remotas con `electron-updater` (`apps/desktop/main/app-auto-updater.js`, `latest.yml` con hash `SHA-512`).
 - [ ] Firma comercial de código Windows (Authenticode) para evitar aviso de SmartScreen en el instalador.
-- [ ] **Holo-HUD también al actualizar (`--updated` / delta):** ajustar [AlphaHoloInstaller.cs](build/installer/AlphaHoloInstaller.cs) para que `--updated` (sin `/S`) lance el Holo-HUD en modo actualización automática en lugar de la caja blanca de NSIS, más HUD visual opcional durante parches delta ([delta-updater.js](apps/desktop/main/delta-updater.js)).
+- [x] **Holo-HUD también al actualizar (`--updated` / delta):** `AlphaHoloInstaller.cs` lanza el modo actualización Holo-HUD cuando recibe `--updated` sin `/S` (conservando `/S` para passthrough silencioso), `app-auto-updater.js` delega la instalación en ese flujo y `delta-updater.js` añade HUD visual opcional (`-ShowHud`) durante parches delta.
 
 ---
 
@@ -101,7 +102,7 @@
 - [x] **Herramientas de Workspace/Carpetas y Búsqueda Segura:** `filesystem_create_folder` (`projectFolder`) y `document_find_user_file` en carpetas humanas autorizadas sin exponer rutas críticas del sistema.
 - [x] **Reglas de Locución en Caliente (`speechPreferences`):** ajustes modificables en tiempo real desde Ajustes (omitir paréntesis `(...)`, lectura de `/`, limpieza Markdown y diccionario propio de pronunciación).
 - [x] **Semáforo Anti-Colisión IDE (`.alpha-data/ide-locks.json`) en puente VS Code MCP:** bloqueo/coordinación de ediciones desde VS Code con parches quirúrgicos y retorno inmediato de diagnósticos (`postEditDiagnostics`).
-- [ ] **Parches verificados automáticos con `tsc` en el flujo MCP:** lanzamiento automático opcional de `npx tsc --noEmit` tras cada ronda de parches en VS Code.
+- [x] **Parches verificados automáticos con `tsc` en el flujo MCP:** comprobación automática opcional con `tsc --noEmit` tras guardar ediciones TypeScript vía `vscode_edit_code` (`runTypecheck`, ajuste en VS Code `alphaBridge.autoTypecheckAfterEdit` y selector en Marketplace Desktop).
 
 ### 2. Endurecimiento de Seguridad ("Blindaje Máximo Propio" → Nivel Empresa)
 - [x] **Cifrado de Secretos en Reposo (`apps/desktop/main/secret-vault.js`):** cifrado con `electron.safeStorage` (Windows DPAPI) y migración atómica con saneamiento hacia el renderer.
@@ -150,7 +151,8 @@
 - [x] **Piloto Visual Windows sobre Apps sin API (`Computer Use` Seguro):** mirar ventana autorizada y ejecutar clics/teclado guiados paso a paso (p. ej. ERPs antiguos, portales sin API) con confirmación y freno de emergencia instantáneo.
 - [x] **Auto-Skills en 1 Clic (`Creador de Superpoderes`):** describir un flujo repetitivo en español para guardarlo como herramienta reutilizable en tu Marketplace local (y compartible en equipo en Enterprise).
 
-### 📡 Tanda 4 (`v0.3.3` · Omnipresencia Física PC ↔ Móvil, Cámara y Voz Real)
+### 📡 Tanda 4 (`v0.3.3` · Omnipresencia Física PC ↔ Móvil, Cámara y Voz Real · **PAUSADA**)
+> *Estado: PAUSADA temporalmente por decisión del fundador.*
 - [ ] **Relevo Vivo PC ↔ Móvil + Ventana Adaptada (`App-Cast` Táctil):** pulsar *«Pasar al móvil»* heredando el documento abierto del PC, viendo una vista táctil adaptada de ventanas clave sin RDP incómodo, y retomando en Windows al volver.
 - [ ] **Chivato Silencioso en Directo + Intérprete Presencial Cara a Cara:** tarjeta muda de datos reales en vivo durante llamadas/reuniones + traducción bilingüe automática en mesa con acta dual.
 - [ ] **Cámara Escáner Directo → Formulario PC + Firma Visual Móvil → Estampado PDF:** rellenar Excel/Word del ordenador mirando papeles en tu mesa y estampar tu firma manuscrita limpia en PDFs del PC desde la calle.
@@ -158,7 +160,8 @@
 - [ ] **Podcast Interactivo de PDFs (`Barge-in`) + Grabación Offline sin Cobertura:** interrumpir con preguntas habladas la lectura de informes largos y reanudar en el punto exacto; grabar notas en sótanos/carretera para procesar al recuperar red.
 - [ ] **Sensores Contextuales Locales en Android (`Geofence Opt-in`):** recordatorios y rutinas disparados al entrar o salir de sitios concretos sin rastreo en nube.
 
-### 🛡️ Tanda 5 (`v0.4.0` · Blindaje Total, Privacidad y Memoria Visual)
+### 🛡️ Tanda 5 (`v0.4.0` · Blindaje Total, Privacidad y Memoria Visual · **PAUSADA**)
+> *Estado: PAUSADA temporalmente por decisión del fundador.*
 - [ ] **Memoria Fotográfica Local del PC (`OCR Timeline Cifrado Opt-in`):** recordar texto visto en pantalla días atrás (*"¿qué empresa miré ayer junto a Excel?"*) 100 % en local con auto-borrado configurable.
 - [ ] **Modo Discreto (`Búnker Visual`) al Compartir Pantalla + Conserje de Descargas/Escritorio:** ocultar chats y recuerdos privados al compartir pantalla en 1 clic; ordenar `Escritorio/Descargas` y buscar archivos por descripción visual (*"el PDF azul del seguro"*).
 - [ ] **Recuperar Proyectos Abandonados + Pasaporte de Proyecto en 1 ZIP/PDF:** reconstruir carpetas viejas caóticas en 15s (última versión, pendientes y precios) y empaquetar proyectos enteros con portada ejecutiva para clientes.

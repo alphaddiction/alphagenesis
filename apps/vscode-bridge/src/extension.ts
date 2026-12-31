@@ -10,6 +10,7 @@ import {
   IVscodeDiagnosticEntry,
   VscodeMcpRouter
 } from './mcp-handler';
+import { executeSafeTscTypecheck } from './tsc-runner';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const PREVIEW_SCHEME = 'alpha-vscode-preview';
@@ -472,6 +473,19 @@ function buildAdapters(): IVscodeBridgeAdapters {
         changedEndLine: changedEndLine + 1,
         diagnostics: diag.items
       };
+    },
+
+    runTypecheck: async ({ canonicalPath, workspaceFolders, saveAfterEdit, explicitlyRequested }) => {
+      const settingEnabled = vscode.workspace
+        .getConfiguration('alphaBridge')
+        .get<boolean>('autoTypecheckAfterEdit', false);
+      return await executeSafeTscTypecheck({
+        canonicalPath,
+        workspaceFolders,
+        saveAfterEdit,
+        explicitlyRequested,
+        settingEnabled
+      });
     }
   };
 }

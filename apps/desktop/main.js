@@ -839,6 +839,7 @@ function sanitizeConfigForRenderer(cfg) {
   delete safe.googleRefreshToken;
 
   safe.vscodeBridgeEnabled = Boolean(safe.vscodeBridgeEnabled === true);
+  safe.vscodeBridgeAutoTypecheck = Boolean(safe.vscodeBridgeAutoTypecheck === true);
   safe.vscodeBridgeUrl = String(safe.vscodeBridgeUrl || '').trim();
   safe.vscodeBridgeTokenConfigured = Boolean(safe.vscodeBridgeToken && String(safe.vscodeBridgeToken).trim());
   safe.vscodeBridgeTokenPreview = safe.vscodeBridgeTokenConfigured
@@ -2696,7 +2697,8 @@ ipcMain.handle('vscode-bridge-status', async (event, options) => {
     });
     return {
       ...status,
-      enabled: Boolean(cfg.vscodeBridgeEnabled === true)
+      enabled: Boolean(cfg.vscodeBridgeEnabled === true),
+      autoTypecheck: Boolean(cfg.vscodeBridgeAutoTypecheck === true)
     };
   } catch (err) {
     return {
@@ -2751,6 +2753,9 @@ ipcMain.handle('vscode-bridge-connect', async (event, payload) => {
 
     const patch = {
       vscodeBridgeEnabled: true,
+      ...(typeof payload?.autoTypecheck === 'boolean'
+        ? { vscodeBridgeAutoTypecheck: payload.autoTypecheck }
+        : {}),
       ...(customUrl ? { vscodeBridgeUrl: customUrl } : {}),
       ...(customToken && !isEmptyOrMaskedSecretInput(customToken)
         ? { vscodeBridgeToken: customToken }
@@ -2767,6 +2772,7 @@ ipcMain.handle('vscode-bridge-connect', async (event, payload) => {
     return {
       ...status,
       enabled: true,
+      autoTypecheck: Boolean(updated.vscodeBridgeAutoTypecheck === true),
       ok: Boolean(status.connected)
     };
   } catch (err) {

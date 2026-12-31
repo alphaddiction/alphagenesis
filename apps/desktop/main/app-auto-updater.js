@@ -416,11 +416,18 @@ class AppAutoUpdater {
         const safetyTimer = setTimeout(triggerExit, 1000);
         if (safetyTimer.unref) safetyTimer.unref();
 
+        const showDeltaHud =
+          !this.customFetchForTests &&
+          typeof this.customPackagedForTests !== 'boolean' &&
+          configManager.getConfig()?.deltaHoloHud !== false;
+
         deltaUpdater.launchDetachedDeltaApplier({
           psScriptPath: this.stagedDelta.psScriptPath,
           planPath: this.stagedDelta.planPath,
           waitPid: process.pid,
           relaunchExe: process.execPath,
+          showHud: showDeltaHud,
+          targetVersion: this.stagedDelta.version || '',
           onLaunched: () => {
             clearTimeout(safetyTimer);
             triggerExit();
@@ -441,18 +448,22 @@ class AppAutoUpdater {
     }
 
     try {
+      const useSilentLegacy = Boolean(configManager.getConfig()?.silentHeadlessUpdates === true);
       if (!this.customFetchForTests && typeof this.customPackagedForTests !== 'boolean') {
         holoUpdateHud.showOrUpdate({
           title: `Instalando Alpha v${this.state.availableVersion || ''}`,
-          badge: 'Instalación Silenciosa Holo-HUD',
+          badge: useSilentLegacy ? 'Instalación Silenciosa Holo-HUD' : 'Actualizador Holo-HUD',
           percent: 100,
-          message: 'Aplicando actualización en segundo plano...'
+          message: useSilentLegacy
+            ? 'Aplicando actualización en segundo plano...'
+            : 'Abriendo actualizador holográfico Holo-HUD...'
         });
       }
       if (app) app.isQuitting = true;
       this.beforeQuitInstall();
       setTimeout(() => {
-        this.autoUpdater.quitAndInstall(true, true);
+        // Por defecto isSilent=false lanza el wrapper con `--updated` (sin `/S`) para mostrar Holo-HUD en lugar de pantalla ciega o caja NSIS
+        this.autoUpdater.quitAndInstall(useSilentLegacy, true);
       }, 350);
       return true;
     } catch (err) {

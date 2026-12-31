@@ -67,8 +67,8 @@ Listado verificado en código de las integraciones externas e internas activas e
 
 ## 7. VS Code MCP Bridge (`apps/vscode-bridge/` + `core/mcp/`)
 - **Estado:** **Disponible con configuración** *(Windows)*.
-- **Qué hace:** Extensión local compilada (`apps/vscode-bridge/dist/extension.js`) conectada por MCP JSON-RPC 2.0 sobre `127.0.0.1` usando token de sesión en `%LOCALAPPDATA%\AlphaGenesis\vscode-mcp-runtime.json`. Expone archivo activo, posición del cursor, pestañas abiertas, diagnósticos (*Problems*) y parches quirúrgicos vía `WorkspaceEdit`.
-- **Limitaciones:** Exige tener VS Code abierto con la extensión instalada/activa. Las ediciones aplicadas no lanzan automáticamente `tsc --noEmit` al finalizar (punto pendiente en [ALPHA_TODO.md](./ALPHA_TODO.md)). Si no se configura `previewOnly: true`, aplicar ediciones requiere confirmación.
+- **Qué hace:** Extensión local compilada (`apps/vscode-bridge/dist/extension.js`) conectada por MCP JSON-RPC 2.0 sobre `127.0.0.1` usando token de sesión en `%LOCALAPPDATA%\AlphaGenesis\vscode-mcp-runtime.json`. Expone archivo activo, posición del cursor, pestañas abiertas, diagnósticos (*Problems*), parches quirúrgicos vía `WorkspaceEdit` y verificación automática opcional de tipos con `tsc --noEmit` (`runTypecheck` o ajuste `alphaBridge.autoTypecheckAfterEdit` / selector en Marketplace) cuando el archivo editado es TypeScript y existe `tsconfig.json` + compilador `typescript` local.
+- **Limitaciones:** Exige tener VS Code abierto con la extensión instalada/activa. La comprobación con `tsc --noEmit` requiere haber guardado el archivo (`saveAfterEdit !== false`) y contar con `tsconfig.json` y `node_modules/typescript/bin/tsc` en el proyecto. Si no se configura `previewOnly: true`, aplicar ediciones requiere confirmación.
 
 ## 8. Motores locales/híbridos de voz (`Voice Studio`, `Edge TTS`, `Whisper Local`)
 - **Edge Neural TTS (`msedge-tts`):** **Disponible**. Voces neuronales gratuitas en español e inglés; requiere Internet (si no hay red, pasa a síntesis del sistema del SO).

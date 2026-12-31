@@ -42,6 +42,7 @@ const os = __importStar(require("os"));
 const path = __importStar(require("path"));
 const vscode = __importStar(require("vscode"));
 const mcp_handler_1 = require("./mcp-handler");
+const tsc_runner_1 = require("./tsc-runner");
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const PREVIEW_SCHEME = 'alpha-vscode-preview';
 let server = null;
@@ -447,6 +448,18 @@ function buildAdapters() {
                 changedEndLine: changedEndLine + 1,
                 diagnostics: diag.items
             };
+        },
+        runTypecheck: async ({ canonicalPath, workspaceFolders, saveAfterEdit, explicitlyRequested }) => {
+            const settingEnabled = vscode.workspace
+                .getConfiguration('alphaBridge')
+                .get('autoTypecheckAfterEdit', false);
+            return await (0, tsc_runner_1.executeSafeTscTypecheck)({
+                canonicalPath,
+                workspaceFolders,
+                saveAfterEdit,
+                explicitlyRequested,
+                settingEnabled
+            });
         }
     };
 }

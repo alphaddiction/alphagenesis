@@ -138,6 +138,16 @@ export class VscodeBridgeService {
     return false;
   }
 
+  public isAutoTypecheckEnabled(): boolean {
+    try {
+      if (serviceRegistry.has('core:config-manager')) {
+        const cfgMgr = serviceRegistry.get<any>('core:config-manager');
+        return cfgMgr?.get?.('vscodeBridgeAutoTypecheck') === true;
+      }
+    } catch {}
+    return false;
+  }
+
   private getConfiguredEndpoint(): { url: string; token: string } {
     try {
       if (serviceRegistry.has('core:config-manager')) {
@@ -481,6 +491,7 @@ export class VscodeBridgeService {
         ok: true,
         configured: true,
         enabled,
+        autoTypecheck: this.isAutoTypecheckEnabled(),
         connected: true,
         extensionInstalled,
         extensionPath,

@@ -35,8 +35,13 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
       - name: TypeScript typecheck
-        run: .\node_modules\.bin\tsc.cmd --noEmit -p tsconfig.json
+        run: |
+          .\node_modules\.bin\tsc.cmd --noEmit -p tsconfig.json
+          .\node_modules\.bin\tsc.cmd --noEmit -p apps\vscode-bridge\tsconfig.json
 
       - name: Run Red Team, Core Security, Syntax & Docs Checks
         run: npm run test:security

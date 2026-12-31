@@ -1889,6 +1889,11 @@ export class ActionToolBridge {
               previewOnly: {
                 type: 'BOOLEAN',
                 description: 'Si es true, abre una vista Diff comparativa en VS Code sin modificar todavía el archivo.'
+              },
+              runTypecheck: {
+                type: 'BOOLEAN',
+                description:
+                  'Opcional: ejecutar comprobación de tipos (tsc --noEmit) tras guardar cambios en archivos TypeScript (hereda la configuración del puente si se omite).'
               }
             }
           }
@@ -3652,6 +3657,12 @@ export class ActionToolBridge {
 
         case 'vscode_edit_code': {
           const targetPath = policy.resolvedPaths?.target?.canonicalPath || effectiveArgs?.filePath;
+          const resolvedRunTypecheck =
+            typeof toolArgs?.runTypecheck === 'boolean'
+              ? toolArgs.runTypecheck
+              : vscodeBridgeService.isAutoTypecheckEnabled()
+                ? true
+                : undefined;
           result = await vscodeBridgeService.callBridgeTool('vscode_edit_code', {
             filePath: targetPath,
             edits: toolArgs?.edits,
@@ -3659,7 +3670,10 @@ export class ActionToolBridge {
             replaceWholeFile: Boolean(toolArgs?.replaceWholeFile),
             createIfMissing: Boolean(toolArgs?.createIfMissing),
             saveAfterEdit: toolArgs?.saveAfterEdit !== false,
-            previewOnly: Boolean(toolArgs?.previewOnly)
+            previewOnly: Boolean(toolArgs?.previewOnly),
+            ...(typeof resolvedRunTypecheck === 'boolean'
+              ? { runTypecheck: resolvedRunTypecheck }
+              : {})
           });
           if (result?.applied && typeof targetPath === 'string') {
             const roots = vscodeBridgeService.resolveAuthorizedVscodeRoots();

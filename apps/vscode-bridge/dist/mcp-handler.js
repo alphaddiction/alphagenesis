@@ -277,7 +277,11 @@ exports.VSCODE_MCP_TOOLS = [
                     type: 'boolean',
                     description: 'Guardar el archivo tras aplicar el parche (por defecto true; false lo deja editado en vivo en VS Code sin tocar disco).'
                 },
-                previewOnly: { type: 'boolean', description: 'Solo abrir vista comparativa Diff sin aplicar aún al archivo.' }
+                previewOnly: { type: 'boolean', description: 'Solo abrir vista comparativa Diff sin aplicar aún al archivo.' },
+                runTypecheck: {
+                    type: 'boolean',
+                    description: 'Ejecutar tsc --noEmit sobre el proyecto TypeScript más cercano tras guardar el parche (opcional; hereda alphaBridge.autoTypecheckAfterEdit si se omite).'
+                }
             }
         }
     }
@@ -502,6 +506,16 @@ class VscodeMcpRouter {
                     saveAfterEdit,
                     previewOnly
                 });
+                let typecheck;
+                const explicitRunTypecheck = typeof args?.runTypecheck === 'boolean' ? args.runTypecheck : undefined;
+                if (!previewOnly && outcome.applied && typeof this.adapters.runTypecheck === 'function') {
+                    typecheck = await this.adapters.runTypecheck({
+                        canonicalPath: checked.canonicalPath,
+                        workspaceFolders: folders,
+                        saveAfterEdit: outcome.saved || saveAfterEdit,
+                        explicitlyRequested: explicitRunTypecheck
+                    });
+                }
                 return wrapTextResult({
                     ok: true,
                     filePath: checked.canonicalPath,
@@ -514,7 +528,8 @@ class VscodeMcpRouter {
                     appliedEdits,
                     diffPreview,
                     postEditDiagnosticsCount: outcome.diagnostics.length,
-                    postEditDiagnostics: outcome.diagnostics.slice(0, 20)
+                    postEditDiagnostics: outcome.diagnostics.slice(0, 20),
+                    ...(typecheck ? { typecheck } : {})
                 });
             }
             catch (err) {

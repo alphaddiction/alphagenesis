@@ -87,6 +87,7 @@ class ConfigManager {
       googleAccessExpiresAt: 0,
       googleUserEmail: '',
       vscodeBridgeEnabled: false,
+      vscodeBridgeAutoTypecheck: false,
       vscodeBridgeUrl: '',
       vscodeBridgeToken: '',
       discordEnabled: false,

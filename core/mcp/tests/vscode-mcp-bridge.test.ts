@@ -13,6 +13,7 @@ import {
   IVscodeDiagnosticEntry,
   VscodeMcpRouter
 } from '../../../apps/vscode-bridge/src/mcp-handler';
+import { executeSafeTscTypecheck } from '../../../apps/vscode-bridge/src/tsc-runner';
 
 async function runVscodeMcpTests(): Promise<void> {
   // 1. Validación estricta loopback-only en McpClient
@@ -156,6 +157,15 @@ async function runVscodeMcpTests(): Promise<void> {
         isDirty: !saveAfterEdit,
         diagnostics: fakeDiagnostics
       };
+    },
+    runTypecheck: async ({ canonicalPath, workspaceFolders, saveAfterEdit, explicitlyRequested }) => {
+      return await executeSafeTscTypecheck({
+        canonicalPath,
+        workspaceFolders: [...workspaceFolders, process.cwd()],
+        saveAfterEdit,
+        explicitlyRequested,
+        settingEnabled: Boolean(runtimeCfg?.vscodeBridgeAutoTypecheck)
+      });
     }
   });
 
@@ -448,6 +458,53 @@ async function runVscodeMcpTests(): Promise<void> {
     assert.strictEqual(createdFile.success, true);
     assert.ok(fs.existsSync(newHelper));
     assert.ok(fs.readFileSync(newHelper, 'utf8').includes('export const version = 2;'));
+
+    // 8b. Verificación automática real con tsc --noEmit sobre proyecto TypeScript tras editar por MCP
+    const tsProjDir = path.join(vscodeProject, 'ts-check-demo');
+    fs.mkdirSync(tsProjDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tsProjDir, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: { target: 'ES2022', module: 'CommonJS', strict: true, noEmit: true },
+        include: ['**/*.ts']
+      }),
+      'utf8'
+    );
+    const tsTarget = path.join(tsProjDir, 'calc.ts');
+    fs.writeFileSync(tsTarget, 'export function doubleVal(n: number): number {\n  return n * 2;\n}\n', 'utf8');
+
+    // Con runTypecheck: true explícito detecta errores de tipos introducidos por un parche
+    const brokenTypeEdit = await ActionToolBridge.executeTool(
+      'vscode_edit_code',
+      {
+        filePath: tsTarget,
+        runTypecheck: true,
+        edits: [{ oldText: 'return n * 2;', newText: 'return "no_soy_number";' }]
+      },
+      alphaWorkspace,
+      reqId
+    );
+    assert.strictEqual(brokenTypeEdit.success, true);
+    assert.strictEqual(brokenTypeEdit.data?.typecheck?.ran, true);
+    assert.strictEqual(brokenTypeEdit.data?.typecheck?.ok, false);
+    assert.ok((brokenTypeEdit.data?.typecheck?.errorCount || 0) >= 1, 'tsc --noEmit debe detectar error de tipos TS2322');
+
+    // Con config vscodeBridgeAutoTypecheck: true hereda la comprobación sin pasar runTypecheck explícito
+    runtimeCfg = { ...runtimeCfg, vscodeBridgeAutoTypecheck: true };
+    const cleanTypeEdit = await ActionToolBridge.executeTool(
+      'vscode_edit_code',
+      {
+        filePath: tsTarget,
+        edits: [{ oldText: 'return "no_soy_number";', newText: 'return n * 3;' }]
+      },
+      alphaWorkspace,
+      reqId
+    );
+    assert.strictEqual(cleanTypeEdit.success, true);
+    assert.strictEqual(cleanTypeEdit.data?.typecheck?.ran, true);
+    assert.strictEqual(cleanTypeEdit.data?.typecheck?.ok, true, `tsc debería pasar tras corregir el tipo: ${JSON.stringify(cleanTypeEdit.data?.typecheck)}`);
+    assert.strictEqual(cleanTypeEdit.data?.typecheck?.errorCount, 0);
+    runtimeCfg = { ...runtimeCfg, vscodeBridgeAutoTypecheck: false };
 
     // 9. SecretVault incluye vscodeBridgeToken en claves cifradas
     // eslint-disable-next-line @typescript-eslint/no-require-imports

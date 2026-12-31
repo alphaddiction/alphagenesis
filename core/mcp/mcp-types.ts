@@ -61,6 +61,7 @@ export interface IVscodeBridgeStatus {
   ok: boolean;
   configured: boolean;
   enabled: boolean;
+  autoTypecheck?: boolean;
   connected: boolean;
   extensionInstalled: boolean;
   extensionPath: string;

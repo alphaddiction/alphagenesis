@@ -439,6 +439,7 @@ export default function AlphaStandalonePage() {
   const [vscodeState, setVscodeState] = useState<{
     configured: boolean;
     enabled: boolean;
+    autoTypecheck: boolean;
     connected: boolean;
     extensionInstalled: boolean;
     extensionPath: string;
@@ -458,6 +459,7 @@ export default function AlphaStandalonePage() {
   }>({
     configured: false,
     enabled: false,
+    autoTypecheck: false,
     connected: false,
     extensionInstalled: false,
     extensionPath: '',
@@ -822,6 +824,7 @@ export default function AlphaStandalonePage() {
           setVscodeState((prev) => ({
             ...prev,
             enabled: Boolean(cfg.vscodeBridgeEnabled === true),
+            autoTypecheck: Boolean(cfg.vscodeBridgeAutoTypecheck === true),
             url: cfg.vscodeBridgeUrl || prev.url,
             tokenPreview: cfg.vscodeBridgeTokenPreview || prev.tokenPreview
           }));
@@ -831,6 +834,8 @@ export default function AlphaStandalonePage() {
                 ...prev,
                 configured: Boolean(vsRes.configured),
                 enabled: Boolean(vsRes.enabled),
+                autoTypecheck:
+                  typeof vsRes.autoTypecheck === 'boolean' ? vsRes.autoTypecheck : prev.autoTypecheck,
                 connected: Boolean(vsRes.connected),
                 extensionInstalled: Boolean(vsRes.extensionInstalled),
                 extensionPath: vsRes.extensionPath || prev.extensionPath,
@@ -2304,6 +2309,8 @@ export default function AlphaStandalonePage() {
         ...prev,
         configured: Boolean(res.configured),
         enabled: Boolean(res.enabled),
+        autoTypecheck:
+          typeof res.autoTypecheck === 'boolean' ? res.autoTypecheck : prev.autoTypecheck,
         connected: Boolean(res.connected),
         extensionInstalled: Boolean(res.extensionInstalled),
         extensionPath: res.extensionPath || prev.extensionPath,
@@ -2368,13 +2375,16 @@ export default function AlphaStandalonePage() {
     try {
       const res = await window.alphaAPI.vscodeBridgeConnect({
         url: vscodeUrlInput.trim() || undefined,
-        token: vscodeTokenInput.trim() || undefined
+        token: vscodeTokenInput.trim() || undefined,
+        autoTypecheck: vscodeState.autoTypecheck
       });
       if (vscodeTokenInput.trim()) setVscodeTokenInput('');
       setVscodeState((prev) => ({
         ...prev,
         configured: Boolean(res.configured),
         enabled: Boolean(res.enabled),
+        autoTypecheck:
+          typeof res.autoTypecheck === 'boolean' ? res.autoTypecheck : prev.autoTypecheck,
         connected: Boolean(res.connected),
         extensionInstalled: Boolean(res.extensionInstalled),
         extensionPath: res.extensionPath || prev.extensionPath,
@@ -2434,6 +2444,8 @@ export default function AlphaStandalonePage() {
           ...prev,
           configured: Boolean(res.configured),
           enabled: Boolean(res.enabled),
+          autoTypecheck:
+            typeof res.autoTypecheck === 'boolean' ? res.autoTypecheck : prev.autoTypecheck,
           connected: Boolean(res.connected),
           extensionInstalled: Boolean(res.extensionInstalled),
           extensionPath: res.extensionPath || prev.extensionPath,
@@ -6808,6 +6820,29 @@ export default function AlphaStandalonePage() {
                         </div>
                       </div>
                     )}
+
+                    <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-white/[0.02] border border-white/5 cursor-pointer hover:border-cyan-500/30 transition-colors">
+                      <div>
+                        <div className="text-[11px] font-mono font-bold text-gray-200">
+                          Verificar tipos automáticamente (`tsc --noEmit`) tras editar TS
+                        </div>
+                        <div className="text-[10px] text-gray-400">
+                          Comprueba el proyecto TypeScript más cercano tras cada parche guardado por Alpha en VS Code.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(vscodeState.autoTypecheck)}
+                        onChange={async (e) => {
+                          const nextVal = e.target.checked;
+                          setVscodeState((prev) => ({ ...prev, autoTypecheck: nextVal }));
+                          try {
+                            await window.alphaAPI?.saveConfig?.({ vscodeBridgeAutoTypecheck: nextVal });
+                          } catch {}
+                        }}
+                        className="accent-cyan-500 w-4 h-4 shrink-0"
+                      />
+                    </label>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
                       <div>

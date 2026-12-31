@@ -25,6 +25,17 @@ namespace AlphaGenesisInstaller
         private const string FooterMagic = "ALPHASFX";
         private const int FooterSize = 24; // 8 magic + 8 offset + 8 length
 
+        internal sealed class InvocationPlan
+        {
+            public string Mode { get; set; }
+            public bool HasSilentFlag { get; set; }
+            public bool IsUpdateMode { get; set; }
+            public bool IsPreview { get; set; }
+            public bool HasForceRun { get; set; }
+            public bool HasNoLaunchFlag { get; set; }
+            public string InstallDir { get; set; }
+        }
+
         private sealed class PayloadInfo
         {
             public string SelfPath { get; set; }
@@ -35,33 +46,174 @@ namespace AlphaGenesisInstaller
         [STAThread]
         public static int Main(string[] args)
         {
-            bool hasSilentFlag = false;
-            bool isPreviewFlag = false;
-
-            for (int i = 0; i < args.Length; i++)
-            {
-                string a = args[i] ?? string.Empty;
-                if (string.Equals(a, "/S", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(a, "--updated", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(a, "--silent", StringComparison.OrdinalIgnoreCase))
-                {
-                    hasSilentFlag = true;
-                }
-                else if (string.Equals(a, "--preview", StringComparison.OrdinalIgnoreCase))
-                {
-                    isPreviewFlag = true;
-                }
-            }
-
-            if (hasSilentFlag && !isPreviewFlag)
+            InvocationPlan plan = ResolveInvocationPlan(args, Environment.CommandLine);
+            if (string.Equals(plan.Mode, "silent_passthrough", StringComparison.Ordinal))
             {
                 return RunSilentPassthrough();
             }
 
             Application app = new Application();
-            HoloInstallerWindow window = new HoloInstallerWindow(isPreviewFlag);
+            HoloInstallerWindow window = new HoloInstallerWindow(
+                plan.IsPreview,
+                plan.IsUpdateMode,
+                plan.InstallDir,
+                plan.HasForceRun,
+                plan.HasNoLaunchFlag
+            );
             app.MainWindow = window;
             return app.Run(window);
+        }
+
+        internal static string GetDefaultInstallDir()
+        {
+            return System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Programs",
+                "Alpha"
+            );
+        }
+
+        internal static string DetectExistingInstallDir()
+        {
+            string localDefault = GetDefaultInstallDir();
+            try
+            {
+                if (File.Exists(System.IO.Path.Combine(localDefault, "Alpha.exe")))
+                {
+                    return localDefault;
+                }
+                string programFilesAlpha = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    "Alpha"
+                );
+                if (File.Exists(System.IO.Path.Combine(programFilesAlpha, "Alpha.exe")))
+                {
+                    return programFilesAlpha;
+                }
+            }
+            catch
+            {
+            }
+            return localDefault;
+        }
+
+        internal static string ExtractInstallDirFromArgs(string[] args, string rawCommandLine)
+        {
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string token = args[i] ?? string.Empty;
+                    if (!token.StartsWith("/D=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string firstPart = token.Substring(3).Trim().Trim('"');
+                    List<string> collected = new List<string>();
+                    if (!string.IsNullOrEmpty(firstPart))
+                    {
+                        collected.Add(firstPart);
+                    }
+
+                    // Soporta invocación legacy NSIS sin comillas cuando la ruta contiene espacios
+                    for (int j = i + 1; j < args.Length; j++)
+                    {
+                        string next = args[j] ?? string.Empty;
+                        if (string.IsNullOrEmpty(next)) continue;
+                        if (next.StartsWith("--", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(next, "/S", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(next, "/updated", StringComparison.OrdinalIgnoreCase))
+                        {
+                            break;
+                        }
+                        collected.Add(next.Trim('"'));
+                    }
+
+                    string candidate = string.Join(" ", collected.ToArray()).Trim().Trim('"');
+                    if (!string.IsNullOrEmpty(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(rawCommandLine))
+            {
+                int idx = rawCommandLine.IndexOf("/D=", StringComparison.OrdinalIgnoreCase);
+                if (idx >= 0)
+                {
+                    string tail = rawCommandLine.Substring(idx + 3).Trim().Trim('"');
+                    int nextFlagIdx = tail.IndexOf(" --", StringComparison.OrdinalIgnoreCase);
+                    if (nextFlagIdx >= 0)
+                    {
+                        tail = tail.Substring(0, nextFlagIdx).Trim().Trim('"');
+                    }
+                    if (!string.IsNullOrEmpty(tail))
+                    {
+                        return tail;
+                    }
+                }
+            }
+
+            return string.Empty;
+        }
+
+        internal static InvocationPlan ResolveInvocationPlan(string[] args, string rawCommandLine)
+        {
+            bool hasSilentFlag = false;
+            bool hasUpdatedFlag = false;
+            bool isPreviewFlag = false;
+            bool hasForceRun = false;
+            bool hasNoLaunch = false;
+
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string a = args[i] ?? string.Empty;
+                    if (string.Equals(a, "/S", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(a, "--silent", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasSilentFlag = true;
+                    }
+                    else if (string.Equals(a, "--updated", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(a, "--update", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(a, "/updated", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasUpdatedFlag = true;
+                    }
+                    else if (string.Equals(a, "--preview", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isPreviewFlag = true;
+                    }
+                    else if (string.Equals(a, "--force-run", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasForceRun = true;
+                    }
+                    else if (string.Equals(a, "--no-launch", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasNoLaunch = true;
+                    }
+                }
+            }
+
+            InvocationPlan plan = new InvocationPlan();
+            plan.HasSilentFlag = hasSilentFlag;
+            plan.IsUpdateMode = hasUpdatedFlag && (!hasSilentFlag || isPreviewFlag);
+            plan.IsPreview = isPreviewFlag;
+            plan.HasForceRun = hasForceRun;
+            plan.HasNoLaunchFlag = hasNoLaunch;
+            plan.Mode = (hasSilentFlag && !isPreviewFlag)
+                ? "silent_passthrough"
+                : (plan.IsUpdateMode ? "holo_update" : "holo_install");
+
+            string dirOverride = ExtractInstallDirFromArgs(args, rawCommandLine);
+            plan.InstallDir = !string.IsNullOrEmpty(dirOverride)
+                ? dirOverride
+                : DetectExistingInstallDir();
+
+            return plan;
         }
 
         internal static string GetAppVersion()
@@ -242,6 +394,9 @@ namespace AlphaGenesisInstaller
     public sealed class HoloInstallerWindow : Window
     {
         private readonly bool _isPreview;
+        private readonly bool _isUpdateMode;
+        private readonly bool _hadDesktopShortcutBefore;
+        private readonly bool _autoLaunchAfter;
         private readonly string _appVersion;
         private string _installDir;
         private bool _isInstalling;
@@ -267,18 +422,31 @@ namespace AlphaGenesisInstaller
         private TextBlock _btnInstallLabel;
         private Grid _legalModalOverlay;
         private TextBlock _linkChangeDir;
+        private TextBlock _linkChangeDot;
 
         public HoloInstallerWindow(bool isPreview)
+            : this(isPreview, false, null, false, false)
+        {
+        }
+
+        public HoloInstallerWindow(
+            bool isPreview,
+            bool isUpdateMode,
+            string installDirOverride,
+            bool forceRun,
+            bool noLaunch
+        )
         {
             _isPreview = isPreview;
+            _isUpdateMode = isUpdateMode;
             _appVersion = Program.GetAppVersion();
-            _installDir = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Programs",
-                "Alpha"
-            );
+            _installDir = !string.IsNullOrWhiteSpace(installDirOverride)
+                ? installDirOverride
+                : Program.DetectExistingInstallDir();
+            _hadDesktopShortcutBefore = DesktopShortcutExists();
+            _autoLaunchAfter = !noLaunch;
 
-            Title = "Instalador de Alpha Genesis";
+            Title = _isUpdateMode ? "Actualizador de Alpha Genesis" : "Instalador de Alpha Genesis";
             Width = 626;
             Height = 644;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -290,6 +458,40 @@ namespace AlphaGenesisInstaller
 
             BuildUi();
             StartHudAnimations();
+
+            if (_isUpdateMode)
+            {
+                ContentRendered += OnUpdateModeContentRendered;
+            }
+        }
+
+        private void OnUpdateModeContentRendered(object sender, EventArgs e)
+        {
+            ContentRendered -= OnUpdateModeContentRendered;
+            if (_isUpdateMode && !_isInstalling && !_installFinished)
+            {
+                StartInstallationAsync();
+            }
+        }
+
+        private static bool DesktopShortcutExists()
+        {
+            try
+            {
+                string userDesktopLink = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                    "Alpha.lnk"
+                );
+                string commonDesktopLink = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
+                    "Alpha.lnk"
+                );
+                return File.Exists(userDesktopLink) || File.Exists(commonDesktopLink);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private void BuildUi()
@@ -353,7 +555,7 @@ namespace AlphaGenesisInstaller
             topBar.Margin = new Thickness(18, 10, 14, 0);
 
             TextBlock badgeText = new TextBlock();
-            badgeText.Text = "ALPHA GENESIS OS";
+            badgeText.Text = _isUpdateMode ? "ALPHA GENESIS OS · ACTUALIZACIÓN" : "ALPHA GENESIS OS";
             badgeText.FontFamily = new FontFamily("Consolas, Segoe UI");
             badgeText.FontSize = 10;
             badgeText.FontWeight = FontWeights.SemiBold;
@@ -388,7 +590,9 @@ namespace AlphaGenesisInstaller
             content.Children.Add(titleText);
 
             TextBlock subText = new TextBlock();
-            subText.Text = string.Format("Instalador Inteligente · v{0}", _appVersion);
+            subText.Text = _isUpdateMode
+                ? string.Format("Actualizando con Holo-HUD · v{0}", _appVersion)
+                : string.Format("Instalador Inteligente · v{0}", _appVersion);
             subText.FontFamily = new FontFamily("Segoe UI");
             subText.FontSize = 12.5;
             subText.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
@@ -601,11 +805,11 @@ namespace AlphaGenesisInstaller
             actionSide.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(actionSide, 2);
 
-            TextBlock dot = new TextBlock();
-            dot.Text = " · ";
-            dot.FontSize = 12;
-            dot.Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139));
-            actionSide.Children.Add(dot);
+            _linkChangeDot = new TextBlock();
+            _linkChangeDot.Text = " · ";
+            _linkChangeDot.FontSize = 12;
+            _linkChangeDot.Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139));
+            actionSide.Children.Add(_linkChangeDot);
 
             _linkChangeDir = new TextBlock();
             _linkChangeDir.Text = "Cambiar carpeta";
@@ -614,6 +818,11 @@ namespace AlphaGenesisInstaller
             _linkChangeDir.Foreground = new SolidColorBrush(Color.FromRgb(96, 165, 250));
             _linkChangeDir.Cursor = Cursors.Hand;
             _linkChangeDir.MouseLeftButtonUp += OnChangeFolderClick;
+            if (_isUpdateMode)
+            {
+                _linkChangeDot.Visibility = Visibility.Collapsed;
+                _linkChangeDir.Visibility = Visibility.Collapsed;
+            }
             actionSide.Children.Add(_linkChangeDir);
 
             row.Children.Add(actionSide);
@@ -672,7 +881,9 @@ namespace AlphaGenesisInstaller
             panel.Children.Add(track);
 
             _txtStatus = new TextBlock();
-            _txtStatus.Text = "Espacio libre necesario: ~765 MB · Listo para instalar";
+            _txtStatus.Text = _isUpdateMode
+                ? "Preparando actualización automática en destino..."
+                : "Espacio libre necesario: ~765 MB · Listo para instalar";
             _txtStatus.FontSize = 10.5;
             _txtStatus.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
             _txtStatus.HorizontalAlignment = HorizontalAlignment.Center;
@@ -690,10 +901,13 @@ namespace AlphaGenesisInstaller
             row.HorizontalAlignment = HorizontalAlignment.Center;
             row.Margin = new Thickness(0, 0, 0, 12);
 
-            _chkDesktopShortcut = CreateDarkCheckBox("Acceso directo en escritorio", true);
+            _chkDesktopShortcut = CreateDarkCheckBox(
+                "Acceso directo en escritorio",
+                _isUpdateMode ? _hadDesktopShortcutBefore : true
+            );
             row.Children.Add(WrapOptionPill(_chkDesktopShortcut, new Thickness(0, 0, 10, 0)));
 
-            _chkLaunchAfter = CreateDarkCheckBox("Iniciar al completar", true);
+            _chkLaunchAfter = CreateDarkCheckBox("Iniciar al completar", _autoLaunchAfter);
             row.Children.Add(WrapOptionPill(_chkLaunchAfter, new Thickness(0)));
 
             return row;
@@ -728,9 +942,16 @@ namespace AlphaGenesisInstaller
             inner.HorizontalAlignment = HorizontalAlignment.Center;
             inner.VerticalAlignment = VerticalAlignment.Center;
 
-            _chkAcceptLegal = CreateDarkCheckBox("Acepto los ", false);
+            _chkAcceptLegal = CreateDarkCheckBox(
+                _isUpdateMode ? "Consentimiento activo · " : "Acepto los ",
+                _isUpdateMode
+            );
             _chkAcceptLegal.Checked += OnLegalChanged;
             _chkAcceptLegal.Unchecked += OnLegalChanged;
+            if (_isUpdateMode)
+            {
+                _chkAcceptLegal.IsEnabled = false;
+            }
             inner.Children.Add(_chkAcceptLegal);
 
             TextBlock legalLink = new TextBlock();
@@ -765,7 +986,7 @@ namespace AlphaGenesisInstaller
             _btnInstall.Cursor = Cursors.Hand;
             _btnInstall.BorderThickness = new Thickness(0);
             _btnInstall.Background = ctaGrad;
-            _btnInstall.Opacity = 0.58;
+            _btnInstall.Opacity = _isUpdateMode ? 1.0 : 0.58;
             _btnInstall.Click += OnInstallClick;
 
             ControlTemplate ctaTemplate = new ControlTemplate(typeof(Button));
@@ -787,7 +1008,7 @@ namespace AlphaGenesisInstaller
             _btnInstall.Effect = ctaGlow;
 
             _btnInstallLabel = new TextBlock();
-            _btnInstallLabel.Text = "Instalar Alpha";
+            _btnInstallLabel.Text = _isUpdateMode ? "Actualizando..." : "Instalar Alpha";
             _btnInstallLabel.FontFamily = new FontFamily("Segoe UI");
             _btnInstallLabel.FontSize = 14;
             _btnInstallLabel.FontWeight = FontWeights.SemiBold;
@@ -1308,7 +1529,7 @@ namespace AlphaGenesisInstaller
                     UpdateProgressUi(0.96, "Configurando accesos directos...");
                     ApplyDesktopShortcutPreference(targetDir, wantDesktopShortcut);
 
-                    UpdateProgressUi(1.0, "¡Alpha Genesis instalado correctamente!");
+                    UpdateProgressUi(1.0, _isUpdateMode ? "¡Alpha Genesis actualizado correctamente!" : "¡Alpha Genesis instalado correctamente!");
                     SetLowCpuInstallMode(false);
                     CompleteInstallOnUi(launchAfter);
                 }
@@ -1373,7 +1594,7 @@ namespace AlphaGenesisInstaller
                 if (launchAfter)
                 {
                     System.Windows.Threading.DispatcherTimer closeTimer = new System.Windows.Threading.DispatcherTimer();
-                    closeTimer.Interval = TimeSpan.FromMilliseconds(900);
+                    closeTimer.Interval = TimeSpan.FromMilliseconds(_isUpdateMode ? 550 : 900);
                     closeTimer.Tick += delegate
                     {
                         closeTimer.Stop();

@@ -72,7 +72,7 @@ Inventario completo de capacidades de **Alpha Genesis (`v0.4.0`)** clasificado e
 - **Limitaciones:** La frase generada automáticamente toma 12 palabras de un vocabulario interno de 48 palabras (`~67` bits de entropía). No tiene recuperación sin frase, ni envío automático ni validez legal sucesoria por sí misma.
 
 ### Seguridad Base, AuthGate, Modo Emergencia y Auto-Actualizador Windows Holo-HUD
-- **Qué hace:** Puerta de acceso con contraseña/token y 12 palabras de recuperación locales, aislamiento de rutas sensibles (`path-guard`), Electron con DPAPI (`secret-vault.js`), actualizaciones incrementales Windows (`delta-updater.js`), ventana de progreso Holo-HUD (`holo-update-hud.js`), botón de Emergencia que congela herramientas/subprocesos y revoca el token, batería continua Red Team en CI (`npm run test:security`, `.github/workflows/security-redteam.yml`) y herramienta de solo lectura `security_redteam_audit` (`v0.1.0` → `v0.4.0` + `main`).
+- **Qué hace:** Puerta de acceso con contraseña/token y 12 palabras de recuperación locales, aislamiento de rutas sensibles (`path-guard`), Electron con DPAPI (`secret-vault.js`), actualizaciones incrementales Windows con soporte opcional de HUD visual (`delta-updater.js`, `-ShowHud`), modo actualización automática Holo-HUD (`AlphaHoloInstaller.cs` con `--updated` sin `/S`) y ventana `holo-update-hud.js`, botón de Emergencia que congela herramientas/subprocesos y revoca el token, batería continua Red Team en CI (`npm run test:security`, `.github/workflows/security-redteam.yml`) y herramienta de solo lectura `security_redteam_audit` (`v0.1.0` → `v0.4.0` + `main`).
 - **Limitaciones:** Detalladas punto por punto en [SECURITY.md](./SECURITY.md).
 
 ---
@@ -83,7 +83,7 @@ Inventario completo de capacidades de **Alpha Genesis (`v0.4.0`)** clasificado e
 - **Google Calendar y Gmail (`v0.1.2`):** requieren cuenta Google y flujo OAuth 2.0 PKCE.
 - **Notion (`v0.1.2`):** requiere Integration Token y compartir páginas manualmente.
 - **WhatsApp Business Cloud API (`v0.3.0`):** requiere cuenta Meta Business verificada, Phone Number ID y token.
-- **VS Code MCP Bridge (`v0.1.12`):** Windows; requiere VS Code abierto con la extensión instalada (`apps/vscode-bridge`).
+- **VS Code MCP Bridge (`v0.1.12` + `main`):** Windows; requiere VS Code abierto con la extensión instalada (`apps/vscode-bridge`); admite comprobación automática opcional de tipos TypeScript (`tsc --noEmit`) tras guardar parches (`runTypecheck` / `alphaBridge.autoTypecheckAfterEdit`).
 - **Whisper Local STT y Voice Studio (`v0.1.0` → `v0.2.1`):** Windows; requiere descarga de binario/modelo GGML desde Internet, **`ffmpeg.exe` externo** en el sistema (para Whisper) o servidor local en `127.0.0.1:3900` (para Voice Studio).
 - **Dictado Alta Precisión Android (`v0.2.1`):** requiere activación manual, Internet y consume 1 petición de cuota diaria del Gateway por cada turno de voz (máx. `25 s`).
 - **Firma digital Authenticode Windows (`v0.4.0`):** scripts preparados para `signtool.exe` en CI solo cuando existe certificado cargado en secretos (`WIN_CSC_LINK_BASE64`); sin él, el instalador `.exe` sale sin firmar.
